@@ -29,6 +29,7 @@ tool = [
     # Responses API support used by LLMPrompter.
     "openai>=1.66.0",
     "opencv-python",
+    "Pillow",
     # ConfigDict and model_validator require Pydantic v2.
     "pydantic>=2",
     "rapidfuzz>=3",
@@ -37,6 +38,7 @@ tool = [
     "shapely",
     "timm",
     "torch>=2.0.1",
+    "torchvision",
     "ultralytics>=8",
 ]
 worker = [
@@ -52,6 +54,7 @@ full = [
     # Responses API support used by LLMPrompter.
     "openai>=1.66.0",
     "opencv-python",
+    "Pillow",
     # ConfigDict and model_validator require Pydantic v2.
     "pydantic>=2",
     "rapidfuzz>=3",
@@ -60,6 +63,7 @@ full = [
     "shapely",
     "timm",
     "torch>=2.0.1",
+    "torchvision",
     "ultralytics>=8",
     "doc-api @ git+https://github.com/DCGM/DocAPI.git@f1e19e4bf9699736ed999bad6b7abf9205d25d42",
 ]

@@ -46,6 +46,7 @@ def test_metadata_and_direct_dependencies():
         "anno_page": "anno-page", "pero_ocr": "pero-ocr", "cv2": "opencv-python",
         "numpy": "numpy", "lxml": "lxml", "shapely": "shapely",
         "torch": "torch", "timm": "timm", "ultralytics": "ultralytics", "pydantic": "pydantic",
+        "PIL": "pillow", "torchvision": "torchvision",
         "openai": "openai", "jinja2": "jinja2", "jsonschema": "jsonschema",
         "requests": "requests", "safe_gpu": "safe-gpu", "rapidfuzz": "rapidfuzz",
         "doc_api": "doc-api", "doc_worker": "doc-api", "doc_client": "doc-api",

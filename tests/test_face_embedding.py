@@ -2,6 +2,8 @@
 
 from configparser import ConfigParser
 from datetime import datetime
+import json
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
@@ -30,7 +32,6 @@ def inference(monkeypatch):
         assert not model.training
         assert model.weight.device == pixels.device == torch.device('cpu')
         assert model.weight.dtype == pixels.dtype
-        assert pixels.shape == (1, 3, 112, 112)
         features = pixels.new_zeros((1, 512))
         features[0, 0] = 1
         features[0, 1] = 3 if pixels[0, 0, 50, 50] > 0 else -3
@@ -121,6 +122,7 @@ def test_configured_order_embeddings_and_checkpoint(tmp_path, monkeypatch, infer
     load.assert_called_once_with(f'hf-hub:{MODEL}', pretrained=True)
 
     pixels = forward.call_args_list[0].args[0]
+    assert pixels.shape == (1, 3, 112, 112)
     assert str(pixels.dtype) == 'torch.float32'
     assert pixels[0, :, 50, 50].tolist() == pytest.approx([1, 128 / 127.5 - 1, -1], abs=1e-7)
     assert face.embeddings is original_embeddings
@@ -161,35 +163,58 @@ def test_configured_order_embeddings_and_checkpoint(tmp_path, monkeypatch, infer
     load.assert_called_once()
 
 
-@pytest.mark.parametrize('failure', ['missing', 'nonfinite', 'coincident', 'no-transform', 'opencv-error'])
-def test_bbox_fallback_skips_empty_crop_and_honors_precision(tmp_path, monkeypatch, inference, failure):
+@pytest.mark.parametrize(('method', 'failure'), [
+    (method, failure)
+    for method in ('OPENCV', 'DCGM')
+    for failure in ('missing', 'nonfinite', 'duplicate', 'collinear', 'page-origin',
+                    'source-origin', 'outside', 'no-transform', 'alignment-error')
+])
+def test_bbox_fallback_skips_empty_crop_and_honors_precision(
+    tmp_path, monkeypatch, inference, method, failure,
+):
     import cv2
     import numpy as np
     import torch
+    from pero_ocr.core.layout import RegionLayout
     from people_gator.core.document_parser import DocumentParser
     from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout, Position
 
     _, forward = inference
     landmarks = [Position(x, y) for x, y in REFERENCE]
+    source = None
     if failure == 'missing':
         landmarks[0] = None
     elif failure == 'nonfinite':
         landmarks[0] = Position(float('nan'), 0)
-    elif failure == 'coincident':
-        landmarks = [Position(10, 10)] * 5
+    elif failure == 'duplicate':
+        landmarks[0] = landmarks[1]
+    elif failure == 'collinear':
+        landmarks = [Position(x, 58) for x in range(40, 90, 10)]
+    elif failure == 'page-origin':
+        landmarks = [Position(x, y) for x, y in [(0, 0), (5, 6), (3, 7), (2, 8), (5, 8)]]
+    elif failure == 'source-origin':
+        source = RegionLayout(id='source', polygon=np.array([(20, 20), (110, 110)]))
+        landmarks[0] = Position(20, 20)
+    elif failure == 'outside':
+        landmarks = [Position(x + 120, y) for x, y in REFERENCE]
+    elif method == 'OPENCV':
+        estimator = (Mock(return_value=(None, None)) if failure == 'no-transform'
+                     else Mock(side_effect=cv2.error('alignment failed')))
+        monkeypatch.setattr(cv2, 'estimateAffinePartial2D', estimator)
     elif failure == 'no-transform':
-        monkeypatch.setattr(cv2, 'estimateAffinePartial2D', Mock(return_value=(None, None)))
+        # The source nose is exactly at the centroid, so DCGM cannot form all ratios.
+        landmarks = [Position(x, y) for x, y in [(35, 40), (65, 40), (50, 50), (40, 60), (60, 60)]]
     else:
-        monkeypatch.setattr(cv2, 'estimateAffinePartial2D', Mock(side_effect=cv2.error('failure')))
+        monkeypatch.setattr(np.linalg, 'svd', Mock(side_effect=np.linalg.LinAlgError('SVD failed')))
 
-    page = PeopleGatorPageLayout('page', (20, 20))
-    polygon = np.array([(-3, 0), (6, 0), (6, 6), (-3, 6)])
-    face = add_face(page, None, 'visible', polygon, landmarks)
+    page = PeopleGatorPageLayout('page', (120, 120))
+    polygon = np.array([(-3, 1), (6, 1), (6, 6), (-3, 6)])
+    face = add_face(page, source, 'visible', polygon, landmarks)
     empty = add_face(page, None, 'outside', polygon - 10, [None] * 5)
-    page_pixels = np.zeros((20, 20, 3), dtype=np.uint8)
+    page_pixels = np.zeros((120, 120, 3), dtype=np.uint8)
     page_pixels[:6, :6] = (0, 0, 255)
     doc = PeopleGatorDocument(page_layouts=[page], page_images={page.id: page_pixels})
-    parser = DocumentParser(config(PRECISION='bf16', DECIMAL_PLACES='1'), 'cpu', tmp_path)
+    parser = DocumentParser(config(ALIGNMENT_METHOD=method, PRECISION='BF16', DECIMAL_PLACES='1'), 'cpu', tmp_path)
     assert parser.process_document(doc) is doc
     forward.assert_called_once()
     pixels = forward.call_args.args[0]
@@ -202,13 +227,14 @@ def test_bbox_fallback_skips_empty_crop_and_honors_precision(tmp_path, monkeypat
     assert result.processing_info.decimal_places == 1
 
 
-def test_empty_document_and_inference_failure(tmp_path, inference):
+@pytest.mark.parametrize('method', ['OPENCV', 'DCGM'])
+def test_empty_document_and_inference_failure(tmp_path, inference, method):
     import numpy as np
     from people_gator.core.document_parser import DocumentParser
     from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout
 
     _, forward = inference
-    parser = DocumentParser(config(), 'cpu', tmp_path)
+    parser = DocumentParser(config(ALIGNMENT_METHOD=method), 'cpu', tmp_path)
     empty = PeopleGatorDocument()
     assert parser.process_document(empty) is empty
     forward.assert_not_called()
@@ -223,3 +249,82 @@ def test_empty_document_and_inference_failure(tmp_path, inference):
         parser.process_document(doc)
     forward.assert_called_once()
     assert not face.embeddings
+
+
+@pytest.mark.parametrize(('method', 'size', 'shift', 'expected_bgr'), [
+    ('DCGM', (112, 112), (0, 0), [[0, 0, 0], [214, 250, 50], [32, 168, 111],
+                                [134, 232, 48], [179, 122, 240]]),
+    ('DCGM', (96, 128), (8, -4), [[0, 0, 0], [57, 237, 76], [235, 174, 193],
+                                [90, 236, 110], [150, 121, 158]]),
+    ('OPENCV', (96, 128), (8, -4), None),
+])
+def test_selected_alignment_matches_reference(tmp_path, inference, method, size, shift, expected_bgr):
+    import cv2
+    import numpy as np
+    from people_gator.core.document_parser import DocumentParser
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout, Position
+
+    _, forward = inference
+    points = [(70, 139), (145, 105), (119, 152), (105, 187), (165, 179)]
+    reference = np.array(REFERENCE, dtype=np.float32) + np.array(shift, dtype=np.float32)
+    y, x = np.indices((260, 260))
+    bgr = np.stack(((7*x+3*y)%256, (x+y)%256, (2*x+5*y)%256), axis=-1).astype(np.uint8)
+    page = PeopleGatorPageLayout('page', bgr.shape[:2])
+    polygon = np.array([(60, 95), (175, 95), (175, 195), (60, 195)])
+    add_face(page, None, 'face', polygon, [Position(*point) for point in points])
+    doc = PeopleGatorDocument(page_layouts=[page], page_images={page.id: bgr})
+    ini = config(ALIGNMENT_METHOD=method, PRECISION='unrecognized')
+    if size != (112, 112):
+        ini['ENGINE_FACE_EMBEDDING'].update({
+            'ALIGNMENT_SIZE': json.dumps(size),
+            'ALIGNMENT_REFERENCE_LANDMARKS': json.dumps(reference.tolist()),
+        })
+    DocumentParser(ini, 'cpu', tmp_path).process_document(doc)
+    tensor = forward.call_args.args[0]
+    assert tensor.shape == (1, 3, size[1], size[0])
+    assert str(tensor.dtype) == 'torch.float32'
+    rgb = (tensor[0].permute(1, 2, 0).numpy() + 1) * 127.5
+
+    if method == 'OPENCV':
+        transform, _ = cv2.estimateAffinePartial2D(
+            np.asarray(points, dtype=np.float32), reference, ransacReprojThreshold=float('inf'),
+        )
+        expected = cv2.warpAffine(bgr, transform, size, flags=cv2.INTER_CUBIC)
+        np.testing.assert_allclose(rgb, expected[..., ::-1], atol=1e-4)
+    else:
+        # Golden samples from the DCGM service's affine crop and antialiased tensor resize.
+        actual = rgb[[10, 78, 40, 56, 93], [14, 23, 45, 59, 90]]
+        np.testing.assert_allclose(actual, np.array(expected_bgr)[:, ::-1], atol=1.01)
+
+
+@pytest.mark.parametrize('method', ['OPENCV', 'DCGM'])
+def test_landmark_at_page_origin_can_align(tmp_path, inference, method):
+    import numpy as np
+    from people_gator.core.document_parser import DocumentParser
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout, Position
+
+    _, forward = inference
+    points = [Position(x - REFERENCE[0][0], y - REFERENCE[0][1] + 1) for x, y in REFERENCE]
+    points[0] = Position(0, 0)
+    page = PeopleGatorPageLayout('page', (100, 100))
+    polygon = np.array([(0, 0), (40, 0), (40, 46), (0, 46)])
+    add_face(page, None, 'face', polygon, points)
+    bgr = np.zeros((100, 100, 3), dtype=np.uint8)
+    bgr[:46, :40] = 255
+    doc = PeopleGatorDocument(page_layouts=[page], page_images={page.id: bgr})
+    DocumentParser(config(ALIGNMENT_METHOD=method), 'cpu', tmp_path).process_document(doc)
+    rgb = forward.call_args.args[0]
+    assert rgb[0, :, 15, 15].tolist() == [-1, -1, -1]
+
+
+def test_enabling_example_leaves_rounding_disabled(tmp_path, inference):
+    from people_gator.core.document_parser import DocumentParser
+
+    path = Path(__file__).resolve().parents[1] / 'resources' / 'config.example.ini'
+    lines = path.read_text().splitlines()
+    section = lines.index('# [ENGINE_FACE_EMBEDDING]')
+    enablement = lines[section:lines.index('', section)]
+    ini = ConfigParser()
+    ini.read_string('\n'.join(line.removeprefix('# ') for line in enablement))
+    parser = DocumentParser(ini, 'cpu', tmp_path)
+    assert parser.engines[0].decimal_places is None

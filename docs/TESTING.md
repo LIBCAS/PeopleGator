@@ -150,9 +150,10 @@ A real process-pool regression requires POSIX `fork`; other systems use determin
 ## Face embeddings
 
 `tests/test_face_embedding.py` uses the INI factory, real face regions and
-AnnoPage records, and a mock at the timm model boundary. It covers landmark
-alignment and crop fallback, precision, output normalization and rounding,
-record provenance, engine order and checkpoint round-trips. Run it in the
+AnnoPage records, and a mock at the timm model boundary. It covers both
+alignment methods against expected pixels, JSON geometry overrides, landmark
+and crop fallback, AnnoPage precision settings, output normalization and
+rounding, record provenance, engine order and checkpoint round-trips. Run it in the
 `tool` or `full` test environment. A pretrained-model smoke test also needs
 the selected weights and a device supporting the configured dtype.
 
