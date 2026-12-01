@@ -299,6 +299,21 @@ precision and rounding settings.
 Embeddings are available in memory and in [complete document checkpoints](CHECKPOINTS.md).
 ALTO, PAGE and PeopleGatorApp exports omit these vectors.
 
+The local CLI can write all stored face embeddings after processing, independent
+of PeopleGatorApp export or model support. Both destinations use the complete
+AnnoPage `ObjectEmbedding` schema, with the original metadata and vector values.
+
+- `--output-embeddings-path DIR` writes `<page-id>.json` for every page, or
+  `<page-id>.jsonl` when `--embeddings-jsonlines` is set.
+- `--output-embeddings-file FILE` writes a flat sequence of records from the
+  entire document to the supplied filename.
+
+Both modes write UTF-8. JSON uses an array, and JSON Lines writes one complete
+record per line. A file with zero records contains an empty array in JSON or
+zero lines in JSON Lines. Records follow page order, face order within each
+page and embedding order within each face.
+See [CLI and INI destination options](PROCESSING.md#parse_folder-configuration).
+
 ## Face LLM diagnostics
 
 `[PARSE_FOLDER] OUTPUT_FACE_PROMPTS_PATH` or `--output-face-prompts-path DIR`
