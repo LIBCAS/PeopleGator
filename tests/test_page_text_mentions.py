@@ -1,0 +1,263 @@
+import json
+import logging
+import os
+
+import pytest
+
+
+NAMESPACE = 'http://schema.primaresearch.org/PAGE/gts/pagecontent/2019-07-15'
+NS = {'pc': NAMESPACE}
+LINE_TEXT = '😀 Jan Novák & Jan Novák'
+ORIGINAL_CUSTOM = {'heights': [7.123, 2.678], 'category': 'caption',
+                   'ocr': {'reviewed': True, 'labels': ['a&b', None]}}
+IDENTITY = {
+    'tag_id': 'person_1', 'mods_id': 'MODS_PERSON_1', 'mods_uuid': 'mods-uuid',
+    'record_identifier': 'record-id', 'used_ai_models': {'model.entity-matching': 'test'},
+    'creation_date_time': '2026-10-19T12:00:00+00:00', 'confidence': 0.9,
+    'identity': {'name': 'Jan Novák', 'peoplegator_id': 'ed8bae46-adff-4c10-81d7-2b03c210cc3e',
+                 'other_ids': {'wikidata': 'Q1'}},
+}
+
+
+@pytest.fixture(autouse=True)
+def processing_only(runtime_mode):
+    if runtime_mode == 'client':
+        pytest.skip('PAGE layout requires processing extras')
+
+
+def page_xml(image='p1.jpg', include_face=False):
+    from lxml import etree
+
+    root = etree.Element(f'{{{NAMESPACE}}}PcGts', nsmap={None: NAMESPACE})
+    page = etree.SubElement(root, 'Page', imageFilename=image, imageWidth='200', imageHeight='100')
+    region = etree.SubElement(page, 'TextRegion', id='r1')
+    etree.SubElement(region, 'Coords', points='2,2 198,2 198,98 2,98')
+    texts = [LINE_TEXT, 'Novák yesterday.', 'He met Jan', 'No names.']
+    customs = [json.dumps(ORIGINAL_CUSTOM), None, None, json.dumps(ORIGINAL_CUSTOM)]
+    for i, (text, custom) in enumerate(zip(texts, customs), start=1):
+        line = etree.SubElement(region, 'TextLine', id=f'l{i}')
+        if custom is not None:
+            line.set('custom', custom)
+        y = 20 * i
+        etree.SubElement(line, 'Coords', points=f'4,{y-10} 196,{y-10} 196,{y+5} 4,{y+5}')
+        etree.SubElement(line, 'Baseline', points=f'4,{y} 196,{y}')
+        etree.SubElement(etree.SubElement(line, 'TextEquiv'), 'Unicode').text = text
+    if include_face:
+        from test_annotated_page_export import face_xml
+
+        photo = etree.SubElement(page, 'ImageRegion', id='photo', custom=json.dumps({
+            'category': 'Photograph', 'detection_confidence': 0.85,
+            'metadata': {'tag_id': 'photo_tag', 'mods_id': 'MODS_PHOTO',
+                         'description': 'A photograph', 'creation_date_time': IDENTITY['creation_date_time']},
+        }))
+        etree.SubElement(photo, 'Coords', points='0,0 31,0 31,31 0,31')
+        face = etree.fromstring(face_xml('face_1', IDENTITY['identity']['peoplegator_id'], 'Jan Novák'))
+        custom = json.loads(face.get('custom'))
+        custom['metadata']['creation_date_time'] = IDENTITY['creation_date_time']
+        custom['metadata']['page_identity'] = IDENTITY
+        face.set('custom', json.dumps(custom))
+        page.append(face)
+    return etree.fromstring(etree.tostring(root))
+
+
+def parse_layout(root):
+    from lxml import etree
+    from people_gator.core.layout import PeopleGatorPageLayout
+
+    page = PeopleGatorPageLayout()
+    page.from_pagexml_string(etree.tostring(root, encoding='unicode'))
+    return page
+
+
+def serialized_page(page, **options):
+    from lxml import etree
+
+    return etree.fromstring(page.to_pagexml_string(**options).encode())
+
+
+def line_elements(root):
+    return root.findall('.//pc:TextLine', NS)
+
+
+def line_customs(root):
+    return [json.loads(line.get('custom', '{}')) for line in line_elements(root)]
+
+
+@pytest.fixture
+def annotated_page():
+    from people_gator.core.layout import PeopleGatorPageIdentity, PeopleGatorTextEntityMention
+    from people_gator.text import SourceLine, SourceSpan
+
+    page = parse_layout(page_xml(include_face=True))
+    region = page.regions[0]
+    line1, line2, line3, _ = region.lines
+    identity = PeopleGatorPageIdentity.from_dict(IDENTITY)
+    page.text_entities = [
+        PeopleGatorTextEntityMention('Jan Novák', 'discard detection context', line1, (2, 11),
+                                     identity, proposed_name='discard proposal', description='discard description'),
+        PeopleGatorTextEntityMention('Jan Novák', '', line1, (14, 23)),
+        # The source order intentionally differs from the serialized XML line order.
+        PeopleGatorTextEntityMention(
+            'Jan Novák', 'discard multiline context', page_identity=identity, source_spans=(
+                SourceSpan(SourceLine(0, page.id, 0, region.id, 2, line3.id), 7, 10),
+                SourceSpan(SourceLine(0, page.id, 0, region.id, 1, line2.id), 0, 5),
+            )),
+    ]
+    return page
+
+
+@pytest.mark.parametrize('validate_id', [False, True])
+def test_page_mentions_preserve_ocr_metadata_and_round_trip(annotated_page, validate_id):
+    from lxml import etree
+
+    output = serialized_page(annotated_page, validate_id=validate_id)
+    assert etree.QName(output).namespace == NAMESPACE
+    source = page_xml(include_face=True)
+    for before, after in zip(line_elements(source), line_elements(output), strict=True):
+        assert after.get('id') == ('id_' if validate_id else '') + before.get('id')
+        for child in ('Coords', 'Baseline'):
+            assert after.find(f'pc:{child}', NS).attrib == before.find(f'pc:{child}', NS).attrib
+        assert after.findtext('pc:TextEquiv/pc:Unicode', namespaces=NS) == before.findtext(
+            'pc:TextEquiv/pc:Unicode', namespaces=NS)
+
+    first, second, third, fourth = line_customs(output)
+    assert fourth == ORIGINAL_CUSTOM
+    assert {key: first[key] for key in ORIGINAL_CUSTOM} == ORIGINAL_CUSTOM
+    linked, unresolved = first['text_entities']
+    assert linked == {'mention_id': linked['mention_id'], 'type': 'person', 'name': 'Jan Novák',
+                      'start': 2, 'end': 11, 'page_identity': IDENTITY}
+    assert unresolved == {'mention_id': unresolved['mention_id'], 'type': 'person', 'name': 'Jan Novák',
+                          'start': 14, 'end': 23, 'page_identity': None}
+    part1, part0 = second['text_entities'][0], third['text_entities'][0]
+    assert len({linked['mention_id'], unresolved['mention_id'], part0['mention_id']}) == 3
+    assert part0 == {'mention_id': part0['mention_id'], 'type': 'person', 'name': 'Jan Novák',
+                     'start': 7, 'end': 10, 'part': 0, 'page_identity': IDENTITY}
+    assert part1 == dict(part0, start=0, end=5, part=1)
+
+    reloaded = parse_layout(output)
+    first_mention, second_mention, multiline = reloaded.text_entities
+    line = reloaded.regions[0].lines[0]
+    assert first_mention is not second_mention
+    assert first_mention.line is second_mention.line is line
+    assert first_mention.span == (2, 11)
+    assert second_mention.span == (14, 23)
+    assert first_mention.page_identity.to_dict() == IDENTITY
+    assert second_mention.page_identity is None
+    assert multiline.page_identity.to_dict() == IDENTITY
+    assert [(span.source.line_index, span.start, span.end)
+            for span in multiline.source_spans] == [(2, 7, 10), (1, 0, 5)]
+    assert all(mention.text == '' and mention.proposed_name is None and mention.description is None
+               for mention in reloaded.text_entities)
+    face, = reloaded.faces
+    assert face.source_region.id == 'photo'
+    assert face.source_region.graphical_metadata.description == 'A photograph'
+    assert face.face_metadata.to_dict() == annotated_page.faces[0].face_metadata.to_dict()
+    assert line_customs(serialized_page(reloaded)) == [first, second, third, fourth]
+
+    reloaded.text_entities.remove(first_mention)
+    first, *_ = line_customs(serialized_page(reloaded))
+    assert len(first['text_entities']) == 1
+    assert first['text_entities'][0]['start'] == 14
+    assert {key: first[key] for key in ORIGINAL_CUSTOM} == ORIGINAL_CUSTOM
+
+
+def test_page_output_validates_against_official_2019_schema(annotated_page):
+    from lxml import etree
+
+    path = os.environ.get('PAGE_2019_XSD')
+    if not path:
+        pytest.skip('Set PAGE_2019_XSD to the official 2019 pagecontent.xsd')
+    schema = etree.XMLSchema(etree.parse(path))
+    schema.assertValid(serialized_page(annotated_page))
+
+
+@pytest.mark.parametrize('raw', ['broken {', 'null', '[1, 2]', 'heights_v2:bad', 'heights_v2:[7,2]'])
+def test_unmergeable_custom_is_preserved_and_mentions_are_skipped(raw, caplog):
+    from people_gator.core.layout import PeopleGatorTextEntityMention
+
+    root = page_xml()
+    line_elements(root)[0].set('custom', raw)
+    with caplog.at_level(logging.WARNING):
+        page = parse_layout(root)
+        line = page.regions[0].lines[0]
+        if raw == 'heights_v2:[7,2]':
+            assert line.heights == [7, 2]
+        page.text_entities.append(PeopleGatorTextEntityMention('Jan Novák', '', line, (2, 11)))
+        output = serialized_page(page)
+    assert line_elements(output)[0].get('custom') == raw
+    assert 'malformed or non-object custom metadata' in caplog.text
+    assert 'skipping text mention' in caplog.text
+
+
+def test_invalid_source_mappings_are_skipped_as_whole_occurrences(annotated_page, caplog):
+    from dataclasses import replace
+    from people_gator.core.layout import PeopleGatorTextEntityMention
+
+    good, legacy, multiline = annotated_page.text_entities
+    first, last = multiline.source_spans
+    legacy.span = (14, 99)
+    stale = PeopleGatorTextEntityMention(
+        'Jan Novák', '', source_spans=(first, replace(last, source=replace(last.source, line_id='missing'))))
+    invalid_type = PeopleGatorTextEntityMention('Jan Novák', '', legacy.line, (14.0, 23))
+    annotated_page.text_entities = [good, legacy, stale, invalid_type]
+    with caplog.at_level(logging.WARNING):
+        first, second, third, _ = line_customs(serialized_page(annotated_page))
+    assert len(first['text_entities']) == 1
+    assert 'text_entities' not in second and 'text_entities' not in third
+    assert caplog.text.count('invalid source mapping') == 3
+
+
+def test_invalid_import_fragment_does_not_restore_partial_mention(annotated_page, caplog):
+    output = serialized_page(annotated_page)
+    line = line_elements(output)[2]
+    custom = json.loads(line.get('custom'))
+    custom['text_entities'][0]['end'] = 999
+    line.set('custom', json.dumps(custom))
+    with caplog.at_level(logging.WARNING):
+        reloaded = parse_layout(output)
+    assert len(reloaded.text_entities) == 2
+    assert 'skipping invalid text mention' in caplog.text
+
+
+def test_old_and_empty_page_are_readable_without_annotations():
+    root = page_xml()
+    old = parse_layout(root)
+    assert not old.text_entities
+    assert len(old.regions[0].lines) == 4
+    first, second, _, fourth = line_customs(serialized_page(old))
+    assert first == fourth == ORIGINAL_CUSTOM
+    assert 'text_entities' not in second
+    root.find('pc:Page', NS).remove(root.find('pc:Page/pc:TextRegion', NS))
+    empty = parse_layout(root)
+    assert empty.regions == empty.text_entities == []
+    assert line_elements(serialized_page(empty)) == []
+
+
+def test_document_reload_rebases_multiline_spans_to_page_position_and_id(annotated_page, tmp_path, caplog):
+    from dataclasses import replace
+    from lxml import etree
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityMention
+
+    output = tmp_path / 'output'
+    output.mkdir()
+    root = serialized_page(annotated_page)
+    for page_id in ('p0', 'p1'):
+        root.find('pc:Page', NS).set('imageFilename', f'{page_id}.jpg')
+        etree.ElementTree(root).write(tmp_path / f'{page_id}.xml', encoding='utf-8')
+    doc = PeopleGatorDocument(page_xmls_dir=str(tmp_path))
+    assert {page.id for page in doc.page_layouts} == {'p0', 'p1'}
+    for index, page in enumerate(doc.page_layouts):
+        multiline = next(mention for mention in page.text_entities if mention.source_spans)
+        assert {(span.source.page_index, span.source.page_id)
+                for span in multiline.source_spans} == {(index, page.id)}
+        assert len(multiline.resolve_sources(page, index)) == 2
+        wrong_page = tuple(replace(span, source=replace(span.source, page_index=1 - index))
+                           for span in multiline.source_spans)
+        page.text_entities.append(PeopleGatorTextEntityMention('Wrong page', '', source_spans=wrong_page))
+    with caplog.at_level(logging.WARNING):
+        doc.to_pagexml(str(output))
+    assert caplog.text.count('invalid source mapping') == 2
+    for page_id in ('p0', 'p1'):
+        reloaded = parse_layout(etree.parse(output / f'{page_id}.xml').getroot())
+        assert len(reloaded.text_entities) == 3
+        assert any(mention.source_spans for mention in reloaded.text_entities)
