@@ -1146,12 +1146,14 @@ create receipts remain replayable after a propagation failure. There is no gener
 exception handling in `DocumentParser`. Reruns skip protected resolutions.
 
 `PeopleGatorDocument.entity_linking_journal` is an **in-memory** list of creation
-receipts (`state`, original object `targets`, source evidence, `entity_id`). A receipt
-is marked `uncertain` before POST; malformed/missing responses or exceptions retain
-that state and no app ID is fabricated. The failed unit logs that manual app
-reconciliation is required; later independent units continue. Retries of the same document skip uncertain
-targets and matching names/aliases with an actionable warning until a caller
-reconciles the app state. A successful response records `created` and its ID before
+receipts. Each new receipt records `state`, original object `targets`, original
+`source` evidence, `entity_id`, and the consolidated `short_description` and
+`description` strings supplied in the POST. Before the request, the engine saves
+both strings and marks the receipt `uncertain`. On an exception or an unusable
+response, the receipt stays `uncertain` with no app ID. The failed unit logs that
+manual app reconciliation is required. Later independent units continue. Retries of
+the same document skip uncertain targets and matching names/aliases and log a warning
+until a caller reconciles the app state. A successful response records `created` and its ID before
 propagation, so interrupted propagation can replay the receipt. Face-only direct
 `process_page` calls retain equivalent receipts on their page object.
 

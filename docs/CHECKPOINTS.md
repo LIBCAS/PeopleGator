@@ -13,7 +13,7 @@ peoplegator --config config.ini --input-alto-path input/alto \
 
 After each successful engine, the parser writes a new stage directory under `DIR/<run>/<stage-number>-<engine-class>/`. Numbering starts at 0001. Each invocation that saves gets its own run directory. Each stage contains two files, written in this order.
 
-- `document.pkl` contains the complete document returned by the engine, including layouts, shared identities, prompts, linking receipts and any cached images.
+- `document.pkl` contains the complete document returned by the engine, including layouts, shared identities, prompts, linking receipts and any cached images. For both confirmed and uncertain entity creates, new receipts retain the descriptions submitted in the POST.
 - `checkpoint.json` contains the document ID, completed engine class, zero-based `last_completed` index and zero-based `next_step` index into the loaded engine list. Only `next_step` controls resume.
 
 Pass the stage directory or its `checkpoint.json`. A copied pair works on its own. For example, if the first engine was face detection, substitute its actual run directory below.

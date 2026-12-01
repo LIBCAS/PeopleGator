@@ -331,12 +331,15 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 if decision.action == 'select':
                     entity = candidates[decision.item_id]
                 else:
-                    record = {'state': 'uncertain', 'targets': tuple(targets), 'source': source, 'entity_id': None}
+                    record = {
+                        'state': 'uncertain', 'targets': tuple(targets), 'source': source, 'entity_id': None,
+                        'description': decision.description, 'short_description': decision.short_description,
+                    }
                     pending.append(record)  # Journal before POST: its success may be unknowable.
                     operation = 'entity creation'
                     created = self.db_api_service.create_entity(
-                        name=name, aliases=source['aliases'], description=decision.description,
-                        short_description=decision.short_description)
+                        name=name, aliases=source['aliases'], description=record['description'],
+                        short_description=record['short_description'])
                     if (not isinstance(created, dict) or not _text(created.get('entity_id'))
                             or created.get('entity_type', 'person') != 'person'
                             or created.get('name', name) != name):

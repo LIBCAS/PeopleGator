@@ -7,6 +7,7 @@ from pathlib import Path
 import pickle
 import shutil
 import sys
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -329,8 +330,10 @@ def test_cli_configuration_and_resume_outputs(tmp_path, monkeypatch, mode):
 
 
 @pytest.mark.parametrize('fmt', ['alto', 'page'])
-def test_real_linking_receipts_and_completed_linker_not_called(tmp_path, monkeypatch, fmt):
+@pytest.mark.parametrize('state', ['created', 'uncertain'])
+def test_creation_receipt_preserves_post_descriptions_on_checkpoint_resume(tmp_path, monkeypatch, fmt, state):
     from test_entity_matching import document, decision
+    from people_gator.core.db import DatabaseApiService
     from people_gator.core.document_parser import DocumentParser, engine_factory
     from people_gator.core import document_parser
     prompt = tmp_path / 'link.json'
@@ -339,19 +342,42 @@ def test_real_linking_receipts_and_completed_linker_not_called(tmp_path, monkeyp
     config.read_dict({'PARSE_FOLDER': {'PROCESSING_CHECKPOINTS': str(tmp_path / 'snapshots')},
         'ENGINE_LINK': {'METHOD': 'ENTITY_MATCHING', 'PROMPT_TEMPLATE_PATH': str(prompt),
                         'API_KEY': 'private-key-123456', 'API_URL': 'https://example.invalid', 'MODEL_NAME': 'mock'}})
-    db = Mock()
-    db.search_entities.return_value = {'items': []}
-    db.create_entity.return_value = {'entity_id': 'created'}
+    db = object.__new__(DatabaseApiService)
+    db.api_url = 'https://example.invalid'
+    db.connector = Mock()
+    db.connector.get.return_value = SimpleNamespace(status_code=200, json=lambda: {'items': []})
+    doc = document(fmt)
+    receipt_snapshots = []
+
+    def post(url, *, json):
+        receipt_snapshots.extend(dict(receipt) for receipt in doc.entity_linking_journal)
+        if state == 'uncertain':
+            raise TimeoutError('outcome unknown')
+        return SimpleNamespace(status_code=201, json=lambda: {'entity_id': 'created'})
+
+    db.connector.post.side_effect = post
     engine = engine_factory(config['ENGINE_LINK'], str(tmp_path), 'cpu', db)
     engine.llm_prompter = Mock(return_value=decision('create'))
     monkeypatch.setattr(document_parser, 'engine_factory', Mock(return_value=engine))
     parser = DocumentParser(config, 'cpu', str(tmp_path))
-    parser.process_document(document(fmt))
-    assert db.create_entity.call_count == 1
+    parser.process_document(doc)
+    assert db.connector.post.call_count == 1
+    payload = db.connector.post.call_args.kwargs['json']
+    at_post, = receipt_snapshots
+    assert at_post['state'] == 'uncertain' and at_post['entity_id'] is None
+    assert at_post['description'] == payload['description'] == 'Karel Čapek byl český spisovatel.'
+    assert at_post['short_description'] == payload['short_description'] == 'Český spisovatel.'
     path, = snapshots(tmp_path)
     engine.process_document = Mock(side_effect=AssertionError('completed linker must not rerun'))
     restored = parser.process_document(None, resume_from_checkpoint=path)
     cluster = restored.text_entity_clusters[0]
-    assert restored.entity_linking_journal[0]['targets'][0] is cluster
-    assert cluster.identity.peoplegator_id == 'created'
-    assert db.create_entity.call_count == 1
+    receipt, = restored.entity_linking_journal
+    expected_id = 'created' if state == 'created' else None
+    assert receipt['targets'][0] is cluster
+    assert receipt['state'] == state and receipt['entity_id'] == expected_id
+    assert receipt['source']['description'] == 'Czech writer'
+    assert receipt['source']['short_description'] == 'writer'
+    assert receipt['description'] == payload['description']
+    assert receipt['short_description'] == payload['short_description']
+    assert (cluster.identity.peoplegator_id if cluster.identity is not None else None) == expected_id
+    assert db.connector.post.call_count == 1
