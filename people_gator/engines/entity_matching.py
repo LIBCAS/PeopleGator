@@ -63,6 +63,8 @@ class EntityMatchingResult(BaseModel):
     item_id: int | None
     name: str | None
     reason: str
+    short_description: str
+    description: str
     model_config = ConfigDict(extra='forbid', strict=True, revalidate_instances='always')
 
     @field_validator('reason')
@@ -75,6 +77,19 @@ class EntityMatchingResult(BaseModel):
         """
         if not _text(value):
             raise ValueError('A nonblank reason is required')
+        return value
+
+    @field_validator('short_description', 'description')
+    @classmethod
+    def validate_description(cls, value):
+        """Normalize description whitespace and reject unusable nonblank text.
+
+        Args:
+            value: Consolidated description, or an empty string.
+        """
+        value = value.strip()
+        if value and not is_valid_text(value):
+            raise ValueError('Consolidated description contains invalid characters')
         return value
 
     @model_validator(mode='after')
@@ -316,18 +331,22 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 if decision.action == 'select':
                     entity = candidates[decision.item_id]
                 else:
-                    record = {'state': 'uncertain', 'targets': tuple(targets), 'source': source, 'entity_id': None}
+                    record = {
+                        'state': 'uncertain', 'targets': tuple(targets), 'source': source, 'entity_id': None,
+                        'description': decision.description, 'short_description': decision.short_description,
+                    }
                     pending.append(record)  # Journal before POST: its success may be unknowable.
                     operation = 'entity creation'
                     created = self.db_api_service.create_entity(
-                        name=name, aliases=source['aliases'], description=source['description'],
-                        short_description=source['short_description'])
+                        name=name, aliases=source['aliases'], description=record['description'],
+                        short_description=record['short_description'])
                     if (not isinstance(created, dict) or not _text(created.get('entity_id'))
                             or created.get('entity_type', 'person') != 'person'
                             or created.get('name', name) != name):
                         raise _MatchingValidationError('invalid entity create response')
-                    entity = {k: source[k] for k in ('name', 'aliases', 'description', 'short_description')}
-                    entity.update(entity_type='person', entity_id=created['entity_id'])
+                    entity = dict(entity_type='person', entity_id=created['entity_id'], name=name,
+                                  aliases=source['aliases'], description=decision.description,
+                                  short_description=decision.short_description)
                     record.update(state='created', entity_id=entity['entity_id'])
                     logger.debug('Entity unit %d: created an entity', position)
             except Exception as exc:
@@ -360,6 +379,8 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             # document state must still fail fast. Successful create receipts can
             # replay on retry without repeating the POST.
             self._apply(document, unit, entity['entity_id'])
+            if decision.action == 'select':
+                self._update_descriptions(position, entity, decision)
             cache[entity['entity_id']] = entity
             known.append((source, entity['entity_id']))
             linked += 1
@@ -367,6 +388,30 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
         log_summary('Entity matching summary: %d processed; %d linked; %d failed; %d skipped',
                     len(units), linked, failed, skipped)
         return document
+
+    def _update_descriptions(self, position, entity, decision):
+        """Persist changed descriptions without undoing a successful link.
+
+        Args:
+            position: Document unit index used in safe diagnostics.
+            entity: Selected candidate record shared with the existing run cache.
+            decision: Validated matching result.
+        """
+        changes = {key: value for key, value in (
+            ('short_description', decision.short_description), ('description', decision.description)
+        ) if value and value != entity[key]}
+        if not changes:
+            return
+        try:
+            updated = self.db_api_service.update_entity_descriptions(entity['entity_id'], **changes)
+        except Exception as exc:
+            logger.warning('Entity unit %d: description update failed (%s); identity linked',
+                           position, type(exc).__name__)
+            return
+        if updated is None:
+            logger.warning('Entity unit %d: description update failed; identity linked', position)
+            return
+        entity.update(changes)
 
     def process_page(self, page_layout):
         """Retain face-only page callers through the document-wide implementation.
@@ -431,10 +476,32 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
         """
         source = caption if isinstance(caption, dict) else {'captions': [caption] if caption else []}
         entities = [dict(entity, item_id=index) for index, entity in enumerate(db_entities)]
+        source_has_description = (any(_text(source.get(key)) for key in ('short_description', 'description'))
+                                  or any(_text(value) for value in (source.get('descriptions') or [])))
+
+        # Bind evidence to this request's response validation so missing
+        # descriptions use the shared prompter's schema retry path.
+        class MatchingResponse(EntityMatchingResult):
+            """Matching decision validated against the current request's evidence."""
+
+            @model_validator(mode='after')
+            def validate_description_evidence(self):
+                """Require both descriptions when the linked records supply evidence."""
+                if self.action == 'unresolved':
+                    return self
+                has_description = source_has_description
+                if self.action == 'select' and self.item_id < len(entities):
+                    candidate = entities[self.item_id]
+                    has_description = has_description or any(
+                        _text(candidate.get(key)) for key in ('short_description', 'description'))
+                if has_description and not (self.short_description and self.description):
+                    raise ValueError('Both consolidated descriptions are required when descriptive evidence exists')
+                return self
+
         result = self.llm_prompter(data={'name': name, 'context': source, 'entities': entities},
-                                   response_model=EntityMatchingResult, interactions=interactions)
+                                   response_model=MatchingResponse, interactions=interactions)
         try:
-            result = EntityMatchingResult.model_validate(result)
+            result = MatchingResponse.model_validate(result)
         except ValidationError:
             raise _MatchingValidationError(
                 f'invalid/unusable LLM decision schema; candidate_count={len(entities)}') from None

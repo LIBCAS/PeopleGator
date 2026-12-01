@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 import logging
+from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
 import pytest
@@ -32,7 +33,8 @@ def test_unit_12_safe_validation_reason_and_later_success(engine, caplog, bad, e
     engine.db_api_service.search_entities.side_effect = [{'items': [hit]}, {'items': [later_hit]}]
     engine.db_api_service.get_entity_info.side_effect = [hit, later_hit]
     payload = dict(action='select', source_is_person=True, item_id=0,
-                   name=hit['name'], reason='private-reason OCR caption')
+                   name=hit['name'], reason='private-reason OCR caption',
+                   short_description='Český spisovatel.', description='Karel Čapek byl český spisovatel.')
     engine.llm_prompter.side_effect = [dict(payload, **bad), dict(payload)]
     with caplog.at_level(logging.DEBUG):
         assert engine.process_document(doc) is doc
@@ -79,8 +81,10 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
     before = deepcopy(attached.face_metadata.to_dict())
     wrapper = first.text_entities[0].page_identity
     later = add_cluster(doc, name='private-later')
+    later_decision = decision('create', name=later.name,
+                              short_description='Francouzský malíř.', description='Byl francouzským malířem.')
     error = ConnectionError('private-credential private-OCR private-caption private-response')
-    engine.llm_prompter.side_effect = [decision('create'), decision('create', name=later.name)]
+    engine.llm_prompter.side_effect = [decision('create'), later_decision]
     engine.db_api_service.create_entity.side_effect = [{'entity_id': 'first'}, {'entity_id': 'later'}]
     if failure.startswith('search'):
         bad = error if failure == 'search' else None if failure == 'search_payload' else {'items': [None]}
@@ -89,7 +93,7 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
         engine.db_api_service.search_entities.side_effect = [{'items': [{'entity_id': 'bad'}]}, {'items': []}]
         engine.db_api_service.get_entity_info.side_effect = [error if failure == 'details' else {'private': 'OCR'}]
     if failure.startswith('search') or failure.startswith('details'):
-        engine.llm_prompter.side_effect = [decision('create', name=later.name)]
+        engine.llm_prompter.side_effect = [later_decision]
         engine.db_api_service.create_entity.side_effect = [{'entity_id': 'later'}]
     if failure in ('llm_request', 'llm_response', 'pydantic'):
         if failure == 'pydantic':
@@ -99,7 +103,7 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
                 error = exc
         else:
             error = (LLMRequestError if failure == 'llm_request' else LLMResponseError)('private-payload')
-        engine.llm_prompter.side_effect = [error, decision('create', name=later.name)]
+        engine.llm_prompter.side_effect = [error, later_decision]
         engine.db_api_service.create_entity.side_effect = [{'entity_id': 'later'}]
     if failure.startswith('create'):
         engine.db_api_service.create_entity.side_effect = [error if failure == 'create' else None, {'entity_id': 'later'}]
@@ -127,7 +131,45 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
         assert '2 processed; 1 linked; 0 failed; 1 skipped' in caplog.text
     else:
         engine.db_api_service.create_entity.assert_called_once_with(
-            name=later.name, aliases=[], description='French painter', short_description='')
+            name=later.name, aliases=[], description='Byl francouzským malířem.',
+            short_description='Francouzský malíř.')
+
+
+@pytest.mark.parametrize('failure', ['status', 'invalid-json', 'invalid-entity', 'transport'])
+def test_failed_description_patch_preserves_link_and_previous_candidate_state(engine, caplog, failure):
+    from people_gator.core.db import DatabaseApiService
+
+    doc = document()
+    later = add_cluster(doc, description='Czech writer')
+    record = candidate()
+    service = object.__new__(DatabaseApiService)
+    service.api_url = 'https://example.invalid/'
+    service.connector = Mock()
+    search = NS(status_code=200, json=lambda: {'items': [{'entity_id': 'existing'}]})
+    service.connector.get.side_effect = [search, NS(status_code=200, json=lambda: record), search]
+    if failure == 'transport':
+        service.connector.patch.side_effect = OSError('private-patch-response')
+    elif failure == 'invalid-entity':
+        service.connector.patch.return_value = NS(status_code=200, json=lambda: record)
+    else:
+        service.connector.patch.return_value = NS(
+            status_code=503 if failure == 'status' else 200,
+            json=Mock(side_effect=ValueError('private-patch-response')),
+        )
+    engine.db_api_service = service
+    engine.llm_prompter.side_effect = [
+        decision('select', 0),
+        decision('select', 0, short_description='Český spisovatel.', description='Byl českým spisovatelem.'),
+    ]
+
+    engine.process_document(doc)
+
+    assert doc.text_entity_clusters[0].identity.peoplegator_id == later.identity.peoplegator_id == 'existing'
+    assert service.connector.patch.call_count == 2
+    assert 'Entity unit 0: description update failed' in caplog.text
+    assert 'private-patch-response' not in caplog.text
+    later_candidate = engine.llm_prompter.call_args.kwargs['data']['entities'][0]
+    assert later_candidate['description'] == 'Czech writer' and later_candidate['short_description'] == ''
 
 
 @pytest.mark.parametrize('interrupt', [KeyboardInterrupt, SystemExit])
@@ -175,7 +217,8 @@ def test_parse_folder_exports_failed_face_diagnostics_and_normal_outputs(
     db.search_entities.return_value = {'items': [hit]}
     db.get_entity_info.return_value = hit
     monkeypatch.setattr(document_parser, 'DatabaseApiService', Mock(return_value=db))
-    valid = dict(action='select', source_is_person=True, item_id=0, name=hit['name'], reason='private-reason')
+    valid = dict(action='select', source_is_person=True, item_id=0, name=hit['name'], reason='private-reason',
+                 short_description='Český spisovatel.', description='Karel Čapek byl český spisovatel.')
     invalid = dict(valid, name='private-mismatched-name')
     raw = json.dumps(invalid, ensure_ascii=False) if failure == 'selection' else '{private-malformed-response'
     attempts = 1 if failure == 'selection' else 3

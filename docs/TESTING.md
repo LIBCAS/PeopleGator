@@ -107,9 +107,9 @@ python -m pytest -q tests/test_face_assignment_text_entities.py
 
 ## Document-wide entity matching
 
-`tests/test_entity_matching.py` covers text-only, face-only and mixed identities; hydrated app candidates; strict select/create/unresolved decisions; caption reconciliation; protected IDs, metadata and source preservation; retries and uncertain-creation receipts.
+`tests/test_entity_matching.py` covers text-only, face-only and mixed identities; hydrated app candidates; strict select/create/unresolved decisions; caption reconciliation; protected IDs, metadata and source preservation; retries and uncertain-creation receipts. It checks consolidated description POST and PATCH payloads, unchanged fields and visibility to later matching units.
 
-`tests/test_entity_matching_failures.py` covers recoverable per-unit app/LLM failures, safe diagnostic reasons, continuing later units, interruption propagation and final face prompt/output preservation. Explicit source descriptions remain **LLM evidence**, not deterministic Python equality checks.
+`tests/test_entity_matching_failures.py` covers recoverable per-unit app/LLM failures, safe diagnostic reasons, continuing later units, interruption propagation and final face prompt/output preservation. It also checks that a failed PATCH preserves the selected ID and last known candidate details. `tests/test_prompt_resources.py` checks the Czech prompt contract and retries for empty descriptions when evidence is present.
 
 ```bash
 python -m pytest -q tests/test_entity_matching.py tests/test_entity_matching_failures.py

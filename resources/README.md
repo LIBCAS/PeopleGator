@@ -41,9 +41,9 @@ as untrusted evidence and preserve these contracts:
   pair and input order. Existing extraction/normalization rules remain in force.
 - Matching receives `name`, a source-evidence mapping `context`, and hydrated
   candidate records `entities`, without images. Typed select/create/unresolved
-  decisions use request-local `item_id`, never app `entity_id`. Descriptions are
-  semantic LLM evidence, not Python quotation/equality requirements; equivalent
-  duplicate app records remain eligible for selection without merging.
+  decisions use request-local `item_id`. The same response consolidates
+  `short_description` and `description` in Czech from supplied facts when
+  selecting or creating a person. See the [linking prompt contract](../docs/PROCESSING.md#external-linking-prompt-contract).
 
 All supplied keys are referenced by the compiled templates, including conditional
 face branches, so representative engine contexts render without missing/unused

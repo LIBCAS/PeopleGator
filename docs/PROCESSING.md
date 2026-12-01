@@ -1033,7 +1033,7 @@ justifies a distinct person (or a reliable named source has no candidates), and
 return `unresolved` on insufficient evidence. A retrieval score or vague hit alone
 is not identity proof; a single hit still goes through the LLM.
 
-The **engine validates structure and references only**: a supported action, a
+The engine validates the decision structure and references, including a supported action, a
 nonblank reason, a named person source for selection/creation, a real zero-based
 candidate index, the selected candidate's exact name and `entity_type=person`,
 and the original proposed name for creation. It does not compare free-form
@@ -1044,13 +1044,17 @@ and allow later units to run. Explicit `unresolved` outcomes also leave annotati
 unchanged and never fall through to creation.
 
 Equivalent duplicate app records do not require a unique choice: the LLM can
-select a matching existing record. Deduplicating, merging or rewriting those
-records belongs to the human/application data-quality workflow in PeopleGatorApp.
-This engine performs none of those operations.
+select a matching existing record. PeopleGatorApp owns duplicate cleanup.
 
-Creation supplies source names, distinct aliases and original cluster descriptions
-(member descriptions provide a fallback). It generates no biography and never
-patches existing app records. The app contract remains `entity_type=person`;
+The same LLM decision consolidates short and long descriptions. Creation uses
+source evidence and sends the consolidated descriptions with the source name
+and distinct aliases. Selection uses source evidence and the selected record's
+descriptions, preserving relevant supported facts and adding supported new facts.
+Only changed description fields are sent to the entity PATCH endpoint. Subsequent
+units see successfully saved descriptions in the existing candidate cache. If
+the PATCH fails, the selected ID remains linked, the engine warns, and later
+units continue with the last known candidate details. Unresolved decisions make
+no writes. The app contract remains `entity_type=person`;
 fictional/mythological person-like beings use that same existing category, with
 no new subtype/ontology support. Organizations and other non-person sources
 must not link or create through this engine.
@@ -1067,22 +1071,28 @@ name/context, detection/cluster proposals, page provenance and source spans.
 
 The [entity matching template](../resources/prompts/entity_matching.json)
 documents these structured inputs and their evidence limits. Configure it explicitly
-or supply another populated file requesting the typed decision. The response has
-five required fields: `action`, `source_is_person`, `item_id`, `name`, and `reason`.
-Legacy responses containing only an item index/name, or the earlier quotation-based
-`evidence` field, fail strict validation. Quote extraction, description equality
-and text normalization are not part of decision validation. A selection copies
-the trusted candidate index and exact name; creation uses a null index and the
-source name; unresolved uses null index/name. Every decision needs a nonblank
-reason explaining the assessment.
+or update your custom template to request all seven required fields:
+`action`, `source_is_person`, `item_id`, `name`, `reason`, `short_description`
+and `description` (the long description). A selection copies the trusted
+candidate index and exact name. Creation uses a null index and the source name.
+An unresolved decision uses null for both. Every decision needs a nonblank reason
+explaining the assessment.
+
+The short description is one concise identifying sentence. The long description
+gives a fuller factual account without repetition. Both use Czech for selection
+and creation, translating supplied facts when needed. The language of source
+extraction and clustering stays the same. When the source or selected candidate
+has a description, both output strings must be nonblank or the response follows
+the shared schema retry path. The prompt calls for empty strings when no facts
+are available and for unresolved decisions.
 
 The template permits selecting equivalent duplicate person records without
 merging them, and requires positive evidence of a different being before
 creation when candidates exist. `source_is_person=true` with unresolved means
 person identity remains ambiguous; false means a non-person or unreliable
 person-like source. Fictional/mythological beings share app type `person`.
-Descriptions guide the LLM's semantic decision only; Python does not compare
-description wording or demand quotations. No images are sent by this engine.
+The LLM decides whether the evidence supports an identity. Python compares
+description strings for deciding which fields to persist. The engine sends no images.
 
 No separate schema file is needed; generated Pydantic schemas take precedence
 over inherited `JSON_SCHEMA_PATH`. Strict validation rejects extra keys, booleans
@@ -1136,12 +1146,14 @@ create receipts remain replayable after a propagation failure. There is no gener
 exception handling in `DocumentParser`. Reruns skip protected resolutions.
 
 `PeopleGatorDocument.entity_linking_journal` is an **in-memory** list of creation
-receipts (`state`, original object `targets`, source evidence, `entity_id`). A receipt
-is marked `uncertain` before POST; malformed/missing responses or exceptions retain
-that state and no app ID is fabricated. The failed unit logs that manual app
-reconciliation is required; later independent units continue. Retries of the same document skip uncertain
-targets and matching names/aliases with an actionable warning until a caller
-reconciles the app state. A successful response records `created` and its ID before
+receipts. Each new receipt records `state`, original object `targets`, original
+`source` evidence, `entity_id`, and the consolidated `short_description` and
+`description` strings supplied in the POST. Before the request, the engine saves
+both strings and marks the receipt `uncertain`. On an exception or an unusable
+response, the receipt stays `uncertain` with no app ID. The failed unit logs that
+manual app reconciliation is required. Later independent units continue. Retries of
+the same document skip uncertain targets and matching names/aliases and log a warning
+until a caller reconciles the app state. A successful response records `created` and its ID before
 propagation, so interrupted propagation can replay the receipt. Face-only direct
 `process_page` calls retain equivalent receipts on their page object.
 
