@@ -10,7 +10,7 @@ from PIL import Image
 from torchvision.transforms.v2 import functional as tv_functional
 
 from people_gator.core.services import DateTimeService
-from people_gator.core.utils import config_get_list
+from people_gator.core.utils import config_get_dtype, config_get_list
 from people_gator.engines.base import DocumentProcessingEngine
 from people_gator.globals import software_name, software_version
 
@@ -60,9 +60,8 @@ class FaceEmbeddingEngine(DocumentProcessingEngine):
         super().__init__(config, device, config_path)
 
         import timm
-        from anno_page.engines.helpers import config_get_dtype
 
-        self.alignment_method = self.config.get("ALIGNMENT_METHOD", "OPENCV")
+        self.alignment_method = self.config.get("ALIGNMENT_METHOD", "DCGM")
         if self.alignment_method not in ("OPENCV", "DCGM"):
             raise ValueError(f"Unknown face embedding ALIGNMENT_METHOD: {self.alignment_method}")
         self.alignment_size = tuple(config_get_list(

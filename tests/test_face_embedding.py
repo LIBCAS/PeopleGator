@@ -271,7 +271,7 @@ def test_selected_alignment_matches_reference(tmp_path, inference, method, size,
     bgr = np.stack(((7*x+3*y)%256, (x+y)%256, (2*x+5*y)%256), axis=-1).astype(np.uint8)
     page = PeopleGatorPageLayout('page', bgr.shape[:2])
     polygon = np.array([(60, 95), (175, 95), (175, 195), (60, 195)])
-    add_face(page, None, 'face', polygon, [Position(*point) for point in points])
+    face = add_face(page, None, 'face', polygon, [Position(*point) for point in points])
     doc = PeopleGatorDocument(page_layouts=[page], page_images={page.id: bgr})
     ini = config(ALIGNMENT_METHOD=method, PRECISION='unrecognized')
     if size != (112, 112):
@@ -295,6 +295,10 @@ def test_selected_alignment_matches_reference(tmp_path, inference, method, size,
         # Golden samples from the DCGM service's affine crop and antialiased tensor resize.
         actual = rgb[[10, 78, 40, 56, 93], [14, 23, 45, 59, 90]]
         np.testing.assert_allclose(actual, np.array(expected_bgr)[:, ::-1], atol=1.01)
+        if size == (112, 112):
+            DocumentParser(config(), 'cpu', tmp_path).process_document(doc)
+            np.testing.assert_array_equal(forward.call_args.args[0].numpy(), tensor.numpy())
+            assert face.embeddings[-1].embedding == face.embeddings[-2].embedding
 
 
 @pytest.mark.parametrize('method', ['OPENCV', 'DCGM'])
@@ -317,7 +321,7 @@ def test_landmark_at_page_origin_can_align(tmp_path, inference, method):
     assert rgb[0, :, 15, 15].tolist() == [-1, -1, -1]
 
 
-def test_enabling_example_leaves_rounding_disabled(tmp_path, inference):
+def test_enabling_example_uses_dcgm_without_rounding(tmp_path, inference):
     from people_gator.core.document_parser import DocumentParser
 
     path = Path(__file__).resolve().parents[1] / 'resources' / 'config.example.ini'
@@ -327,4 +331,29 @@ def test_enabling_example_leaves_rounding_disabled(tmp_path, inference):
     ini = ConfigParser()
     ini.read_string('\n'.join(line.removeprefix('# ') for line in enablement))
     parser = DocumentParser(ini, 'cpu', tmp_path)
+    assert parser.engines[0].alignment_method == 'DCGM'
     assert parser.engines[0].decimal_places is None
+
+
+@pytest.mark.parametrize(('value', 'expected_dtype'), [
+    ('FLOAT32', 'float32'), ('Fp32', 'float32'),
+    ('Float16', 'float16'), ('FP16', 'float16'),
+    ('BFloat16', 'bfloat16'), ('BF16', 'bfloat16'),
+])
+def test_config_get_dtype_accepts_case_insensitive_aliases(value, expected_dtype):
+    import torch
+    from people_gator.core.utils import config_get_dtype
+
+    section = config(PRECISION=value)['ENGINE_FACE_EMBEDDING']
+    result = config_get_dtype(section, 'PRECISION', fallback=torch.float64)
+    assert str(result) == f'torch.{expected_dtype}'
+
+
+@pytest.mark.parametrize('settings', [{}, {'PRECISION': 'unknown'}])
+def test_config_get_dtype_uses_default_or_caller_fallback(settings):
+    import torch
+    from people_gator.core.utils import config_get_dtype
+
+    section = config(**settings)['ENGINE_FACE_EMBEDDING']
+    assert config_get_dtype(section, 'PRECISION') is torch.float32
+    assert config_get_dtype(section, 'PRECISION', fallback=torch.float64) is torch.float64

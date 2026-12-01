@@ -3,6 +3,7 @@ import cv2
 import json
 import logging
 import re
+import torch
 
 from anno_page.core.layout import AnnoPageRegionLayout
 from anno_page.enums.language import Language
@@ -58,6 +59,31 @@ def config_get_list(config, key, fallback=None, make_lowercase=False):
         value = [str(item).lower() if isinstance(item, str) else item for item in value]
 
     return value
+
+
+# Keep these aliases in sync with AnnoPage's engine configuration helper.
+_DTYPE_MAPPING = {
+    "float32": torch.float32,
+    "fp32": torch.float32,
+    "float16": torch.float16,
+    "fp16": torch.float16,
+    "bfloat16": torch.bfloat16,
+    "bf16": torch.bfloat16,
+}
+
+
+def config_get_dtype(config, key, fallback=torch.float32):
+    """Read an AnnoPage-style inference dtype without importing its engines.
+
+    Args:
+        config: INI configuration or engine section.
+        key: INI option containing a case-insensitive dtype name.
+        fallback: Value returned for missing or unrecognized settings.
+    """
+    dtype_name = config.get(key, None)
+    if dtype_name is None:
+        return fallback
+    return _DTYPE_MAPPING.get(dtype_name.lower(), fallback)
 
 
 def load_image(path):

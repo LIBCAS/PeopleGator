@@ -99,8 +99,8 @@ execution errors.
 | --- | --- | --- | --- |
 | `METHOD` | True | — | Selects `FACE_EMBEDDING`. |
 | `MODEL` | True | — | Hugging Face timm model identifier. The example uses `gaunernst/vit_small_patch8_gap_112.cosface_ms1mv3`. |
-| `PRECISION` | False | `float32` | AnnoPage resolves the inference dtype on the configured device. It accepts `float32`, `float16`, `bfloat16` and the aliases `fp32`, `fp16`, `bf16` case-insensitively. Missing and unrecognized values use `float32`. |
-| `ALIGNMENT_METHOD` | False | `OPENCV` | `OPENCV` estimates a partial affine transform and warps directly with bicubic interpolation. `DCGM` uses mean centered landmark-distance ratios for scale and SVD for rotation, then applies the inverse affine transform to a native-size bilinear crop and resizes with antialiased bilinear interpolation. |
+| `PRECISION` | False | `float32` | PeopleGator uses the AnnoPage dtype conventions. It accepts `float32`, `float16`, `bfloat16` and the aliases `fp32`, `fp16`, `bf16` case-insensitively. Missing and unrecognized values use `float32`. |
+| `ALIGNMENT_METHOD` | False | `DCGM` | `DCGM` uses mean centered landmark-distance ratios for scale and SVD for rotation, then applies the inverse affine transform to a native-size bilinear crop and resizes with antialiased bilinear interpolation. Set `OPENCV` to estimate a partial affine transform and warp directly with bicubic interpolation. |
 | `ALIGNMENT_SIZE` | False | `[112, 112]` | JSON list of output width and height in pixels. The documented model requires `[112, 112]`. |
 | `ALIGNMENT_REFERENCE_LANDMARKS` | False | ArcFace values below | JSON list of five `[x, y]` pairs in output pixels, in left eye, right eye, nose, left mouth corner, right mouth corner order. DCGM divides each coordinate by the corresponding output dimension. |
 | `DECIMAL_PLACES` | False | `None` | Optional integer used to round the L2-normalized vector. Omit it to keep the full computed values. |
