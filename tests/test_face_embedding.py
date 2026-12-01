@@ -227,6 +227,38 @@ def test_bbox_fallback_skips_empty_crop_and_honors_precision(
     assert result.processing_info.decimal_places == 1
 
 
+@pytest.mark.parametrize('decimal_places', [None, 0])
+def test_zero_decimal_places_warns_once_and_preserves_rounding(tmp_path, inference, caplog, decimal_places):
+    import numpy as np
+    from people_gator.core.document_parser import DocumentParser
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout
+
+    _, forward = inference
+    forward.side_effect = lambda pixels: pixels.new_ones((1, 512))
+    page = PeopleGatorPageLayout('page', (20, 20))
+    polygon = np.array([(0, 0), (10, 0), (10, 10), (0, 10)])
+    for name in ('first', 'second'):
+        add_face(page, None, name, polygon, [None] * 5)
+    doc = PeopleGatorDocument(page_layouts=[page],
+                              page_images={page.id: np.zeros((20, 20, 3), dtype=np.uint8)})
+    ini = config() if decimal_places is None else config(DECIMAL_PLACES=str(decimal_places))
+    parser = DocumentParser(ini, 'cpu', tmp_path)
+    assert parser.process_document(doc) is doc
+
+    warnings = [record.getMessage() for record in caplog.records
+                if record.name == 'people_gator.engines.embedding' and record.levelname == 'WARNING']
+    if decimal_places == 0:
+        assert warnings == ['DECIMAL_PLACES = 0 can round normalized face embeddings to all-zero vectors']
+    else:
+        assert warnings == []
+    assert forward.call_count == len(page.faces) == 2
+    expected = [0.0] * 512 if decimal_places == 0 else pytest.approx([1 / np.sqrt(512)] * 512)
+    for face in page.faces:
+        result, = face.embeddings
+        assert result.processing_info.decimal_places == decimal_places
+        assert result.embedding == expected
+
+
 @pytest.mark.parametrize('method', ['OPENCV', 'DCGM'])
 def test_empty_document_and_inference_failure(tmp_path, inference, method):
     import numpy as np

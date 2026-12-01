@@ -309,6 +309,7 @@ class DatabaseApiService:
 
         if accepted_face_models is not None:
             embeddings = []
+            emitted_models = set()
             for embedding in face_region.embeddings:
                 model = embedding.processing_info.model
                 model_identifier = model
@@ -317,8 +318,18 @@ class DatabaseApiService:
                 dimension = accepted_face_models.get(model_identifier)
                 if dimension is None:
                     logger.warning("Face %s has an embedding from unsupported model %s", face_region.id, model)
-                elif len(embedding.embedding) == dimension:
-                    embeddings.append({"model_identifier": model_identifier, "vector": embedding.embedding})
+                    continue
+                vector = embedding.embedding
+                if len(vector) != dimension:
+                    continue
+                if not any(vector):
+                    logger.warning("Face %s has an all-zero embedding for model %s", face_region.id, model_identifier)
+                    continue
+                if model_identifier in emitted_models:
+                    logger.warning("Face %s has a duplicate embedding for model %s", face_region.id, model_identifier)
+                    continue
+                embeddings.append({"model_identifier": model_identifier, "vector": vector})
+                emitted_models.add(model_identifier)
             if embeddings:
                 payload["embeddings"] = embeddings
 

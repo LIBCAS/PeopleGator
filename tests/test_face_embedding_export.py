@@ -215,3 +215,71 @@ def test_empty_registry_and_lookup_failure_continue_export(service, document, ca
     else:
         assert caplog.messages.count(failure) == 1
         assert 'unsupported model' not in caplog.text
+
+
+def test_export_skips_zero_vectors_and_keeps_first_eligible_vector_per_model(service, document, caplog):
+    from people_gator.core.document_parser import export_document
+
+    first, second = document.page_layouts
+    mixed = face(first, suffix='mixed')
+    zero_only = face(second, suffix='zero-only')
+    add_embedding(first, mixed, 'other-model', [0.5])
+    add_embedding(first, mixed, CONFIGURED_MODEL, [0.0, -0.0])
+    add_embedding(first, mixed, CONFIGURED_MODEL, [0.25, -0.25])
+    add_embedding(first, mixed, 'other-model', [-0.5, 0.75])
+    add_embedding(first, mixed, CONFIGURED_MODEL, [0.75, 0.5])
+    add_embedding(first, mixed, MODEL_STUB, [0.5, -0.75])
+    add_embedding(second, zero_only, 'other-model', [0.0, 0.0])
+    originals = [(region.embeddings.copy(), [record.model_dump() for record in region.embeddings])
+                 for region in (mixed, zero_only)]
+    mock_export(service, response(200, {'items': [
+        {'model_stub': MODEL_STUB, 'embedding_dim': 2},
+        {'model_stub': 'other-model', 'embedding_dim': 2},
+    ]}))
+
+    export_document(document, service)
+
+    posts = service.connector.post.call_args_list
+    assert [request.args for request in posts] == [(f'{API}/faces',)] * 2
+    mixed_payload, zero_payload = [request.kwargs['json'] for request in posts]
+    assert mixed_payload['identifier'] == mixed.id
+    assert mixed_payload['embeddings'] == [
+        {'model_identifier': MODEL_STUB, 'vector': [0.25, -0.25]},
+        {'model_identifier': 'other-model', 'vector': [-0.5, 0.75]},
+    ]
+    assert zero_payload['identifier'] == zero_only.id
+    assert 'embeddings' not in zero_payload
+    warnings = [record.getMessage() for record in caplog.records if record.levelname == 'WARNING']
+    assert warnings == [
+        f'Face {mixed.id} has an all-zero embedding for model {MODEL_STUB}',
+        f'Face {mixed.id} has a duplicate embedding for model {MODEL_STUB}',
+        f'Face {mixed.id} has a duplicate embedding for model {MODEL_STUB}',
+        f'Face {zero_only.id} has an all-zero embedding for model other-model',
+    ]
+    for region, (records, values) in zip((mixed, zero_only), originals):
+        assert len(region.embeddings) == len(records)
+        assert all(current is original for current, original in zip(region.embeddings, records))
+        assert [record.model_dump() for record in region.embeddings] == values
+
+
+def test_direct_model_identifier_takes_precedence_over_alias(service, document):
+    from people_gator.core.document_parser import export_document
+
+    page = document.page_layouts[0]
+    region = face(page, suffix='direct')
+    add_embedding(page, region, CONFIGURED_MODEL, [0.75, -0.25])
+    add_embedding(page, region, MODEL_STUB, [-0.5, 0.25])
+    mock_export(service, response(200, {'items': [
+        {'model_stub': MODEL_STUB, 'embedding_dim': 2},
+        {'model_stub': CONFIGURED_MODEL, 'embedding_dim': 2},
+    ]}))
+
+    export_document(document, service)
+
+    service.connector.post.assert_called_once()
+    request = service.connector.post.call_args
+    assert request.args == (f'{API}/faces',)
+    assert request.kwargs['json']['embeddings'] == [
+        {'model_identifier': CONFIGURED_MODEL, 'vector': [0.75, -0.25]},
+        {'model_identifier': MODEL_STUB, 'vector': [-0.5, 0.25]},
+    ]
