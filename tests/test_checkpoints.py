@@ -224,8 +224,8 @@ def test_inspect_pair_without_processing(tmp_path, monkeypatch, capsys):
 def test_inspect_geometry_and_optional_face_and_entity_fields(tmp_path):
     import numpy as np
     from test_entity_matching import add_cluster, document, face, identity, page_identity
-    from people_gator.core.checkpoint_inspection import inspect_checkpoint
     from people_gator.core.layout import Position
+    from user_scripts.inspect_checkpoint import inspect_checkpoint
 
     doc = document(linked=identity(entity_id='cluster'))
     first, second = doc.page_layouts
