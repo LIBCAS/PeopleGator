@@ -123,6 +123,8 @@ def test_replay_looks_up_every_face_and_creates_missing_person_once(run_cli, nam
     registered_pages = {}
 
     def get(url, params=None):
+        if url == API + '/face-models':
+            return response(200, {'items': []})
         if url == API + '/documents/lookup':
             return response(200, doc) if registered_pages else response(404)
         if url == API + '/pages/lookup':
@@ -189,6 +191,7 @@ def test_replay_looks_up_every_face_and_creates_missing_person_once(run_cli, nam
         ]:
             payload = payloads[face_id]
             assert payload['entity_id'] == entity_id
+            assert 'embeddings' not in payload
             assert payload['entity_link_state'] == 'automatic'
             assert payload['source_id'] == SOURCE_IDS[source]
             assert payload['bounding_box'] == {'x': 3, 'y': 3, 'width': 10, 'height': 11}
@@ -204,6 +207,8 @@ def test_failed_put_skips_only_the_affected_face(run_cli, caplog):
     connector, run = run_cli
 
     def get(url, params=None):
+        if url == API + '/face-models':
+            return response(200, {'items': []})
         if url == API + '/documents/lookup':
             return response(200, {'source_id': 'doc'})
         if url == API + '/pages/lookup':
