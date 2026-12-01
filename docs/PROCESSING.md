@@ -110,6 +110,10 @@ The default ArcFace reference is
 Missing list settings use their defaults. Invalid JSON and non-list values log
 a warning and use the same defaults.
 
+When `DECIMAL_PLACES = 0`, the engine warns at initialization because integer
+rounding can produce an all-zero normalized vector. It still applies the
+configured rounding. PeopleGatorApp face export skips all-zero vectors.
+
 The engine loads pretrained weights once per instance and runs locally with
 `timm` from the `tool` and `full` extras. For the example model, RGB inputs
 are 112×112 and the model produces 512 values per face. Each run appends one
@@ -388,7 +392,7 @@ peoplegator --config ./export.ini \
   --export-to-app
 ```
 
-This runs zero engines and makes no LLM or embedding requests. See the
+This runs zero engines and performs no LLM or embedding inference. See the
 [face export contract and replay limits](OUTPUT_FORMATS.md#peoplegatorapp-face-export)
 for UUID handling, the required API route, and repeated exports.
 

@@ -83,6 +83,8 @@ class FaceEmbeddingEngine(DocumentProcessingEngine):
         self.model_name = self.config["MODEL"]
         self.precision = config_get_dtype(self.config, "PRECISION", fallback=torch.float32)
         self.decimal_places = self.config.getint("DECIMAL_PLACES", None)
+        if self.decimal_places == 0:
+            self.logger.warning("DECIMAL_PLACES = 0 can round normalized face embeddings to all-zero vectors")
         self.model = timm.create_model(f"hf-hub:{self.model_name}", pretrained=True)
         self.model.to(device=self.device, dtype=self.precision).eval()
 
