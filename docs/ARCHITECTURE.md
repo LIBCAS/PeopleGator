@@ -121,7 +121,8 @@ The broader system design also includes occurrences of person names in OCR text.
 | --- | --- |
 | `DocumentParser` and import/export functions (`people_gator/core/document_parser.py`) | Document import/export policies, configured engine orchestration and checkpoint boundaries; not engine-specific algorithms or direct HTTP transport. |
 | Data models (`people_gator/core/layout.py` and other existing model modules) | Data representation, operations on their own data, relevant serialization (including ALTO/PAGE I/O) and existing layout/rendering functionality; not external service orchestration. |
-| `people_gator/core/checkpoints.py`, `checkpoint_inspection.py` | Native Pickle/JSON save and resume, and selected read-only JSON diagnostics. |
+| `people_gator/core/checkpoints.py` | Native Pickle/JSON checkpoint save and load. |
+| `user_scripts/inspect_checkpoint.py` | Read-only CLI for selected JSON diagnostics from a checkpoint. |
 | Processing engines (`people_gator/engines/`) | Their own processing algorithms, evidence selection and domain decisions; not another engine's internal algorithms or unrelated workflows. |
 | `people_gator/engines/base.py` | Common processing-engine interfaces. |
 | `people_gator/text/` | Reusable OCR chunking, canonical page mappings, offset-preserving normalization and text validation; independent of processing engines. |
