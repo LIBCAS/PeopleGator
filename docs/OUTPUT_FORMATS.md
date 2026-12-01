@@ -204,6 +204,22 @@ uses either result to attempt PUT, so a failed lookup or a concurrent creation
 between GET and PUT can cause an existing record to be replaced. Distinguishing
 not-found responses from other lookup failures is deferred.
 
+Before exporting pages, PeopleGator reads the destination app's model registry
+once via `GET /api/v1/face-models`. The endpoint requires browse permission and returns
+an `items` list containing `model_stub` and `embedding_dim` for each registered
+model. Each face creation request includes an `embeddings` list only when the
+face has vectors with a registered model and matching dimension. The entries
+contain `model_identifier` and `vector` and preserve the original values and
+order. Registered identifiers match directly. The configured model
+`gaunernst/vit_small_patch8_gap_112.cosface_ms1mv3` also matches the app stub
+`vit_small_patch8_gap_112.cosface_ms1mv3`.
+
+Export warns about each embedding whose model is absent from a successfully
+read registry, including an empty registry. When registry retrieval fails, it
+warns once at the document level and continues without embeddings. Faces
+without qualifying embeddings are still created with the field omitted.
+Model registration is managed separately in PeopleGatorApp.
+
 Re-export reuses existing entities but can append duplicate annotation rows.
 `--drop-existing-annotations` removes stored faces before exporting and
 leaves stored entities and text mentions in place. See the
@@ -297,7 +313,8 @@ the normalized vector and the computation's software, model, timestamp,
 precision and rounding settings.
 
 Embeddings are available in memory and in [complete document checkpoints](CHECKPOINTS.md).
-ALTO, PAGE and PeopleGatorApp exports omit these vectors.
+ALTO and PAGE exports omit these vectors. See [PeopleGatorApp face export](#peoplegatorapp-face-export)
+for API export of compatible vectors.
 
 ## Face LLM diagnostics
 

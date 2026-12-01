@@ -329,6 +329,7 @@ def test_import_export_keeps_app_contract(processing, monkeypatch, caplog):
     service = Mock()
     service.get_document_info.return_value = {"source_id": "document-source"}
     service.get_page_info.return_value = {"source_id": "page-source"}
+    service.get_face_models.return_value = None
     service.get_faces_for_page.return_value = {"items": [{"entity_id": None, "detection_id": "face1"}]}
     imported = processing.PeopleGatorFaceRegionLayout("face1", None, None, None)
     factory = Mock(return_value=imported)
@@ -338,7 +339,7 @@ def test_import_export_keeps_app_contract(processing, monkeypatch, caplog):
         assert document_parser.export_document(document, service) is None
     assert page.regions == [imported]
     factory.assert_called_once_with({"entity_id": None, "detection_id": "face1"}, None, page)
-    service.create_face.assert_called_once_with(imported, "page-source")
+    service.create_face.assert_called_once_with(imported, "page-source", accepted_face_models=None)
     assert service.put_page_image.call_args.args[0] is image
     service.put_page_layout.assert_called_once_with(page.to_app_dict(), "page-source")
     assert "private-document-title" not in caplog.text

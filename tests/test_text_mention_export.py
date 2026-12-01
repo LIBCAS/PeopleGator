@@ -46,6 +46,7 @@ def service():
     from people_gator.core.db import DatabaseApiService
     result = Mock(spec=DatabaseApiService)
     result.get_document_info.return_value = {'source_id': 'document-source'}
+    result.get_face_models.return_value = None
     result.get_page_info.side_effect = lambda doc, page, library: {'source_id': SOURCES[int(page[-1])]}
     result.create_text_mention.return_value = response_payload()
     return result
@@ -150,7 +151,7 @@ def test_mixed_and_face_only_keep_faces_and_artifacts(document, service, with_te
     if with_text:
         page.text_entities.append(mention())
     export_document(document, service)
-    service.create_face.assert_called_once_with(face, SOURCES[0])
+    service.create_face.assert_called_once_with(face, SOURCES[0], accepted_face_models=None)
     assert service.create_text_mention.call_count == int(with_text)
     assert service.put_page_image.call_args_list == [call(document.page_images[p.id], source)
                                                     for p, source in zip(document.page_layouts, SOURCES)]
@@ -172,6 +173,7 @@ def test_page_and_document_creation_and_missing_page(document, service):
     service.create_text_mention.assert_called_once_with(name=' K. Čapek ', context='K. Čapek\npíše.', entity_id=ENTITY, source_id=SOURCES[1])
     service.put_page_layout.assert_called_once_with(document.page_layouts[1].to_app_dict(), SOURCES[1])
     assert [c[0] for c in service.method_calls] == ['get_document_info', 'create_document',
+        'get_face_models',
         'get_page_info', 'create_page', 'get_page_info', 'create_page', 'create_text_mention',
         'put_page_image', 'put_page_layout']
 
@@ -297,5 +299,5 @@ def test_failed_mention_does_not_stop_other_mentions_faces_or_uploads(document, 
     assert api.connector.post.call_count == 2
     assert 'exported 1 text mentions; 1 failed' in caplog.text
     assert PRIVATE not in caplog.text
-    service.create_face.assert_called_once_with(face, SOURCES[1])
+    service.create_face.assert_called_once_with(face, SOURCES[1], accepted_face_models=None)
     assert service.put_page_image.call_count == service.put_page_layout.call_count == 2

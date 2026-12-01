@@ -5,11 +5,26 @@ from http import HTTPStatus
 from urllib.parse import urljoin
 from uuid import UUID
 
+from pydantic import BaseModel, Field
+
 from people_gator.core.connector import Connector
 from people_gator.core.layout import PeopleGatorFaceRegionLayout, PeopleGatorIdentity
 
 
 logger = logging.getLogger(__name__)
+
+
+class FaceModelResponse(BaseModel):
+    """Model identifier and vector dimension from the app registry."""
+
+    model_stub: str = Field(strict=True, min_length=1, max_length=255, pattern=r"\S")
+    embedding_dim: int = Field(strict=True, gt=0)
+
+
+class FaceModelListResponse(BaseModel):
+    """Response from the app's read-only face model endpoint."""
+
+    items: list[FaceModelResponse]
 
 
 class DatabaseApiService:
@@ -228,7 +243,8 @@ class DatabaseApiService:
 
         return result
 
-    def create_face(self, face_region: PeopleGatorFaceRegionLayout, source_id, route="/api/v1/faces", response_model=None):
+    def create_face(self, face_region: PeopleGatorFaceRegionLayout, source_id, route="/api/v1/faces",
+                    response_model=None, *, accepted_face_models: dict[str, int] | None = None):
         """Create face through the PeopleGatorApp API.
 
         Args:
@@ -236,6 +252,8 @@ class DatabaseApiService:
             source_id: App source identifier for a page or document.
             route: API route template; defaults to the operation's app endpoint.
             response_model: Optional Pydantic response class; None returns decoded JSON.
+            accepted_face_models: Registered model identifiers and vector dimensions.
+                None means the registry is unavailable. An empty dict is a verified empty registry.
 
         Returns:
             Decoded JSON or the requested response model; None on an unsuccessful status or model-validation failure.
@@ -287,13 +305,22 @@ class DatabaseApiService:
                 }
               ],
             "confidence": 1,
-            "embeddings": [
-                {
-                    "model_identifier": "vit_small_patch8_gap_112.cosface_ms1mv3",
-                    "vector": [0] * 512
-                }
-            ],
         }
+
+        if accepted_face_models is not None:
+            embeddings = []
+            for embedding in face_region.embeddings:
+                model = embedding.processing_info.model
+                model_identifier = model
+                if model not in accepted_face_models and model == "gaunernst/vit_small_patch8_gap_112.cosface_ms1mv3":
+                    model_identifier = "vit_small_patch8_gap_112.cosface_ms1mv3"
+                dimension = accepted_face_models.get(model_identifier)
+                if dimension is None:
+                    logger.warning("Face %s has an embedding from unsupported model %s", face_region.id, model)
+                elif len(embedding.embedding) == dimension:
+                    embeddings.append({"model_identifier": model_identifier, "vector": embedding.embedding})
+            if embeddings:
+                payload["embeddings"] = embeddings
 
         if face_region.face_metadata.page_identity.identity.peoplegator_id is not None:
             payload["entity_id"] = face_region.face_metadata.page_identity.identity.peoplegator_id
@@ -533,6 +560,40 @@ class DatabaseApiService:
                 result = response_model(**result)
             except Exception as e:
                 logger.error("Database operation get_page_info: invalid response model (%s)", type(e).__name__)
+                return None
+
+        return result
+
+    def get_face_models(self, route="/api/v1/face-models", response_model=None):
+        """List registered face embedding models through the PeopleGatorApp API.
+
+        Args:
+            route: API route template; defaults to the operation's app endpoint.
+            response_model: Optional Pydantic response class; None returns decoded JSON.
+
+        Returns:
+            Decoded JSON or the requested response model; None on an unsuccessful status or model-validation failure.
+
+        Raises:
+            ValueError: If an otherwise successful response contains invalid JSON.
+        """
+        url = self.compose_url(route)
+        response = self.connector.get(url)
+
+        if response.status_code != HTTPStatus.OK:
+            logger.warning("Database operation get_face_models failed (HTTP %s)", response.status_code)
+            return None
+
+        try:
+            result = response.json()
+        except ValueError:
+            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            raise
+        if response_model:
+            try:
+                result = response_model(**result)
+            except Exception as e:
+                logger.error("Database operation get_face_models: invalid response model (%s)", type(e).__name__)
                 return None
 
         return result

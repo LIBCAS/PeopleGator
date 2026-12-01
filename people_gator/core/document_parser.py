@@ -2,6 +2,8 @@ import logging
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from requests.exceptions import RequestException
+
 from people_gator.core.checkpoints import load_checkpoint, save_checkpoint
 from people_gator.core.layout import PeopleGatorDocument, PeopleGatorFaceRegionLayout
 from people_gator.engines import (
@@ -10,7 +12,8 @@ from people_gator.engines import (
     LLMTextEntityClusteringEngine, LLMTextEntityDetectionEngine,
 )
 from people_gator.core.services import UuidService
-from people_gator.core.db import DatabaseApiService
+from people_gator.core.connector import AuthenticationError
+from people_gator.core.db import DatabaseApiService, FaceModelListResponse
 
 logger = logging.getLogger(__name__)
 
@@ -210,6 +213,7 @@ def import_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
 def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiService, drop_existing_annotations: bool = False):
     """Export pages, faces, linked text occurrences and artifacts, logging failures.
 
+    The app registry is read once before page export to determine accepted embeddings.
     Each face with a valid recorded UUID is looked up before export.
     Text occurrences require a recorded name and resolved entity UUID. Failures
     are isolated per mention. Re-export can append duplicate text rows: the app
@@ -247,6 +251,17 @@ def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
             if not result:
                 logger.error('Failed to drop existing annotations for document %s in PeopleGator App', document.id)
 
+    try:
+        face_models = db_api_service.get_face_models(response_model=FaceModelListResponse)
+    except (RequestException, AuthenticationError, ValueError):
+        face_models = None
+
+    accepted_face_models = None
+    if face_models is None:
+        logger.warning("Could not retrieve face models for document %s. Exporting without embeddings.", document.id)
+    else:
+        accepted_face_models = {model.model_stub: model.embedding_dim for model in face_models.items}
+
     for page_image, page_layout in document.pages_iterator():
         db_page = db_api_service.get_page_info(document.id, page_layout.id, library=document.library)
         if not db_page:
@@ -277,7 +292,8 @@ def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
                                      face_entity_id, face_region.id, page_layout.id)
                         continue
 
-            db_face = db_api_service.create_face(face_region, db_page["source_id"])
+            db_face = db_api_service.create_face(
+                face_region, db_page["source_id"], accepted_face_models=accepted_face_models)
             if not db_face:
                 logger.error('Failed to create face %s in PeopleGator App', face_region.id)
             else:

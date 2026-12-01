@@ -388,7 +388,7 @@ peoplegator --config ./export.ini \
   --export-to-app
 ```
 
-This runs zero engines and makes no LLM or embedding requests. See the
+This runs zero engines and performs no LLM or embedding inference. See the
 [face export contract and replay limits](OUTPUT_FORMATS.md#peoplegatorapp-face-export)
 for UUID handling, the required API route, and repeated exports.
 
