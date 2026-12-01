@@ -129,7 +129,7 @@ The broader system design also includes occurrences of person names in OCR text.
 | `people_gator/engines/face_detection.py` | YOLO detection in selected image regions; boxes and five landmarks. |
 | `people_gator/engines/embedding.py` | Face alignment, local timm inference and structured embedding records on original face regions. |
 | `people_gator/engines/face_assignment.py` | LLM-supported single/batch naming using images, captions and OCR text. |
-| `people_gator/engines/entity_matching.py` | Candidate-entity lookup, LLM disambiguation and creation through the app API. |
+| `people_gator/engines/entity_matching.py` | Candidate lookup, LLM identity decisions and Czech description consolidation. Decides when to create an entity or update its descriptions through the app API. |
 | `people_gator/engines/llm.py` | Shared required-prompt validation, template/data key diagnostics, prompt assembly and structured LLM responses. |
 | `Connector` (`people_gator/core/connector.py`) | HTTP transport, authenticated session and token refresh; not domain-specific entity, processing or export decisions. |
 | `DatabaseApiService` (`people_gator/core/db.py`) | Individual PeopleGatorApp API operations, endpoint URLs, request payload construction and response/error interpretation; not import/export orchestration, decisions about whether to create a person, entity matching or engine algorithms. |

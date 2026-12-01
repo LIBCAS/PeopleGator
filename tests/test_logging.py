@@ -186,7 +186,6 @@ def test_llm_success_after_retry(processing, monkeypatch, caplog):
 def test_matching_candidates_preserve_identity(processing, count, caplog):
     from people_gator.engines.entity_matching import EntityMatchingEngine
 
-    from people_gator.engines.entity_matching import EntityMatchingResult
     from anno_page.core.layout import AnnoPageRegionLayout
     from anno_page.core.metadata import GraphicalObjectMetadata
 
@@ -205,9 +204,11 @@ def test_matching_candidates_preserve_identity(processing, count, caplog):
     engine.db_api_service.get_entity_info.side_effect = lambda i: candidates[int(i)]
     engine.db_api_service.create_entity.return_value = {"entity_id": "new"}
     action = "create" if count == 0 else "select" if count == 1 else "unresolved"
-    engine.llm_prompter = Mock(return_value=EntityMatchingResult(
+    engine.llm_prompter = Mock(return_value=dict(
         action=action, source_is_person=True, item_id=0 if count == 1 else None,
-        name="private-name" if count != 3 else None, reason="Supplied source evidence"))
+        name="private-name" if count != 3 else None, reason="Supplied source evidence",
+        short_description="Český spisovatel." if count == 1 else "",
+        description="Byl českým spisovatelem." if count == 1 else ""))
     with caplog.at_level(logging.DEBUG):
         assert engine.process_page(page) is page
     assert identity.peoplegator_id == ("new" if count == 0 else "0" if count == 1 else None)

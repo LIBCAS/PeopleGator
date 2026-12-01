@@ -316,8 +316,11 @@ def test_matching_resource_structured_evidence_and_typed_decisions(
     candidates = [dict(entity_id=f'uuid-{i}', entity_type='person', name=name,
                         aliases=None, description='writer' if i == 0 else 'Czech writer', short_description=None)
                   for i in range(2)] if populated or action == 'select' else []
+    has_descriptions = action == 'select' or (action == 'create' and populated)
     payload = dict(action=action, source_is_person=person, item_id=1 if action == 'select' else None,
-                   name=None if action == 'unresolved' else name, reason='Supplied evidence supports this decision.')
+                   name=None if action == 'unresolved' else name, reason='Supplied evidence supports this decision.',
+                   short_description='Český spisovatel.' if has_descriptions else '',
+                   description='Karel Čapek byl český spisovatel.' if has_descriptions else '')
     create = Mock(return_value=responses_result(status='completed', output_text=json.dumps(payload)))
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
     result = engine.match_entity(name, context, candidates)
@@ -327,8 +330,41 @@ def test_matching_resource_structured_evidence_and_typed_decisions(
     assert json_section(text, 'SOURCE NAME') == name
     assert json_section(text, 'SOURCE EVIDENCE') == context
     assert json_section(text, 'CANDIDATES') == [dict(c, item_id=i) for i, c in enumerate(candidates)]
-    assert request['text']['format']['schema'] == EntityMatchingResult.model_json_schema()
+    system = request['input'][0]['content'][0]['text']
+    assert 'Write both descriptions in Czech, translating supported facts from other languages' in system
+    assert 'For create, use only source evidence.' in system
+    assert 'For select, use source evidence and the selected candidate only.' in system
+    assert 'Preserve relevant supported existing facts and incorporate supported new facts without repetition.' in system
+    schema = request['text']['format']['schema']
+    expected_schema = EntityMatchingResult.model_json_schema()
+    for key in ('type', 'properties', 'required', 'additionalProperties'):
+        assert schema[key] == expected_schema[key]
     assert not caplog.records
+
+
+@pytest.mark.parametrize('action', ['select', 'create'])
+def test_matching_retries_empty_descriptions_when_evidence_exists(action, resource_engine, monkeypatch):
+    from people_gator.engines import llm
+
+    engine = resource_engine('ENTITY_MATCHING')
+    name = 'Karel Čapek'
+    source = {'descriptions': ['Czech writer']} if action == 'create' else {}
+    candidates = [dict(name=name, entity_type='person', short_description='Czech writer')] if action == 'select' else []
+    empty = dict(action=action, source_is_person=True, item_id=0 if candidates else None,
+                 name=name, reason='Supplied evidence supports this decision.', short_description=' ', description='')
+    consolidated = dict(empty, short_description='Český spisovatel.', description='Karel Čapek byl český spisovatel.')
+    create = Mock(side_effect=[
+        responses_result(status='completed', output_text=json.dumps(payload))
+        for payload in (empty, consolidated)
+    ])
+    monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
+    interactions = []
+
+    result = engine.match_entity(name, source, candidates, interactions=interactions)
+
+    assert result.model_dump() == consolidated
+    assert create.call_count == len(interactions) == 2
+    assert [json.loads(record['response']) for record in interactions] == [empty, consolidated]
 
 
 @pytest.mark.parametrize('xml_format', ['alto', 'page'])

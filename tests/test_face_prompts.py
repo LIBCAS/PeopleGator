@@ -190,7 +190,9 @@ def test_matching_multiple_faces_text_only_and_unrelated_units(tmp_path, monkeyp
     db = Mock()
     db.search_entities.return_value = {'items': []}
     engine = EntityMatchingEngine(config['ENGINE'], 'cpu', str(tmp_path), db_api_service=db)
-    raw = '{bad Čapek' if fail else json.dumps(dict(action='unresolved', source_is_person=True, item_id=None, name=None, reason='No matching evidence.'))
+    raw = '{bad Čapek' if fail else json.dumps(dict(
+        action='unresolved', source_is_person=True, item_id=None, name=None,
+        reason='No matching evidence.', short_description='', description=''))
     create = Mock(return_value=responses_result(status='completed', output_text=raw))
     install_provider(monkeypatch, create)
     assert engine.process_document(doc) is doc

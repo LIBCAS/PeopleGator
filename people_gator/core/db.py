@@ -881,6 +881,44 @@ class DatabaseApiService:
             logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
             raise
 
+    def update_entity_descriptions(self, entity_id, *, description=None, short_description=None):
+        """Patch the supplied description fields of an existing app entity.
+
+        Args:
+            entity_id: App person identifier.
+            description: Updated long description, or None to omit the field.
+            short_description: Updated short description, or None to omit the field.
+
+        Returns:
+            The updated entity, or None when the response does not confirm the update.
+
+        Raises:
+            ValueError: If an otherwise successful response contains invalid JSON.
+        """
+        url = self.compose_url("/api/v1/entities", entity_id)
+        payload = {}
+        if description is not None:
+            payload["description"] = description
+        if short_description is not None:
+            payload["short_description"] = short_description
+
+        response = self.connector.patch(url, json=payload)
+        if response.status_code != HTTPStatus.OK:
+            logger.warning("Database operation update_entity_descriptions failed (HTTP %s)", response.status_code)
+            return None
+
+        try:
+            result = response.json()
+        except ValueError:
+            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            raise
+
+        if (not isinstance(result, dict) or result.get("entity_id") != entity_id
+                or any(result.get(key) != value for key, value in payload.items())):
+            logger.warning("Database operation update_entity_descriptions returned an invalid entity response")
+            return None
+        return result
+
     def get_entity_info(self, entity_id, route="/api/v1/entities/{entity_id}", response_model=None):
         """Get entity info through the PeopleGatorApp API.
 
