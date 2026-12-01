@@ -321,6 +321,9 @@ The authoritative [app payload, eligibility and retry limitations](OUTPUT_FORMAT
 | `--output-alto-path` / `--output-xml-path` | Output ALTO / PAGE XML directories |
 | `--output-render-path` | Optional annotated JPEG directory |
 | `--output-face-prompts-path` | Optional directory for one prompt/raw-response JSON list per face |
+| `--output-embeddings-path DIR` | Optional directory for one face-embedding file per page |
+| `--output-embeddings-file FILE` | Optional single file for all face embeddings in the document |
+| `--embeddings-jsonlines` | Write JSON Lines in either embedding destination mode. The default is a JSON array |
 | `--processing-checkpoints` | Optional directory for JSON metadata + Pickle document after each successful engine; empty disables |
 | `--resume-from-checkpoint` | Load a trusted checkpoint pair, skipping completed engines and initial app import |
 | `--import-from-app` / `--export-to-app` | Import stored annotations before processing / export results after processing |
@@ -340,9 +343,11 @@ IMPORT_FROM_APP = no
 EXPORT_TO_APP = no
 ```
 
-Supported keys are `INPUT_IMAGE_PATH`, `INPUT_ALTO_PATH`, `INPUT_XML_PATH`, `INPUT_METADATA_PATH`, `OUTPUT_ALTO_PATH`, `OUTPUT_XML_PATH`, `OUTPUT_RENDER_PATH`, `OUTPUT_FACE_PROMPTS_PATH`, `IMPORT_FROM_APP`, and `EXPORT_TO_APP`. Choose one input XML format. CLI path options override the corresponding configured values; passing an import/export flag enables it. `--config`, `--device`, `--gpu-id`, and `--logging-level` are CLI-only options in the current script.
+Supported keys are `INPUT_IMAGE_PATH`, `INPUT_ALTO_PATH`, `INPUT_XML_PATH`, `INPUT_METADATA_PATH`, `OUTPUT_ALTO_PATH`, `OUTPUT_XML_PATH`, `OUTPUT_RENDER_PATH`, `OUTPUT_FACE_PROMPTS_PATH`, `OUTPUT_EMBEDDINGS_PATH`, `OUTPUT_EMBEDDINGS_FILE`, `IMPORT_FROM_APP`, and `EXPORT_TO_APP`. Choose one input XML format. CLI path options override the corresponding configured values; passing an import/export flag enables it. `--config`, `--device`, `--gpu-id`, `--logging-level`, and `--embeddings-jsonlines` are CLI-only options in the current script.
 
 The script can therefore run with just `--config ./config.ini` when the remaining processing paths and options are defined in that file.
+
+Set one embedding destination in the INI or on the command line. Each CLI destination option overrides its corresponding INI key, and an empty value clears that configured path. The effective directory and file destinations are mutually exclusive. With both destinations unset or empty, processing writes no embedding files. Relative paths resolve from the working directory. See [face embedding file formats and naming](OUTPUT_FORMATS.md#face-embeddings).
 
 `OUTPUT_FACE_PROMPTS_PATH = ./output/face-prompts` enables one final JSON diagnostic file per face; the CLI override may relocate or disable it. Face-associated LLM requests (including failed application-level attempts and retries) retain rendered text and raw responses in metadata; unassociated text-only requests do not. The shared prompter accepts an optional caller-owned `interactions` list and does not keep mutable capture state. `LLMPrompter.process()` and `__call__()` append attempt dictionaries directly; `process_parallel()` appends one attempt list per input request in input order. Existing entries are preserved, and recorded attempts remain available when a request fails or raises. See [Face LLM diagnostics](OUTPUT_FORMATS.md#face-llm-diagnostics) for the JSON schema, naming, retention and checkpoint behavior.
 

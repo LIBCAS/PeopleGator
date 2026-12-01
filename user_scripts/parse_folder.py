@@ -1,5 +1,6 @@
 import os
 import json
+from pathlib import Path
 from urllib.parse import quote
 import cv2
 import torch
@@ -32,6 +33,10 @@ def parse_arguments():
     parser.add_argument("--output-alto-path", help="Path to directory where ALTO files will be saved.")
     parser.add_argument("--output-render-path", help="Path to directory where rendered images will be saved.")
     parser.add_argument("--output-face-prompts-path", help="Directory for per-face rendered LLM prompts and raw responses as JSON.")
+    embedding_output = parser.add_mutually_exclusive_group()
+    embedding_output.add_argument("--output-embeddings-path", help="Directory for one face-embedding file per page.")
+    embedding_output.add_argument("--output-embeddings-file", help="File for all face embeddings in the document.")
+    parser.add_argument("--embeddings-jsonlines", action="store_true", help="Write face embeddings as JSON Lines instead of a JSON array.")
     parser.add_argument("--processing-checkpoints", help="Directory for private per-engine JSON metadata + Pickle checkpoints (empty disables).")
     parser.add_argument("--resume-from-checkpoint", help="Continue from a trusted local checkpoint directory or checkpoint.json using the supplied configuration. Pickle can execute code.")
 
@@ -177,6 +182,23 @@ def save_face_prompts(document, output_path):
                 json.dump(metadata.prompts if metadata is not None else [], stream, ensure_ascii=False, indent=4)
 
 
+def write_face_embeddings(faces, output_file, jsonlines):
+    """Write all stored embeddings from the supplied faces using AnnoPage's format.
+
+    Args:
+        faces: Face regions in output order.
+        output_file: Destination file path.
+        jsonlines: Whether to write one JSON object per line instead of an array.
+    """
+    embeddings = (embedding for face in faces for embedding in face.embeddings)
+    with output_file.open('w', encoding='utf-8') as stream:
+        if jsonlines:
+            for embedding in embeddings:
+                stream.write(embedding.model_dump_json() + '\n')
+        else:
+            json.dump([embedding.model_dump() for embedding in embeddings], stream, ensure_ascii=False, indent=4)
+
+
 def main():
     """Process configured input pages and write the requested outputs.
 
@@ -224,6 +246,12 @@ def main():
     if args.output_face_prompts_path is not None:
         config['PARSE_FOLDER']['OUTPUT_FACE_PROMPTS_PATH'] = args.output_face_prompts_path
 
+    if args.output_embeddings_path is not None:
+        config['PARSE_FOLDER']['OUTPUT_EMBEDDINGS_PATH'] = args.output_embeddings_path
+
+    if args.output_embeddings_file is not None:
+        config['PARSE_FOLDER']['OUTPUT_EMBEDDINGS_FILE'] = args.output_embeddings_file
+
     if args.processing_checkpoints is not None:
         config['PARSE_FOLDER']['PROCESSING_CHECKPOINTS'] = args.processing_checkpoints
 
@@ -235,6 +263,12 @@ def main():
 
     if args.drop_existing_annotations:
         config['PARSE_FOLDER']['DROP_EXISTING_ANNOTATIONS'] = 'yes'
+
+    output_embeddings_path = get_value_or_none(config, 'PARSE_FOLDER', 'OUTPUT_EMBEDDINGS_PATH')
+    output_embeddings_file = get_value_or_none(config, 'PARSE_FOLDER', 'OUTPUT_EMBEDDINGS_FILE')
+    if output_embeddings_path and output_embeddings_file:
+        logger.error("Choose only one embedding destination (OUTPUT_EMBEDDINGS_PATH or OUTPUT_EMBEDDINGS_FILE).")
+        return 2
 
     device = get_device(args.device, args.gpu_id, logger)
 
@@ -302,6 +336,17 @@ def main():
 
     if output_face_prompts_path:
         save_face_prompts(document, output_face_prompts_path)
+
+    if output_embeddings_path:
+        directory = Path(output_embeddings_path)
+        directory.mkdir(parents=True, exist_ok=True)
+        extension = 'jsonl' if args.embeddings_jsonlines else 'json'
+        for page in document.page_layouts:
+            write_face_embeddings(page.faces, directory / f"{page.id}.{extension}", args.embeddings_jsonlines)
+    elif output_embeddings_file:
+        output_file = Path(output_embeddings_file)
+        output_file.parent.mkdir(parents=True, exist_ok=True)
+        write_face_embeddings(document.faces, output_file, args.embeddings_jsonlines)
 
     logger.info("Processing completed successfully.")
 

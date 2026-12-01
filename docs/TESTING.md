@@ -158,6 +158,14 @@ rounding, record provenance, engine order and checkpoint round-trips. Run it in 
 `tool` or `full` test environment. A pretrained-model smoke test also needs
 the selected weights and a device supporting the configured dtype.
 
+`tests/test_face_embedding_files.py` exercises both embedding destinations
+and formats through the local CLI using real document layouts and AnnoPage
+records. It checks full record preservation, empty pages, and CLI/INI
+destination precedence and conflicts. `tests/test_face_embedding_export.py`
+also exercises simultaneous app and file export with a mocked app connector.
+It checks that files retain every original face embedding when the app
+supports a subset of models or the registry lookup fails.
+
 ## Processing checkpoints
 
 `tests/test_checkpoints.py` uses ALTO/PAGE fixtures to check native Pickle persistence of OCR, source references, identities, receipts and images. It exercises per-engine saves, ordinary read/write failures, CLI precedence, copied pairs, resumed exports and selected inspection output.

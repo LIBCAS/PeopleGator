@@ -1,6 +1,8 @@
-"""Export real face embedding records through a mocked PeopleGatorApp connector."""
+"""Exercise app export of real face embeddings, including alongside CLI file output."""
 
 from configparser import ConfigParser
+import json
+import sys
 from unittest.mock import Mock, call
 
 import pytest
@@ -283,3 +285,54 @@ def test_direct_model_identifier_takes_precedence_over_alias(service, document):
         {'model_identifier': CONFIGURED_MODEL, 'vector': [0.75, -0.25]},
         {'model_identifier': MODEL_STUB, 'vector': [-0.5, 0.25]},
     ]
+
+
+@pytest.mark.parametrize('registry_available', [True, False], ids=['subset-supported', 'registry-fails'])
+def test_cli_file_export_preserves_embeddings_during_app_export(
+    tmp_path, monkeypatch, service, document, registry_available,
+):
+    from user_scripts import parse_folder
+
+    first, second = document.page_layouts
+    mixed = face(first, suffix='mixed')
+    unsupported = face(second, suffix='unsupported')
+    supported_vector = [0.123456789012345, -0.5]
+    add_embedding(first, mixed, CONFIGURED_MODEL, supported_vector)
+    add_embedding(first, mixed, UNSUPPORTED_MODEL, [0.25, 0.75])
+    add_embedding(second, unsupported, UNSUPPORTED_MODEL, [-0.75, 0.25])
+    originals = [
+        (region.embeddings, tuple(region.embeddings), [record.model_dump() for record in region.embeddings])
+        for region in (mixed, unsupported)
+    ]
+
+    registry = response(200, {'items': [{'model_stub': MODEL_STUB, 'embedding_dim': 2}]})
+    mock_export(service, registry if registry_available else response(503))
+    config = tmp_path / 'config.ini'
+    config.write_text('[DB_API]\nAPI_URL = https://example.invalid\n', encoding='utf-8')
+    output = tmp_path / 'embeddings.json'
+    monkeypatch.setattr(parse_folder, 'load_document', Mock(return_value=document))
+    monkeypatch.setattr(sys, 'argv', [
+        'peoplegator', '--config', str(config), '--export-to-app', '--output-embeddings-file', str(output),
+    ])
+
+    assert parse_folder.main() == 0
+
+    assert service.connector.get.call_args_list.count(call(f'{API}/face-models')) == 1
+    posts = service.connector.post.call_args_list
+    assert [request.args for request in posts] == [(f'{API}/faces',)] * 2
+    mixed_payload, unsupported_payload = [request.kwargs['json'] for request in posts]
+    assert [mixed_payload['identifier'], unsupported_payload['identifier']] == [mixed.id, unsupported.id]
+    if registry_available:
+        assert mixed_payload['embeddings'] == [{'model_identifier': MODEL_STUB, 'vector': supported_vector}]
+    else:
+        assert 'embeddings' not in mixed_payload
+    assert 'embeddings' not in unsupported_payload
+
+    assert json.loads(output.read_text(encoding='utf-8')) == [
+        value for _, _, values in originals for value in values
+    ]
+    for region, (collection, records, values) in zip((mixed, unsupported), originals):
+        assert region.embeddings is collection
+        assert len(collection) == len(records)
+        assert all(current is original for current, original in zip(collection, records))
+        assert [record.model_dump() for record in collection] == values
