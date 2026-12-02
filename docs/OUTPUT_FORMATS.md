@@ -178,11 +178,134 @@ The source photograph is supplied by the document/AnnoPage layout. The writer al
 
 The JSON is formatted across lines and enclosed in single-quoted XML attribute delimiters for readability. The writer serializes it with `json.dumps` and escapes the quotes in the resulting XML. The field names and nested objects come from `PeopleGatorFaceMetadata.to_dict()` and `PeopleGatorPageIdentity.to_dict()`. The optional `type` attribute is emitted when a face region has `region_type`.
 
+### PAGE text mentions
+
+PeopleGator stores person occurrences in the JSON object in each PAGE
+2019-07-15 `TextLine/@custom` attribute. The optional `text_entities` array
+contains one object for each occurrence or occurrence fragment on that line.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `mention_id` | string | Page-local occurrence identifier shared by all fragments of that occurrence. Separate occurrences have different IDs, even when they share a person identity. |
+| `type` | string | `person` |
+| `name` | string | Full detected name with the original OCR spelling, repeated on every fragment. |
+| `start`, `end` | integer | Zero-based Unicode character offsets into the original line transcription used by the layout (`TextEquiv/Unicode`). The start is inclusive and the end is exclusive. |
+| `part` | integer | Zero-based position in the ordered source spans. Required on every multipart fragment and omitted for a single span. |
+| `part_count` | integer, at least two | Total number of fragments. Required on every multipart fragment and omitted for a single span. |
+| `page_identity` | object or null | Complete `PeopleGatorPageIdentity.to_dict()` record, repeated on every fragment. Null indicates no page identity. |
+
+On import, the page identity object requires string `tag_id` and `mods_id`
+fields and a nested `identity` object. The optional `mods_uuid`,
+`record_identifier` and `creation_date_time` fields accept strings or null,
+`used_ai_models` accepts an object or null, and `confidence` accepts a number
+or null. The nested identity's optional `name` and `peoplegator_id` fields
+accept strings or null, and `other_ids` accepts an object of string values or
+null. Omitted and null optional fields use the existing model defaults.
+A missing app ID stays missing. The identity IDs and occurrence ID serve
+different purposes.
+
+For the transcription `Jan Novák met Jan Novák.`, this decoded `custom`
+object includes the heights emitted by PERO OCR and two occurrences with
+different links.
+
+```json
+{
+  "heights": [32.6, 11.1],
+  "text_entities": [
+    {
+      "mention_id": "text_mention_001",
+      "type": "person",
+      "name": "Jan Novák",
+      "start": 0,
+      "end": 9,
+      "page_identity": {
+        "tag_id": "person_001",
+        "mods_id": "MODS_PERSON_0001",
+        "mods_uuid": "e41b380b-e1f9-457b-a4c8-50db3a06328b",
+        "record_identifier": "4812610d-85c3-4400-af58-dce19d9e8a5f",
+        "used_ai_models": {},
+        "creation_date_time": "2026-10-19T12:00:00+00:00",
+        "confidence": null,
+        "identity": {
+          "name": "Jan Novák",
+          "peoplegator_id": "ed8bae46-adff-4c10-81d7-2b03c210cc3e",
+          "other_ids": {"wikidata": "Q1"}
+        }
+      }
+    },
+    {
+      "mention_id": "text_mention_002",
+      "type": "person",
+      "name": "Jan Novák",
+      "start": 14,
+      "end": 23,
+      "page_identity": null
+    }
+  ]
+}
+```
+
+For `He met Jan` and `Novák yesterday.` on consecutive lines, the two decoded
+`custom` objects share the same occurrence ID and repeat the full name and
+identity value. A linked multipart mention repeats its complete identity
+object in the same way.
+
+```json
+{
+  "heights": [32.6, 11.1],
+  "text_entities": [
+    {"mention_id": "text_mention_003", "type": "person", "name": "Jan Novák",
+     "start": 7, "end": 10, "part": 0, "part_count": 2, "page_identity": null}
+  ]
+}
+```
+
+```json
+{
+  "heights": [31.2, 10.4],
+  "text_entities": [
+    {"mention_id": "text_mention_003", "type": "person", "name": "Jan Novák",
+     "start": 0, "end": 5, "part": 1, "part_count": 2, "page_identity": null}
+  ]
+}
+```
+
+The reader restores single-line references or ordered source spans and any
+recorded page identity. It groups fragments by occurrence ID and orders them
+by `part`. All fragments must agree on `part_count`, and the reader must find
+one fragment at every index from zero through `part_count - 1`. Missing
+fragments, inconsistent fragment data or invalid identity field types cause
+a warning and omission of the entire occurrence. Other valid occurrences
+still load.
+
+PAGE carries the final annotation. Detection context, proposed
+names, descriptions and cluster details are available in full
+[processing checkpoints](CHECKPOINTS.md) when retained by the pipeline.
+Imported PAGE mentions start with empty detection context and unset proposal
+and description fields.
+
+The writer adds or replaces `text_entities` in the JSON object emitted by
+PERO OCR and removes that member when the line has no current mentions.
+It creates a JSON object when annotations need an attribute. Other emitted
+properties, OCR text, and geometry retain their native values. Height rounding
+and selection of input custom properties for output follow PERO OCR's native
+serialization. The XML library escapes the serialized JSON as an attribute value.
+
+After successful native loading, PeopleGator matches XML regions and lines to
+the layout by ID and reads the custom attribute to reconstruct text mentions.
+The loaded occurrences are stored on the page layout. If a custom attribute
+encountered during import or export is malformed or contains a non-object JSON
+value, PeopleGator warns and skips that attribute. On export, the value stays
+as emitted by the native writer and any occurrence that needs to annotate that
+line is omitted. Native parser and writer errors propagate to the caller.
+PeopleGator also warns and skips occurrences with invalid source mappings.
+
 ## XML import and repeat processing
 
 The PAGE reader restores face `ImageRegion` elements marked with the
-`face` category in the JSON `custom` attribute. ALTO face and identity loading
-is pending, so replay of saved face annotations uses PAGE XML. The ALTO cleanup
+`face` category in the JSON `custom` attribute and restores PAGE text mentions
+from `TextLine/@custom`. ALTO face and identity loading is pending, so replay
+of saved face annotations uses PAGE XML. The ALTO cleanup
 helper `remove_peoplegator_elements()` currently preserves the input unchanged.
 
 ## PeopleGatorApp face export
@@ -238,8 +361,8 @@ with original mention references, proposed names/descriptions and optional
 `short_description`. `identity=None` represents a group before app linking; no
 app ID or page identity is fabricated or propagated. This is an in-memory
 contract for clustering: this stage adds no ALTO/PAGE text-cluster serialization
-or app persistence. Resolved member occurrences can later use app export below.
-Existing XML and face output remain unchanged. See
+or app persistence. Member occurrences can later be written to PAGE XML, and
+resolved occurrences can use app export below. See
 [clustering configuration and safety](PROCESSING.md#document-text-entity-clustering-text_entity_clustering).
 
 
@@ -253,9 +376,10 @@ retained. New text wrappers have unique nonblank tag/MODS IDs; unresolved cluste
 receive no fabricated wrapper or app ID. Distribution skips conflicting protected
 IDs and never rebuilds document clusters by database ID.
 
-This is the handoff for step 7 of #33. The engine does not serialize text mentions,
-source spans or clusters into ALTO/PAGE or upload text mentions to the app. Existing
-face output can use resolved IDs through its current fields. Recoverable
+This is the handoff for step 7 of #33. The PAGE writer can persist member
+occurrences, their spans and page identities. The app exporter handles
+resolved occurrences through its separate export path. Face output can use
+resolved IDs through its existing fields. Recoverable
 entity-matching unit failures return the document with that unit unresolved, so
 configured final XML/render/face-prompt outputs can still be written. Failed
 face-associated LLM attempts remain in the separate diagnostic JSON; safe logs
@@ -297,9 +421,9 @@ counts, without creating entities or changing mention data. Each failed create
 is logged independently and remaining annotations and page artifacts continue.
 
 The app payload cannot store `source_spans`, OCR character offsets, local XML tags
-or external mention identifiers. These remain unchanged in memory; no XML
-serialization, database import or schema extension is added. Cluster persistence
-and unlinked mention creation are also outside this export contract.
+or external mention identifiers. These remain available in memory. PAGE XML
+persistence is described above. Database import, cluster persistence and unlinked
+mention creation are outside the app export contract.
 
 Identical names at separate positions are intentionally sent separately.
 Repeated export can append duplicates; strict per-occurrence idempotency is
