@@ -1289,10 +1289,16 @@ class PeopleGatorDocument:
             raise Exception(f"Cannot load page image for page '{page_layout.id}': no page_images_dir specified.")
 
     def load_metadata(self):
-        """Load document and page metadata from the configured JSON file."""
+        """Load document and page metadata from the configured JSON file.
+
+        Raises:
+            ValueError: If the metadata JSON root is not an object.
+        """
         if self.metadata_path:
             with open(self.metadata_path, 'r', encoding='utf-8') as f:
                 metadata = json.load(f)
+            if not isinstance(metadata, dict):
+                raise ValueError("Document metadata JSON must be an object.")
             self.source_metadata = metadata
 
             self.id = metadata["document"]["id"] if "document" in metadata and "id" in metadata["document"] else None

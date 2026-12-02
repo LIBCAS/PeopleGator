@@ -383,8 +383,8 @@ The DocAPI-based client and worker in `processing_api/` offer the job-based proc
 
 ### Document metadata and page order
 
-Supply JSON with `--input-metadata-path` or `INPUT_METADATA_PATH` in
-`[PARSE_FOLDER]`. The optional `document.id`, `document.name`, and
+Supply a JSON object with `--input-metadata-path` or `INPUT_METADATA_PATH`
+in `[PARSE_FOLDER]`. The optional `document.id`, `document.name`, and
 `document.library` fields identify the document for PeopleGatorApp export.
 `pages_metadata` continues to associate metadata by existing page layout ID.
 

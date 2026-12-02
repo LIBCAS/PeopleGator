@@ -81,6 +81,24 @@ def test_loads_metadata_order_with_original_identifiers_and_ocr(xml_input, tmp_p
                 for span in chunk.source_spans(0, 5)] == [(index, expected_ids[index], 'l3', 0, 5)]
 
 
+@pytest.mark.parametrize('metadata', [[], 'text', 1, True, None],
+                         ids=['array', 'string', 'number', 'boolean', 'null'])
+def test_rejects_non_object_document_metadata_root(tmp_path, metadata):
+    from people_gator.core.layout import PeopleGatorDocument
+
+    meta = tmp_path / 'metadata.json'
+    meta.write_text('{"document": {"id": "original"}}', encoding='utf-8')
+    doc = PeopleGatorDocument(metadata_path=meta)
+    original_metadata = doc.source_metadata
+    meta.write_text(json.dumps(metadata), encoding='utf-8')
+
+    with pytest.raises(ValueError, match=r'^Document metadata JSON must be an object\.$'):
+        doc.load_metadata()
+
+    assert doc.source_metadata is original_metadata
+    assert doc.id == 'original'
+
+
 def test_fallback_sorts_filenames_and_preserves_input_metadata(xml_input, tmp_path, monkeypatch):
     from people_gator.core import layout
 
