@@ -1570,7 +1570,7 @@ def pagexml_load_regions(page_layout, page_tree):
 
 
 def pagexml_load_text_entities(page_layout, page_tree):
-    """Restore line metadata and reconstruct PAGE person occurrences.
+    """Reconstruct PAGE person occurrences from original line attributes.
 
     Args:
         page_layout: Layout containing the lines created by the native reader.
@@ -1605,12 +1605,8 @@ def pagexml_load_text_entities(page_layout, page_tree):
                 custom = None
             if not isinstance(custom, dict):
                 logger.warning("PAGE line %s has malformed or non-object custom metadata", line.id)
-                line.metadata["pagexml_custom"] = raw
                 continue
-            entries = custom.pop("text_entities", [])
-            line.metadata["pagexml_custom"] = custom
-            if "heights" in custom:
-                line.metadata["pagexml_loaded_heights"] = tuple(line.heights) if line.heights is not None else None
+            entries = custom.get("text_entities", [])
             if not isinstance(entries, list):
                 logger.warning("PAGE line %s has an invalid text_entities array", line.id)
                 continue
@@ -1716,7 +1712,7 @@ def pagexml_validate_mention_identity(data):
 
 
 def pagexml_postprocess_lines(page_layout, page, page_index):
-    """Merge text mention fragments and original custom data into native PAGE output.
+    """Update the text mention member of native PAGE line attributes.
 
     Args:
         page_layout: Layout and current text mentions being written.
@@ -1731,6 +1727,17 @@ def pagexml_postprocess_lines(page_layout, page, page_index):
         for region, xml_region in zip(text_regions, page.iterchildren("TextRegion"))
         for line, element in zip(region.lines, xml_region.iterchildren("TextLine"))
     }
+    custom_by_line = {}
+    for line, element in elements.items():
+        try:
+            custom = json.loads(element.get("custom", "{}"))
+        except ValueError:
+            custom = None
+        if not isinstance(custom, dict):
+            logger.warning("PAGE output line %s has malformed or non-object custom metadata", line.id)
+            continue
+        custom_by_line[line] = custom
+
     fragments = {}
     _, occurrences = page_layout.resolve_text_entities(page_index)
     for number, (mention, sources) in enumerate(occurrences, start=1):
@@ -1742,9 +1749,7 @@ def pagexml_postprocess_lines(page_layout, page, page_index):
                 for span, line in sources):
             logger.warning("PAGE %s: skipping text mention with invalid source mapping", page_layout.id)
             continue
-        if any(isinstance(line.metadata.get("pagexml_custom"), str) for _, line in sources):
-            logger.warning("PAGE %s: skipping text mention on a line with malformed custom metadata",
-                           page_layout.id)
+        if any(line not in custom_by_line for _, line in sources):
             continue
 
         identity = mention.page_identity.to_dict() if mention.page_identity is not None else None
@@ -1756,30 +1761,14 @@ def pagexml_postprocess_lines(page_layout, page, page_index):
                 entry.update(part=part, part_count=part_count)
             fragments.setdefault(line, []).append(entry)
 
-    for line, element in elements.items():
-        original = line.metadata.get("pagexml_custom")
-        if isinstance(original, str):
-            element.set("custom", original)
-            continue
-
-        native = json.loads(element.get("custom", "{}"))
-        custom = {**(original or {}), **native}
-        if original is not None and "heights" in original:
-            heights = tuple(line.heights) if line.heights is not None else None
-            if heights == line.metadata["pagexml_loaded_heights"]:
-                custom["heights"] = original["heights"]
-            elif "heights" not in native:
-                custom.pop("heights")
-        if original is not None and original.get("category") is not None and line.category is None:
-            custom.pop("category")
-
-        custom.pop("text_entities", None)
+    for line, custom in custom_by_line.items():
         if line in fragments:
             custom["text_entities"] = fragments[line]
-        if custom or original is not None:
-            element.set("custom", json.dumps(custom))
+        elif "text_entities" in custom:
+            del custom["text_entities"]
         else:
-            element.attrib.pop("custom", None)
+            continue
+        elements[line].set("custom", json.dumps(custom))
 
 
 def altoxml_add_processing_step(page_layout, description_element, alto_version=ALTOVersion.ALTO_v4_4):

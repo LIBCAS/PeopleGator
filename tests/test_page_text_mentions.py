@@ -107,9 +107,13 @@ def annotated_page():
 
 
 @pytest.mark.parametrize('validate_id', [False, True])
-def test_page_mentions_preserve_ocr_metadata_and_round_trip(annotated_page, validate_id):
+def test_page_mentions_extend_native_custom_and_round_trip(annotated_page, validate_id):
     from lxml import etree
+    from pero_ocr.core.layout import PageLayout
 
+    native_xml = PageLayout.to_pagexml_string(annotated_page, validate_id=validate_id)
+    native = etree.fromstring(native_xml.encode())
+    native_customs = line_customs(native)
     output = serialized_page(annotated_page, validate_id=validate_id)
     assert etree.QName(output).namespace == NAMESPACE
     source = page_xml(include_face=True)
@@ -121,8 +125,13 @@ def test_page_mentions_preserve_ocr_metadata_and_round_trip(annotated_page, vali
             'pc:TextEquiv/pc:Unicode', namespaces=NS)
 
     first, second, third, fourth = line_customs(output)
-    assert fourth == ORIGINAL_CUSTOM
-    assert {key: first[key] for key in ORIGINAL_CUSTOM} == ORIGINAL_CUSTOM
+    assert [
+        {key: value for key, value in custom.items() if key != 'text_entities'}
+        for custom in (first, second, third, fourth)
+    ] == native_customs
+    assert first['heights'] != ORIGINAL_CUSTOM['heights']
+    assert 'ocr' not in first
+    assert line_elements(output)[3].get('custom') == line_elements(native)[3].get('custom')
     linked, unresolved = first['text_entities']
     assert linked == {'mention_id': linked['mention_id'], 'type': 'person', 'name': 'Jan Novák',
                       'start': 2, 'end': 11, 'page_identity': IDENTITY}
@@ -136,12 +145,7 @@ def test_page_mentions_preserve_ocr_metadata_and_round_trip(annotated_page, vali
 
     reloaded = parse_layout(output)
     first_mention, second_mention, multiline = reloaded.text_entities
-    lines = reloaded.regions[0].lines
-    assert [line.metadata['pagexml_custom'] for line in lines] == [
-        {key: value for key, value in custom.items() if key != 'text_entities'}
-        for custom in (first, second, third, fourth)
-    ]
-    line = lines[0]
+    line = reloaded.regions[0].lines[0]
     assert first_mention is not second_mention
     assert first_mention.line is second_mention.line is line
     assert first_mention.span == (2, 11)
@@ -166,10 +170,10 @@ def test_page_mentions_preserve_ocr_metadata_and_round_trip(annotated_page, vali
     assert len(first['text_entities']) == 1
     edited = first['text_entities'][0]
     assert (edited['name'], edited['start'], edited['end']) == ('Jan', 14, 17)
-    assert {key: first[key] for key in ORIGINAL_CUSTOM} == ORIGINAL_CUSTOM
+    assert {key: value for key, value in first.items() if key != 'text_entities'} == native_customs[0]
 
     reloaded.text_entities.remove(second_mention)
-    assert line_customs(serialized_page(reloaded))[0] == ORIGINAL_CUSTOM
+    assert line_customs(serialized_page(reloaded))[0] == native_customs[0]
 
 
 def test_page_output_validates_against_official_2019_schema(annotated_page):
@@ -183,21 +187,70 @@ def test_page_output_validates_against_official_2019_schema(annotated_page):
 
 
 @pytest.mark.parametrize('raw', ['broken {', 'heights_v2:[7,2]'])
-def test_unmergeable_custom_is_preserved_and_mentions_are_skipped(raw, caplog):
-    from people_gator.core.layout import PeopleGatorTextEntityMention
+def test_native_readable_malformed_custom_warns_during_import(raw, caplog):
+    from lxml import etree
+    from pero_ocr.core.layout import PageLayout
 
     root = page_xml()
     line_elements(root)[0].set('custom', raw)
+    native = PageLayout()
+    native.from_pagexml_string(etree.tostring(root, encoding='unicode'))
     with caplog.at_level(logging.WARNING):
         page = parse_layout(root)
-        line = page.regions[0].lines[0]
-        if raw == 'heights_v2:[7,2]':
-            assert line.heights == [7, 2]
-        page.text_entities.append(PeopleGatorTextEntityMention('Jan Novák', '', line, (2, 11)))
-        output = serialized_page(page)
-    assert line_elements(output)[0].get('custom') == raw
-    assert 'malformed or non-object custom metadata' in caplog.text
-    assert 'skipping text mention' in caplog.text
+    assert not page.text_entities
+    assert page.regions[0].lines[0].metadata == native.regions[0].lines[0].metadata
+    native_output = etree.fromstring(native.to_pagexml_string().encode())
+    assert line_elements(serialized_page(page))[0].get('custom') == line_elements(native_output)[0].get('custom')
+    assert caplog.text.count('malformed or non-object custom metadata') == 1
+
+
+@pytest.mark.parametrize('raw', ['broken {', 'null', '[1, 2]'])
+def test_malformed_emitted_custom_is_unchanged_and_omits_whole_mention(annotated_page, raw, caplog):
+    def supply_malformed_output(layout, page):
+        page.find("TextRegion/TextLine[@id='l3']").set('custom', raw)
+
+    annotated_page.to_pagexml_regions_ended += supply_malformed_output
+    with caplog.at_level(logging.WARNING):
+        output = serialized_page(annotated_page)
+
+    first, second, third, _ = line_elements(output)
+    assert len(json.loads(first.get('custom'))['text_entities']) == 2
+    assert 'text_entities' not in json.loads(second.get('custom'))
+    assert third.get('custom') == raw
+    assert 'PAGE output line l3 has malformed or non-object custom metadata' in caplog.text
+
+
+def test_writer_changes_only_the_mention_member_of_emitted_custom(annotated_page):
+    annotated_page.text_entities = annotated_page.text_entities[:1]
+    unrelated = {'ocr': {'reviewed': True}, 'heights': [9.123, 3.456]}
+    untouched = '{  "heights": [7.0, 2.0] }'
+
+    def supply_output_attributes(layout, page):
+        lines = page.findall('TextRegion/TextLine')
+        del lines[0].attrib['custom']
+        lines[1].set('custom', json.dumps(dict(unrelated, text_entities=[{'mention_id': 'old'}])))
+        lines[2].set('custom', untouched)
+        del lines[3].attrib['custom']
+
+    annotated_page.to_pagexml_regions_ended += supply_output_attributes
+    first, second, third, fourth = line_elements(serialized_page(annotated_page))
+    first_custom = json.loads(first.get('custom'))
+    assert set(first_custom) == {'text_entities'}
+    assert len(first_custom['text_entities']) == 1
+    assert json.loads(second.get('custom')) == unrelated
+    assert third.get('custom') == untouched
+    assert fourth.get('custom') is None
+
+
+def test_native_writer_failure_propagates(annotated_page):
+    from pero_ocr.core.layout import PageLayout
+
+    annotated_page.regions[0].lines[0].heights = 5
+    with pytest.raises(TypeError) as native:
+        PageLayout.to_pagexml_string(annotated_page)
+    with pytest.raises(TypeError) as peoplegator:
+        annotated_page.to_pagexml_string()
+    assert str(peoplegator.value) == str(native.value)
 
 
 @pytest.mark.parametrize('raw, error_type', [
@@ -236,21 +289,27 @@ def test_post_load_callback_matches_existing_regions_and_lines_by_id(annotated_p
 
     page = PeopleGatorPageLayout()
     existing_lines = {}
+    original_page_metadata = page.metadata.copy()
+    original_line_metadata = {}
 
     def reverse_layout(layout, page_tree):
         assert etree.tostring(page_tree) == original_xml
-        assert '_pagexml_line_custom' not in layout.metadata
+        assert layout.metadata == original_page_metadata
         assert not layout.text_entities
         assert layout.faces[0].source_region.id == 'photo'
         r1, r2 = layout.regions[:2]
         layout.regions[:2] = [r2, r1]
         for region in (r1, r2):
             region.lines.reverse()
-            existing_lines.update((line.id, line) for line in region.lines)
+            for line in region.lines:
+                line.metadata['processing'] = {'reviewed': True}
+                existing_lines[line.id] = line
+                original_line_metadata[line.id] = line.metadata.copy()
 
     def verify_original_xml(layout, page_tree):
         assert etree.tostring(page_tree) == original_xml
-        assert '_pagexml_line_custom' not in layout.metadata
+        assert layout.metadata == original_page_metadata
+        assert {line_id: line.metadata for line_id, line in existing_lines.items()} == original_line_metadata
 
     page.from_pagexml_ended -= pagexml_load_text_entities
     page.from_pagexml_ended += reverse_layout
@@ -263,12 +322,6 @@ def test_post_load_callback_matches_existing_regions_and_lines_by_id(annotated_p
     (_, first_part), (_, second_part) = multiline.resolve_sources(page, 0)
     assert first_part is existing_lines['l3']
     assert second_part is existing_lines['l2']
-    output = serialized_page(page)
-    custom_by_id = {line.get('id'): line.get('custom') for line in line_elements(output)}
-    first_custom = json.loads(custom_by_id['l1'])
-    assert {key: first_custom[key] for key in ORIGINAL_CUSTOM} == ORIGINAL_CUSTOM
-    assert json.loads(custom_by_id['l3']) == third_custom
-    assert custom_by_id['l4'] == 'broken {'
 
 
 def test_invalid_source_mappings_are_skipped_as_whole_occurrences(annotated_page, caplog):
@@ -438,9 +491,7 @@ def test_old_and_empty_page_are_readable_without_annotations():
     old = parse_layout(root)
     assert not old.text_entities
     assert len(old.regions[0].lines) == 4
-    first, second, _, fourth = line_customs(serialized_page(old))
-    assert first == fourth == ORIGINAL_CUSTOM
-    assert 'text_entities' not in second
+    assert all('text_entities' not in custom for custom in line_customs(serialized_page(old)))
     root.find('pc:Page', NS).remove(root.find('pc:Page/pc:TextRegion', NS))
     empty = parse_layout(root)
     assert empty.regions == empty.text_entities == []

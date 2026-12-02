@@ -205,11 +205,12 @@ A missing app ID stays missing. The identity IDs and occurrence ID serve
 different purposes.
 
 For the transcription `Jan Novák met Jan Novák.`, this decoded `custom`
-object retains OCR heights and records two occurrences with different links.
+object includes the heights emitted by PERO OCR and two occurrences with
+different links.
 
 ```json
 {
-  "heights": [32.625, 11.125],
+  "heights": [32.6, 11.1],
   "text_entities": [
     {
       "mention_id": "text_mention_001",
@@ -283,18 +284,21 @@ names, descriptions and cluster details are available in full
 Imported PAGE mentions start with empty detection context and unset proposal
 and description fields.
 
-The writer replaces `text_entities` with the current occurrences and removes
-the member when there are none. It leaves OCR text and geometry intact and
-preserves unrelated JSON properties, including the original precision of
-unchanged heights and properties on lines without mentions. It creates a
-JSON `custom` attribute as needed. The XML library escapes the serialized
-JSON as an attribute value. After successful native PERO OCR loading,
-PeopleGator matches the original XML regions and lines to the layout by ID.
-If a loaded line has malformed custom metadata or a value other than a JSON
-object, PeopleGator warns, preserves the raw attribute, and skips occurrences
-that would need to annotate that line. Errors raised by the native parser
-propagate to the caller. PeopleGator also warns and skips occurrences with
-invalid source mappings.
+The writer adds or replaces `text_entities` in the JSON object emitted by
+PERO OCR and removes that member when the line has no current mentions.
+It creates a JSON object when annotations need an attribute. Other emitted
+properties, OCR text, and geometry retain their native values. Height rounding
+and selection of input custom properties for output follow PERO OCR's native
+serialization. The XML library escapes the serialized JSON as an attribute value.
+
+After successful native loading, PeopleGator matches XML regions and lines to
+the layout by ID and reads the custom attribute to reconstruct text mentions.
+The loaded occurrences are stored on the page layout. If a custom attribute
+encountered during import or export is malformed or contains a non-object JSON
+value, PeopleGator warns and skips that attribute. On export, the value stays
+as emitted by the native writer and any occurrence that needs to annotate that
+line is omitted. Native parser and writer errors propagate to the caller.
+PeopleGator also warns and skips occurrences with invalid source mappings.
 
 ## XML import and repeat processing
 
