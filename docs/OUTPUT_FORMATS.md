@@ -288,10 +288,13 @@ the member when there are none. It leaves OCR text and geometry intact and
 preserves unrelated JSON properties, including the original precision of
 unchanged heights and properties on lines without mentions. It creates a
 JSON `custom` attribute as needed. The XML library escapes the serialized
-JSON as an attribute value. When a line has malformed custom metadata or a
-value other than a JSON object, PeopleGator warns, preserves the original
-attribute, and skips occurrences that would need to annotate that line.
-PeopleGator also warns and skips occurrences with invalid source mappings.
+JSON as an attribute value. After successful native PERO OCR loading,
+PeopleGator matches the original XML regions and lines to the layout by ID.
+If a loaded line has malformed custom metadata or a value other than a JSON
+object, PeopleGator warns, preserves the raw attribute, and skips occurrences
+that would need to annotate that line. Errors raised by the native parser
+propagate to the caller. PeopleGator also warns and skips occurrences with
+invalid source mappings.
 
 ## XML import and repeat processing
 

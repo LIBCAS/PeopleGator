@@ -944,7 +944,6 @@ class PeopleGatorPageLayout(AnnoPagePageLayout):
         self._entity_linking_journal: list[dict] | None = None
 
         self.from_altoxml_ended += altoxml_load_regions
-        self.from_pagexml_started += pagexml_read_line_custom
         self.from_pagexml_ended += pagexml_load_regions
         self.from_pagexml_ended += pagexml_load_text_entities
 
@@ -1571,42 +1570,6 @@ def pagexml_load_regions(page_layout, page_tree):
             page_layout.regions.append(region)
 
 
-def pagexml_read_line_custom(page_layout, page_tree):
-    """Retain original text-line custom data before PERO OCR parses its known fields.
-
-    Args:
-        page_layout: Layout receiving the parsed PAGE lines.
-        page_tree: Source PAGE tree supplied by the reader hook.
-    """
-    schema = f"{{{PAGE_2019_NAMESPACE}}}"
-    original = {}
-    for element in page_tree.iter(schema + "TextLine"):
-        raw = element.get("custom")
-        if raw is None:
-            continue
-        try:
-            custom = json.loads(raw)
-        except ValueError:
-            # Preserve the native OCR heights when a legacy attribute supplies them.
-            line = TextLine(id=element.get("id"))
-            try:
-                line.from_pagexml_parse_custom(raw)
-            except (IndexError, ValueError):
-                pass
-            safe_custom = {} if line.heights is None else {"heights": line.heights}
-        else:
-            if isinstance(custom, dict):
-                original[element] = custom
-                continue
-            safe_custom = {}
-
-        logger.warning("PAGE line %s has malformed or non-object custom metadata", element.get("id"))
-        original[element] = raw
-        # The native parser expects an object and can also raise on malformed legacy heights.
-        element.set("custom", json.dumps(safe_custom))
-    page_layout.metadata["_pagexml_line_custom"] = (len(page_layout.regions), original)
-
-
 def pagexml_load_text_entities(page_layout, page_tree):
     """Restore line metadata and reconstruct PAGE person occurrences.
 
@@ -1614,27 +1577,38 @@ def pagexml_load_text_entities(page_layout, page_tree):
         page_layout: Layout containing the lines created by the native reader.
         page_tree: Source PAGE tree supplied by the reader hook.
     """
-    first_region, original = page_layout.metadata.pop("_pagexml_line_custom")
     schema = f"{{{PAGE_2019_NAMESPACE}}}"
     if page_tree.getroot().tag != schema + "PcGts":
         return
 
+    text_regions = {
+        region.id: (ri, region)
+        for ri, region in enumerate(page_layout.regions)
+        if not isinstance(region, (AnnoPageRegionLayout, PeopleGatorFaceRegionLayout))
+    }
     fragments = {}
     page_layout.text_entities.clear()
-    # The native reader creates text regions and their lines in XML order.
-    # It omits lines without a baseline. Later hooks may append image regions.
-    text_regions = zip(page_layout.regions[first_region:], page_tree.iter(schema + "TextRegion"))
-    for ri, (region, element) in enumerate(text_regions, start=first_region):
-        line_elements = (child for child in element.iter(schema + "TextLine")
-                         if child.find(schema + "Baseline") is not None)
-        for li, (line, child) in enumerate(zip(region.lines, line_elements)):
-            custom = original.get(child)
-            if custom is None:
+    for element in page_tree.iter(schema + "TextRegion"):
+        match = text_regions.get(element.get("id"))
+        if match is None:
+            continue
+        ri, region = match
+        lines = {line.id: (li, line) for li, line in enumerate(region.lines)}
+        for child in element.iter(schema + "TextLine"):
+            line_match = lines.get(child.get("id"))
+            raw = child.get("custom")
+            if line_match is None or raw is None:
+                continue
+            li, line = line_match
+            try:
+                custom = json.loads(raw)
+            except json.JSONDecodeError:
+                custom = None
+            if not isinstance(custom, dict):
+                logger.warning("PAGE line %s has malformed or non-object custom metadata", line.id)
+                line.metadata["pagexml_custom"] = raw
                 continue
             line.metadata["pagexml_custom"] = custom
-            if isinstance(custom, str):
-                child.set("custom", custom)
-                continue
             if "heights" in custom:
                 line.metadata["pagexml_loaded_heights"] = tuple(line.heights) if line.heights is not None else None
             entries = custom.get("text_entities", [])

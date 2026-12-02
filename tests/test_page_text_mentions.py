@@ -171,7 +171,7 @@ def test_page_output_validates_against_official_2019_schema(annotated_page):
     schema.assertValid(serialized_page(annotated_page))
 
 
-@pytest.mark.parametrize('raw', ['broken {', 'null', '[1, 2]', 'heights_v2:bad', 'heights_v2:[7,2]'])
+@pytest.mark.parametrize('raw', ['broken {', 'heights_v2:[7,2]'])
 def test_unmergeable_custom_is_preserved_and_mentions_are_skipped(raw, caplog):
     from people_gator.core.layout import PeopleGatorTextEntityMention
 
@@ -187,6 +187,77 @@ def test_unmergeable_custom_is_preserved_and_mentions_are_skipped(raw, caplog):
     assert line_elements(output)[0].get('custom') == raw
     assert 'malformed or non-object custom metadata' in caplog.text
     assert 'skipping text mention' in caplog.text
+
+
+@pytest.mark.parametrize('raw, error_type', [
+    ('null', AttributeError), ('[1, 2]', AttributeError), ('heights_v2:bad', json.JSONDecodeError),
+])
+def test_native_custom_parse_failures_propagate(raw, error_type):
+    from lxml import etree
+    from pero_ocr.core.layout import PageLayout
+
+    root = page_xml()
+    line_elements(root)[0].set('custom', raw)
+    with pytest.raises(error_type) as native:
+        PageLayout().from_pagexml_string(etree.tostring(root, encoding='unicode'))
+    with pytest.raises(error_type) as peoplegator:
+        parse_layout(root)
+    assert str(peoplegator.value) == str(native.value)
+
+
+def test_post_load_callback_matches_existing_regions_and_lines_by_id(annotated_page):
+    from lxml import etree
+    from people_gator.core.layout import PeopleGatorPageLayout, pagexml_load_text_entities
+
+    source = serialized_page(annotated_page)
+    first_region = source.find('pc:Page/pc:TextRegion', NS)
+    second_region = etree.Element(f'{{{NAMESPACE}}}TextRegion', id='r2')
+    etree.SubElement(second_region, f'{{{NAMESPACE}}}Coords',
+                     points=first_region.find('pc:Coords', NS).get('points'))
+    first_region.addnext(second_region)
+    _, _, third_line, fourth_line = line_elements(source)
+    second_region.extend([third_line, fourth_line])
+    third_custom = json.loads(third_line.get('custom'))
+    third_custom.update(heights=[9.123, 3.456], review='confirmed')
+    third_line.set('custom', json.dumps(third_custom))
+    fourth_line.set('custom', 'broken {')
+    original_xml = etree.tostring(source)
+
+    page = PeopleGatorPageLayout()
+    existing_lines = {}
+
+    def reverse_layout(layout, page_tree):
+        assert etree.tostring(page_tree) == original_xml
+        assert '_pagexml_line_custom' not in layout.metadata
+        assert not layout.text_entities
+        assert layout.faces[0].source_region.id == 'photo'
+        r1, r2 = layout.regions[:2]
+        layout.regions[:2] = [r2, r1]
+        for region in (r1, r2):
+            region.lines.reverse()
+            existing_lines.update((line.id, line) for line in region.lines)
+
+    def verify_original_xml(layout, page_tree):
+        assert etree.tostring(page_tree) == original_xml
+        assert '_pagexml_line_custom' not in layout.metadata
+
+    page.from_pagexml_ended -= pagexml_load_text_entities
+    page.from_pagexml_ended += reverse_layout
+    page.from_pagexml_ended += pagexml_load_text_entities
+    page.from_pagexml_ended += verify_original_xml
+    page.from_pagexml_string(original_xml.decode('utf-8'))
+
+    first, second, multiline = page.text_entities
+    assert first.line is second.line is existing_lines['l1']
+    (_, first_part), (_, second_part) = multiline.resolve_sources(page, 0)
+    assert first_part is existing_lines['l3']
+    assert second_part is existing_lines['l2']
+    output = serialized_page(page)
+    custom_by_id = {line.get('id'): line.get('custom') for line in line_elements(output)}
+    first_custom = json.loads(custom_by_id['l1'])
+    assert {key: first_custom[key] for key in ORIGINAL_CUSTOM} == ORIGINAL_CUSTOM
+    assert json.loads(custom_by_id['l3']) == third_custom
+    assert custom_by_id['l4'] == 'broken {'
 
 
 def test_invalid_source_mappings_are_skipped_as_whole_occurrences(annotated_page, caplog):
