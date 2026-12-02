@@ -1,10 +1,12 @@
 import os
 import logging
+import json
 import argparse
 import subprocess
 
 from typing import Optional
 from logging.handlers import TimedRotatingFileHandler
+from pathlib import Path
 
 from doc_api.api.schemas.base_objects import Job
 from doc_api.connector import Connector
@@ -124,6 +126,49 @@ class PeopleGatorWorker(DocWorkerWrapper):
         self.device = device
         self.gpu_id = gpu_id
 
+    def _effective_metadata_path(self, job: Job, meta_file: str | None, result_dir: str) -> str:
+        """Resolve the metadata input for the processing subprocess.
+
+        Args:
+            job: DocAPI job supplying image filenames and order values.
+            meta_file: Original metadata JSON delivered by DocAPI, if any.
+            result_dir: Job output directory; generated metadata goes beside it.
+
+        Raises:
+            ValueError: If delivered metadata is invalid or image order is ambiguous.
+            OSError: If metadata cannot be read or written.
+        """
+        metadata = {}
+        if meta_file:
+            try:
+                with open(meta_file, encoding="utf-8") as stream:
+                    metadata = json.load(stream)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                raise ValueError("Delivered metadata must contain valid UTF-8 JSON.") from None
+            if not isinstance(metadata, dict):
+                raise ValueError("Delivered metadata JSON must be an object.")
+            if "page_order" in metadata:
+                return meta_file
+
+        order_values = set()
+        stems = set()
+        page_order = []
+        for image in sorted(job.images, key=lambda image: image.order):
+            if image.order in order_values:
+                raise ValueError(f"DocAPI images have duplicate order value {image.order}.")
+            stem = os.path.splitext(image.name)[0]
+            if stem in stems:
+                raise ValueError("DocAPI images have duplicate filename stems; use distinct image names.")
+            order_values.add(image.order)
+            stems.add(stem)
+            page_order.append(stem)
+
+        metadata["page_order"] = page_order
+        effective_path = Path(result_dir).parent / "peoplegator-effective-metadata.json"
+        with effective_path.open("w", encoding="utf-8") as stream:
+            json.dump(metadata, stream, ensure_ascii=False)
+        return str(effective_path)
+
     def process_job(self,
                     job: Job,
                     job_log_file_handler: logging.FileHandler,
@@ -142,7 +187,7 @@ class PeopleGatorWorker(DocWorkerWrapper):
             result_dir: Directory for job results.
             alto_dir: Input ALTO XML directory.
             page_xml_dir: Optional downloaded PAGE XML directory.
-            meta_file: Optional metadata path forwarded when required by the job.
+            meta_file: Optional original metadata path delivered by DocAPI.
             engine_dir: Directory containing the engine config.ini.
 
         Raises:
@@ -155,6 +200,17 @@ class PeopleGatorWorker(DocWorkerWrapper):
 
         if job.alto_required and job.page_required:
             raise ValueError("ALTO and PAGE XML inputs are mutually exclusive")
+
+        try:
+            metadata_path = self._effective_metadata_path(job, meta_file, result_dir)
+        except (ValueError, OSError) as exc:
+            if isinstance(exc, OSError):
+                detail = f"Cannot read or write job metadata ({type(exc).__name__})."
+            else:
+                detail = str(exc)
+            message = f"Cannot prepare metadata for job {job_id}. {detail}"
+            logger.error("%s", message)
+            return WorkerResponse.fail(message)
 
         engine_settings = job.engine_settings if job.engine_settings else {}
         outputs_settings = engine_settings.get("outputs", {})
@@ -177,8 +233,7 @@ class PeopleGatorWorker(DocWorkerWrapper):
         if job.page_required and page_xml_dir:
             process_params += ["--input-xml-path", page_xml_dir]
 
-        if job.meta_json_required and meta_file:
-            process_params += ["--input-metadata-path", meta_file]
+        process_params += ["--input-metadata-path", metadata_path]
 
         if outputs_settings.get("alto", False):
             process_params += ["--output-alto-path", os.path.join(result_dir, "alto")]

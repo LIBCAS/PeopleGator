@@ -262,11 +262,12 @@ def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
     else:
         accepted_face_models = {model.model_stub: model.embedding_dim for model in face_models.items}
 
-    for page_image, page_layout in document.pages_iterator():
+    for page_number, (page_image, page_layout) in enumerate(document.pages_iterator(), start=1):
         db_page = db_api_service.get_page_info(document.id, page_layout.id, library=document.library)
         if not db_page:
             logger.debug('Page %s does not exist in PeopleGator App, creating new page', page_layout.id)
-            db_page = db_api_service.create_page(page_layout.id, document.id, library=document.library)
+            db_page = db_api_service.create_page(
+                page_layout.id, document.id, library=document.library, page_number=page_number)
             if not db_page:
                 logger.error('Failed to create page %s in PeopleGator App', page_layout.id)
                 continue

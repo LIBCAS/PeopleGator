@@ -200,7 +200,8 @@ class DatabaseApiService:
 
         return result
 
-    def create_page(self, page_id, document_id, library, route="/api/v1/pages", response_model=None):
+    def create_page(self, page_id, document_id, library, route="/api/v1/pages", response_model=None,
+                    *, page_number: int | None = None):
         """Create page through the PeopleGatorApp API.
 
         Args:
@@ -209,6 +210,7 @@ class DatabaseApiService:
             library: Library identifier used for app document lookup.
             route: API route template; defaults to the operation's app endpoint.
             response_model: Optional Pydantic response class; None returns decoded JSON.
+            page_number: One-based document position; None omits the field.
 
         Returns:
             Decoded JSON or the requested response model; None on an unsuccessful status or model-validation failure.
@@ -222,6 +224,9 @@ class DatabaseApiService:
             "document_id": str(document_id),
             "page_id": str(page_id),
         }
+
+        if page_number is not None:
+            payload["page_number"] = page_number
 
         response = self.connector.post(url, json=payload)
 

@@ -310,6 +310,11 @@ helper `remove_peoplegator_elements()` currently preserves the input unchanged.
 
 ## PeopleGatorApp face export
 
+Page creation sends the one-based `page_number` from the
+[resolved document order](PROCESSING.md#document-metadata-and-page-order).
+The value is the absolute document position. Existing pages keep their
+stored page numbers, including null.
+
 For each face with a valid recorded person UUID, export calls the existing
 `GET /api/v1/entities/{entity_id}` lookup, including for faces sharing the
 same UUID. A lookup that returns a record reuses that entity. When the lookup
@@ -457,8 +462,9 @@ AnnoPage `ObjectEmbedding` schema, with the original metadata and vector values.
 
 Both modes write UTF-8. JSON uses an array, and JSON Lines writes one complete
 record per line. A file with zero records contains an empty array in JSON or
-zero lines in JSON Lines. Records follow page order, face order within each
-page and embedding order within each face.
+zero lines in JSON Lines. Records follow the
+[resolved document order](PROCESSING.md#document-metadata-and-page-order),
+face order within each page and embedding order within each face.
 See [CLI and INI destination options](PROCESSING.md#parse_folder-configuration).
 
 ## Face LLM diagnostics

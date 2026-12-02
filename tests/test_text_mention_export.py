@@ -169,13 +169,52 @@ def test_page_and_document_creation_and_missing_page(document, service):
     service.create_page.side_effect = [None, {'source_id': SOURCES[1]}]
     export_document(document, service)
     service.create_document.assert_called_once_with('archive-doc', 'Test document', library='test-library')
-    assert service.create_page.call_args_list == [call(p.id, document.id, library=document.library) for p in document.page_layouts]
+    assert service.create_page.call_args_list == [
+        call(p.id, document.id, library=document.library, page_number=i)
+        for i, p in enumerate(document.page_layouts, start=1)]
     service.create_text_mention.assert_called_once_with(name=' K. Čapek ', context='K. Čapek\npíše.', entity_id=ENTITY, source_id=SOURCES[1])
     service.put_page_layout.assert_called_once_with(document.page_layouts[1].to_app_dict(), SOURCES[1])
     assert [c[0] for c in service.method_calls] == ['get_document_info', 'create_document',
         'get_face_models',
         'get_page_info', 'create_page', 'get_page_info', 'create_page', 'create_text_mention',
         'put_page_image', 'put_page_layout']
+
+
+@pytest.mark.parametrize('existing_number', [None, 42])
+def test_new_app_pages_use_absolute_positions(document, service, existing_number):
+    from people_gator.core.document_parser import export_document
+    from people_gator.core.layout import PeopleGatorPageLayout
+
+    existing, failed = document.page_layouts
+    created = PeopleGatorPageLayout('third-page', existing.page_size)
+    document.page_layouts.append(created)
+    document.page_images[created.id] = document.page_images[existing.id]
+    existing_record = {'source_id': SOURCES[0], 'page_number': existing_number}
+    service.get_page_info.side_effect = [existing_record, None, None]
+    service.create_page.side_effect = [None, {'source_id': SOURCES[1]}]
+
+    export_document(document, service)
+
+    assert service.create_page.call_args_list == [
+        call(failed.id, document.id, library=document.library, page_number=2),
+        call(created.id, document.id, library=document.library, page_number=3),
+    ]
+    assert [entry[0] for entry in service.method_calls] == [
+        'get_document_info', 'get_face_models', 'get_page_info', 'put_page_image', 'put_page_layout',
+        'get_page_info', 'create_page', 'get_page_info', 'create_page', 'put_page_image', 'put_page_layout',
+    ]
+    assert existing_record['page_number'] == existing_number
+
+
+@pytest.mark.parametrize('page_number', [{}, {'page_number': None}, {'page_number': 7}])
+def test_create_page_payload_and_existing_positional_arguments(api, page_number):
+    model = Mock()
+    assert api.create_page(3, 10, 'archive', '/custom/pages', model, **page_number) is model.return_value
+    expected = {'library': 'archive', 'document_id': '10', 'page_id': '3'}
+    if page_number.get('page_number') is not None:
+        expected.update(page_number)
+    api.connector.post.assert_called_once_with('https://example.invalid/custom/pages', json=expected)
+    model.assert_called_once_with(**response_payload())
 
 
 def test_parser_entry_point_and_reexport_keeps_every_occurrence(document, service, monkeypatch):

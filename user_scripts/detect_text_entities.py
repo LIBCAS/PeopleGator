@@ -34,6 +34,7 @@ def parse_arguments(argv=None):
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument('--input-alto-path', help='Directory containing ALTO XML pages.')
     inputs.add_argument('--input-xml-path', help='Directory containing PAGE XML pages.')
+    parser.add_argument('--input-metadata-path', help='Optional document metadata JSON with page order.')
     parser.add_argument('--output-path', help='Write UTF-8 JSON instead of a readable stdout summary.')
     parser.add_argument('--logging-level', choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'],
                         default='INFO', help='Diagnostic logging level (default: INFO).')
@@ -82,15 +83,16 @@ def load_detector(config_path):
     return detector
 
 
-def load_document(directory, alto):
+def load_document(directory, alto, metadata_path=None):
     """Validate XML files, then reuse the standard image-free document loader/order.
 
     Args:
         directory: Input directory containing page XML files.
         alto: True selects ALTO; False selects PAGE XML.
+        metadata_path: Optional document/page metadata JSON path.
     """
     from lxml import etree
-    from people_gator.core.layout import PeopleGatorDocument
+    from people_gator.core.layout import PageOrderError, PeopleGatorDocument
 
     directory = Path(directory)
     if not directory.is_dir():
@@ -108,7 +110,12 @@ def load_document(directory, alto):
             raise
         except Exception as exc:
             raise InputError(f'Cannot read input XML file {path.name!r} ({type(exc).__name__}).') from None
-    return PeopleGatorDocument(**{'alto_xmls_dir' if alto else 'page_xmls_dir': str(directory)})
+    try:
+        return PeopleGatorDocument(alto_xmls_dir=str(directory) if alto else None,
+                                   page_xmls_dir=None if alto else str(directory),
+                                   metadata_path=metadata_path)
+    except PageOrderError as exc:
+        raise InputError(str(exc)) from None
 
 
 def detection_result(document):
@@ -195,7 +202,8 @@ def main(argv=None):
         detector = load_detector(args.config)
         stage = 'XML loading'
         document = load_document(args.input_alto_path or args.input_xml_path,
-                                 alto=args.input_alto_path is not None)
+                                 alto=args.input_alto_path is not None,
+                                 metadata_path=args.input_metadata_path)
         logger.info('Loaded %d pages for text detection', len(document.page_layouts))
         stage = 'Text detection'
         document = detector.process_document(document)
