@@ -1586,7 +1586,7 @@ def pagexml_load_text_entities(page_layout, page_tree):
         for ri, region in enumerate(page_layout.regions)
         if not isinstance(region, (AnnoPageRegionLayout, PeopleGatorFaceRegionLayout))
     }
-    fragments = {}
+    fragments_by_id = {}
     page_layout.text_entities.clear()
     for element in page_tree.iter(schema + "TextRegion"):
         match = text_regions.get(element.get("id"))
@@ -1608,22 +1608,25 @@ def pagexml_load_text_entities(page_layout, page_tree):
                 logger.warning("PAGE line %s has malformed or non-object custom metadata", line.id)
                 line.metadata["pagexml_custom"] = raw
                 continue
+            entries = custom.pop("text_entities", [])
             line.metadata["pagexml_custom"] = custom
             if "heights" in custom:
                 line.metadata["pagexml_loaded_heights"] = tuple(line.heights) if line.heights is not None else None
-            entries = custom.get("text_entities", [])
             if not isinstance(entries, list):
                 logger.warning("PAGE line %s has an invalid text_entities array", line.id)
                 continue
             source = SourceLine(0, page_layout.id, ri, region.id, li, line.id)
             for entry in entries:
-                mention_id = entry.get("mention_id") if isinstance(entry, dict) else None
+                try:
+                    mention_id = entry["mention_id"] if isinstance(entry, dict) else None
+                except KeyError:
+                    mention_id = None
                 if not isinstance(mention_id, str) or not mention_id:
                     logger.warning("PAGE line %s has an invalid text mention identifier", line.id)
                     continue
-                fragments.setdefault(mention_id, []).append((entry, source, line))
+                fragments_by_id.setdefault(mention_id, []).append((entry, source, line))
 
-    for mention_id, parts in fragments.items():
+    for mention_id, parts in fragments_by_id.items():
         try:
             page_layout.text_entities.append(pagexml_text_mention(parts))
         except (ValueError, KeyError):
@@ -1684,13 +1687,14 @@ def pagexml_validate_mention_identity(data):
 
     Raises:
         ValueError: If a field has an invalid type.
+        KeyError: If a required identity field is missing.
     """
     if data is None:
         return
     if not isinstance(data, dict):
         raise ValueError("Invalid PAGE mention page identity")
     for field in ("tag_id", "mods_id"):
-        if not isinstance(data.get(field), str):
+        if not isinstance(data[field], str):
             raise ValueError("Invalid PAGE mention identity identifier")
     for field in ("mods_uuid", "record_identifier", "creation_date_time"):
         if not isinstance(data.get(field), (str, type(None))):
@@ -1700,7 +1704,7 @@ def pagexml_validate_mention_identity(data):
     if type(data.get("confidence")) not in (int, float, type(None)):
         raise ValueError("Invalid PAGE mention identity confidence")
 
-    identity = data.get("identity")
+    identity = data["identity"]
     if not isinstance(identity, dict):
         raise ValueError("Invalid PAGE mention nested identity")
     for field in ("name", "peoplegator_id"):

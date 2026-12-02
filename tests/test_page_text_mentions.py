@@ -136,7 +136,12 @@ def test_page_mentions_preserve_ocr_metadata_and_round_trip(annotated_page, vali
 
     reloaded = parse_layout(output)
     first_mention, second_mention, multiline = reloaded.text_entities
-    line = reloaded.regions[0].lines[0]
+    lines = reloaded.regions[0].lines
+    assert [line.metadata['pagexml_custom'] for line in lines] == [
+        {key: value for key, value in custom.items() if key != 'text_entities'}
+        for custom in (first, second, third, fourth)
+    ]
+    line = lines[0]
     assert first_mention is not second_mention
     assert first_mention.line is second_mention.line is line
     assert first_mention.span == (2, 11)
@@ -155,10 +160,16 @@ def test_page_mentions_preserve_ocr_metadata_and_round_trip(annotated_page, vali
     assert line_customs(serialized_page(reloaded)) == [first, second, third, fourth]
 
     reloaded.text_entities.remove(first_mention)
+    second_mention.name = 'Jan'
+    second_mention.span = (14, 17)
     first, *_ = line_customs(serialized_page(reloaded))
     assert len(first['text_entities']) == 1
-    assert first['text_entities'][0]['start'] == 14
+    edited = first['text_entities'][0]
+    assert (edited['name'], edited['start'], edited['end']) == ('Jan', 14, 17)
     assert {key: first[key] for key in ORIGINAL_CUSTOM} == ORIGINAL_CUSTOM
+
+    reloaded.text_entities.remove(second_mention)
+    assert line_customs(serialized_page(reloaded))[0] == ORIGINAL_CUSTOM
 
 
 def test_page_output_validates_against_official_2019_schema(annotated_page):
@@ -373,6 +384,27 @@ def test_invalid_page_identity_is_skipped_during_document_load(annotated_page, f
         document = PeopleGatorDocument(page_xmls_dir=str(tmp_path))
     assert [mention.span for mention in document.text_entities] == [(14, 23), None]
     assert caplog.text.count('could not load complete text mention') == 1
+
+
+@pytest.mark.parametrize('missing_field', ['mention_id', 'tag_id', 'mods_id', 'identity'])
+def test_missing_required_mention_field_warns_without_interrupting_import(annotated_page, missing_field, caplog):
+    output = serialized_page(annotated_page)
+    line = line_elements(output)[0]
+    custom = json.loads(line.get('custom'))
+    entry = custom['text_entities'][0]
+    if missing_field == 'mention_id':
+        del entry['mention_id']
+        warning = 'invalid text mention identifier'
+    else:
+        del entry['page_identity'][missing_field]
+        warning = 'could not load complete text mention'
+    line.set('custom', json.dumps(custom))
+
+    with caplog.at_level(logging.WARNING):
+        reloaded = parse_layout(output)
+
+    assert [mention.span for mention in reloaded.text_entities] == [(14, 23), None]
+    assert caplog.text.count(warning) == 1
 
 
 def test_page_identity_import_preserves_typed_values_and_optional_defaults(annotated_page):
