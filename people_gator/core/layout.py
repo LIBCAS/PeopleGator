@@ -22,7 +22,6 @@ from people_gator.core.services import DateTimeService
 
 
 logger = logging.getLogger(__name__)
-PAGE_2019_NAMESPACE = "http://schema.primaresearch.org/PAGE/gts/pagecontent/2019-07-15"
 
 
 class Position:
@@ -1577,7 +1576,7 @@ def pagexml_load_text_entities(page_layout, page_tree):
         page_layout: Layout containing the lines created by the native reader.
         page_tree: Source PAGE tree supplied by the reader hook.
     """
-    schema = f"{{{PAGE_2019_NAMESPACE}}}"
+    schema = f"{{{globals.page_xml_namespace}}}"
     if page_tree.getroot().tag != schema + "PcGts":
         return
 
