@@ -131,7 +131,7 @@ def test_page_mentions_preserve_ocr_metadata_and_round_trip(annotated_page, vali
     part1, part0 = second['text_entities'][0], third['text_entities'][0]
     assert len({linked['mention_id'], unresolved['mention_id'], part0['mention_id']}) == 3
     assert part0 == {'mention_id': part0['mention_id'], 'type': 'person', 'name': 'Jan Novák',
-                     'start': 7, 'end': 10, 'part': 0, 'page_identity': IDENTITY}
+                     'start': 7, 'end': 10, 'part': 0, 'part_count': 2, 'page_identity': IDENTITY}
     assert part1 == dict(part0, start=0, end=5, part=1)
 
     reloaded = parse_layout(output)
@@ -216,7 +216,118 @@ def test_invalid_import_fragment_does_not_restore_partial_mention(annotated_page
     with caplog.at_level(logging.WARNING):
         reloaded = parse_layout(output)
     assert len(reloaded.text_entities) == 2
-    assert 'skipping invalid text mention' in caplog.text
+    assert 'could not load complete text mention' in caplog.text
+
+
+@pytest.mark.parametrize('bad_span', [(14,), (14, 23, 24), 14, (True, 11), ('14', 23)])
+def test_malformed_legacy_span_warns_and_other_occurrences_export(annotated_page, bad_span, caplog):
+    valid, malformed, _ = annotated_page.text_entities
+    malformed.span = bad_span
+    with caplog.at_level(logging.WARNING):
+        output = serialized_page(annotated_page)
+
+    assert [entry['start'] for entry in line_customs(output)[0]['text_entities']] == [valid.span[0]]
+    assert len(parse_layout(output).text_entities) == 2
+    assert caplog.text.count('invalid source mapping') == 1
+
+
+@pytest.mark.parametrize('part_count, missing_part', [(2, 1), (3, 0), (3, 1), (3, 2)])
+def test_missing_fragment_omits_entire_occurrence(annotated_page, part_count, missing_part, caplog):
+    _, single, multipart = annotated_page.text_entities
+    if part_count == 3:
+        third, = single.resolve_sources(annotated_page, 0)
+        multipart.source_spans += (third[0],)
+    output = serialized_page(annotated_page)
+    lines = line_elements(output)
+    for line, custom in zip(lines, line_customs(output), strict=True):
+        if 'text_entities' in custom:
+            custom['text_entities'] = [
+                entry for entry in custom['text_entities'] if entry.get('part') != missing_part
+            ]
+            line.set('custom', json.dumps(custom))
+
+    with caplog.at_level(logging.WARNING):
+        reloaded = parse_layout(output)
+    assert [mention.span for mention in reloaded.text_entities] == [(2, 11), (14, 23)]
+    assert caplog.text.count('could not load complete text mention') == 1
+
+
+@pytest.mark.parametrize('field, value', [
+    ('part_count', None), ('part_count', 1), ('part_count', 3),
+    ('part_count', 2.0), ('part_count', True), ('part_count', '2'),
+    ('part', None), ('part', 1), ('part', -1), ('part', 2),
+    ('part', 0.0), ('part', False), ('part', '0'),
+])
+def test_invalid_multipart_fields_omit_entire_occurrence(annotated_page, field, value, caplog):
+    output = serialized_page(annotated_page)
+    # Part zero occurs later in XML order. Mutating it leaves the first declaration valid.
+    line = line_elements(output)[2]
+    custom = json.loads(line.get('custom'))
+    entry = custom['text_entities'][0]
+    if value is None:
+        del entry[field]
+    else:
+        entry[field] = value
+    line.set('custom', json.dumps(custom))
+
+    with caplog.at_level(logging.WARNING):
+        reloaded = parse_layout(output)
+    assert [mention.span for mention in reloaded.text_entities] == [(2, 11), (14, 23)]
+    assert caplog.text.count('could not load complete text mention') == 1
+
+
+@pytest.mark.parametrize('field_path, value', [
+    ((), []), (('tag_id',), None), (('mods_id',), 3),
+    (('mods_uuid',), []), (('record_identifier',), {}), (('creation_date_time',), 1),
+    (('used_ai_models',), []), (('confidence',), '0.5'), (('confidence',), True),
+    (('identity',), []), (('identity', 'name'), 9), (('identity', 'peoplegator_id'), []),
+    (('identity', 'other_ids'), []), (('identity', 'other_ids'), {'wikidata': 1}),
+])
+def test_invalid_page_identity_is_skipped_during_document_load(annotated_page, field_path, value, tmp_path, caplog):
+    from lxml import etree
+    from people_gator.core.layout import PeopleGatorDocument
+
+    output = serialized_page(annotated_page)
+    line = line_elements(output)[0]
+    custom = json.loads(line.get('custom'))
+    fields = ('page_identity', *field_path)
+    entry = custom['text_entities'][0]
+    for field in fields[:-1]:
+        entry = entry[field]
+    entry[fields[-1]] = value
+    line.set('custom', json.dumps(custom))
+    etree.ElementTree(output).write(tmp_path / 'p1.xml', encoding='utf-8')
+
+    with caplog.at_level(logging.WARNING):
+        document = PeopleGatorDocument(page_xmls_dir=str(tmp_path))
+    assert [mention.span for mention in document.text_entities] == [(14, 23), None]
+    assert caplog.text.count('could not load complete text mention') == 1
+
+
+def test_page_identity_import_preserves_typed_values_and_optional_defaults(annotated_page):
+    output = serialized_page(annotated_page)
+    line = line_elements(output)[0]
+    custom = json.loads(line.get('custom'))
+    expected = {
+        'tag_id': '', 'mods_id': 'mods', 'mods_uuid': 'arbitrary text',
+        'record_identifier': 'record', 'creation_date_time': 'as written',
+        'used_ai_models': {'example': {'version': 3}}, 'confidence': 2,
+        'identity': {'name': None, 'peoplegator_id': 'not a UUID', 'other_ids': {'other': 'any value'}},
+    }
+    linked, unresolved = custom['text_entities']
+    linked['page_identity'] = expected
+    unresolved['page_identity'] = {'tag_id': 'local', 'mods_id': 'mods', 'identity': {},
+                                   'record_identifier': None, 'used_ai_models': None}
+    line.set('custom', json.dumps(custom))
+
+    imported, defaulted, _ = parse_layout(output).text_entities
+    assert imported.page_identity.to_dict() == expected
+    defaulted_data = defaulted.page_identity.to_dict()
+    assert defaulted_data['mods_uuid'] and defaulted_data['record_identifier']
+    assert defaulted_data['creation_date_time']
+    assert defaulted_data['used_ai_models'] == {}
+    assert defaulted_data['confidence'] is None
+    assert defaulted_data['identity'] == {'name': None, 'peoplegator_id': None, 'other_ids': None}
 
 
 def test_old_and_empty_page_are_readable_without_annotations():

@@ -190,15 +190,17 @@ contains one object for each occurrence or occurrence fragment on that line.
 | `type` | string | `person` |
 | `name` | string | Full detected name with the original OCR spelling, repeated on every fragment. |
 | `start`, `end` | integer | Zero-based Unicode character offsets into the original line transcription used by the layout (`TextEquiv/Unicode`). The start is inclusive and the end is exclusive. |
-| `part` | integer, optional for a single span | Zero-based position in the ordered source spans. Required on every fragment of a multipart occurrence. |
+| `part` | integer | Zero-based position in the ordered source spans. Required on every multipart fragment and omitted for a single span. |
+| `part_count` | integer, at least two | Total number of fragments. Required on every multipart fragment and omitted for a single span. |
 | `page_identity` | object or null | Complete `PeopleGatorPageIdentity.to_dict()` record, repeated on every fragment. Null indicates no page identity. |
 
-The page identity object contains `tag_id`, `mods_id`, `mods_uuid` and
-`record_identifier` strings, a `used_ai_models` mapping, a
-`creation_date_time` timestamp string, nullable numeric `confidence`, and an
-`identity` object. AnnoPage supplies default provenance IDs and a creation
-timestamp when those values are absent. The nested identity contains nullable `name` and
-`peoplegator_id` strings and a nullable `other_ids` authority-ID mapping.
+On import, the page identity object requires string `tag_id` and `mods_id`
+fields and a nested `identity` object. The optional `mods_uuid`,
+`record_identifier` and `creation_date_time` fields accept strings or null,
+`used_ai_models` accepts an object or null, and `confidence` accepts a number
+or null. The nested identity's optional `name` and `peoplegator_id` fields
+accept strings or null, and `other_ids` accepts an object of string values or
+null. Omitted and null optional fields use the existing model defaults.
 A missing app ID stays missing. The identity IDs and occurrence ID serve
 different purposes.
 
@@ -252,7 +254,7 @@ object in the same way.
   "heights": [32.6, 11.1],
   "text_entities": [
     {"mention_id": "text_mention_003", "type": "person", "name": "Jan Novák",
-     "start": 7, "end": 10, "part": 0, "page_identity": null}
+     "start": 7, "end": 10, "part": 0, "part_count": 2, "page_identity": null}
   ]
 }
 ```
@@ -262,14 +264,20 @@ object in the same way.
   "heights": [31.2, 10.4],
   "text_entities": [
     {"mention_id": "text_mention_003", "type": "person", "name": "Jan Novák",
-     "start": 0, "end": 5, "part": 1, "page_identity": null}
+     "start": 0, "end": 5, "part": 1, "part_count": 2, "page_identity": null}
   ]
 }
 ```
 
 The reader restores single-line references or ordered source spans and any
 recorded page identity. It groups fragments by occurrence ID and orders them
-by `part`. PAGE carries the final annotation. Detection context, proposed
+by `part`. All fragments must agree on `part_count`, and the reader must find
+one fragment at every index from zero through `part_count - 1`. Missing
+fragments, inconsistent fragment data or invalid identity field types cause
+a warning and omission of the entire occurrence. Other valid occurrences
+still load.
+
+PAGE carries the final annotation. Detection context, proposed
 names, descriptions and cluster details are available in full
 [processing checkpoints](CHECKPOINTS.md) when retained by the pipeline.
 Imported PAGE mentions start with empty detection context and unset proposal

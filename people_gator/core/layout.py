@@ -857,15 +857,16 @@ class PeopleGatorTextEntityMention:
             Legacy line references remain usable with an unknown page index.
         """
         if not self.source_spans:
-            if self.line is not None and self.span is not None:
-                for ri, region in enumerate(page.regions):
-                    for li, line in enumerate(region.lines):
-                        if line is self.line:
-                            start, end = self.span
-                            if (isinstance(line.transcription, str) and type(start) is int
-                                    and type(end) is int and 0 <= start < end <= len(line.transcription)):
-                                source = SourceLine(page_index, page.id, ri, region.id, li, line.id)
-                                return [(SourceSpan(source, start, end), line)]
+            if (self.line is None or not isinstance(self.span, (tuple, list)) or len(self.span) != 2
+                    or any(type(offset) is not int for offset in self.span)):
+                return []
+            start, end = self.span
+            for ri, region in enumerate(page.regions):
+                for li, line in enumerate(region.lines):
+                    if (line is self.line and isinstance(line.transcription, str)
+                            and 0 <= start < end <= len(line.transcription)):
+                        source = SourceLine(page_index, page.id, ri, region.id, li, line.id)
+                        return [(SourceSpan(source, start, end), line)]
             return []
         if page_index is None:
             return []
@@ -1652,7 +1653,7 @@ def pagexml_load_text_entities(page_layout, page_tree):
         try:
             page_layout.text_entities.append(pagexml_text_mention(parts))
         except (ValueError, KeyError):
-            logger.warning("PAGE %s: skipping invalid text mention %s", page_layout.id, mention_id)
+            logger.warning("PAGE %s: could not load complete text mention %s", page_layout.id, mention_id)
 
 
 def pagexml_text_mention(parts):
@@ -1662,15 +1663,28 @@ def pagexml_text_mention(parts):
         parts: Serialized fragment, source address and original line triples.
 
     Raises:
-        ValueError: If offsets, fragment order or repeated fields are invalid.
+        ValueError: If offsets, fragment counts, ordering or identity types are invalid.
+        KeyError: If a required fragment field is missing.
     """
     first = parts[0][0]
     name = first["name"]
     identity_data = first["page_identity"]
+    multipart = len(parts) > 1 or "part" in first or "part_count" in first
+    if multipart:
+        part_count = first["part_count"]
+        if type(part_count) is not int or part_count < 2 or part_count != len(parts):
+            raise ValueError("Invalid PAGE mention fragment count")
+
     spans = {}
     for entry, source, line in parts:
         start, end = entry["start"], entry["end"]
-        part = entry["part"] if len(parts) > 1 else entry.get("part", 0)
+        part = 0
+        if multipart:
+            part = entry["part"]
+            count = entry["part_count"]
+            if type(count) is not int or count != part_count:
+                raise ValueError("Inconsistent PAGE mention fragment count")
+        pagexml_validate_mention_identity(entry["page_identity"])
         if (entry["type"] != "person" or not isinstance(name, str) or entry["name"] != name
                 or entry["page_identity"] != identity_data or type(part) is not int
                 or not 0 <= part < len(parts) or part in spans
@@ -1679,17 +1693,49 @@ def pagexml_text_mention(parts):
             raise ValueError("Invalid PAGE mention fragment")
         spans[part] = SourceSpan(source, start, end)
 
-    identity = None
-    if identity_data is not None:
-        if not isinstance(identity_data, dict) or not isinstance(identity_data.get("identity"), dict):
-            raise ValueError("Invalid PAGE mention identity")
-        identity = PeopleGatorPageIdentity.from_dict(identity_data)
-    if len(parts) == 1:
+    identity = PeopleGatorPageIdentity.from_dict(identity_data) if identity_data is not None else None
+    if not multipart:
         span = spans[0]
         return PeopleGatorTextEntityMention(name, "", line=parts[0][2], span=(span.start, span.end),
                                             page_identity=identity)
     return PeopleGatorTextEntityMention(name, "", page_identity=identity,
                                         source_spans=tuple(spans[i] for i in range(len(parts))))
+
+
+def pagexml_validate_mention_identity(data):
+    """Check the types of PAGE text-mention identity fields before deserialization.
+
+    Args:
+        data: Serialized page identity, or None for an unresolved mention.
+
+    Raises:
+        ValueError: If a field has an invalid type.
+    """
+    if data is None:
+        return
+    if not isinstance(data, dict):
+        raise ValueError("Invalid PAGE mention page identity")
+    for field in ("tag_id", "mods_id"):
+        if not isinstance(data.get(field), str):
+            raise ValueError("Invalid PAGE mention identity identifier")
+    for field in ("mods_uuid", "record_identifier", "creation_date_time"):
+        if not isinstance(data.get(field), (str, type(None))):
+            raise ValueError("Invalid PAGE mention identity provenance field")
+    if not isinstance(data.get("used_ai_models"), (dict, type(None))):
+        raise ValueError("Invalid PAGE mention identity model mapping")
+    if type(data.get("confidence")) not in (int, float, type(None)):
+        raise ValueError("Invalid PAGE mention identity confidence")
+
+    identity = data.get("identity")
+    if not isinstance(identity, dict):
+        raise ValueError("Invalid PAGE mention nested identity")
+    for field in ("name", "peoplegator_id"):
+        if not isinstance(identity.get(field), (str, type(None))):
+            raise ValueError("Invalid PAGE mention nested identity field")
+    other_ids = identity.get("other_ids")
+    if other_ids is not None and (not isinstance(other_ids, dict)
+                                  or any(not isinstance(value, str) for value in other_ids.values())):
+        raise ValueError("Invalid PAGE mention identity authority mapping")
 
 
 def pagexml_postprocess_lines(page_layout, page, page_index):
@@ -1725,11 +1771,12 @@ def pagexml_postprocess_lines(page_layout, page, page_index):
             continue
 
         identity = mention.page_identity.to_dict() if mention.page_identity is not None else None
+        part_count = len(sources)
         for part, (span, line) in enumerate(sources):
             entry = dict(mention_id=f"text_mention_{number:03}", type="person", name=mention.name,
                          start=span.start, end=span.end, page_identity=identity)
-            if len(sources) > 1:
-                entry["part"] = part
+            if part_count > 1:
+                entry.update(part=part, part_count=part_count)
             fragments.setdefault(line, []).append(entry)
 
     for line, element in elements.items():
