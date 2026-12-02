@@ -1107,11 +1107,16 @@ class PeopleGatorTextEntityCluster:
         return f"PeopleGatorTextEntityCluster(name={self.name}, identity_id={self.identity.peoplegator_id if self.identity else None}, num_entities={len(self.text_entities)})"
 
 
+class PageOrderError(ValueError):
+    """An invalid page_order or ambiguous source filenames."""
+
+
 class PeopleGatorDocument:
     """Document metadata, page layouts, image cache, and shared text identities.
 
     Attributes:
         page_layouts: Ordered page layouts.
+        page_order: Resolved source filename stems, empty without file provenance.
         page_images: Page-ID-to-image cache.
         text_entity_clusters: Shared identities for text mentions.
         source_metadata: Complete original metadata JSON, including uninterpreted keys.
@@ -1154,6 +1159,7 @@ class PeopleGatorDocument:
         self.library = library
 
         self.page_layouts: list[PeopleGatorPageLayout] = page_layouts if page_layouts is not None else []
+        self.page_order: list[str] = []
         self.page_xmls_dir: str|None = page_xmls_dir
         self.alto_xmls_dir: str|None = alto_xmls_dir
         self.metadata_path: str|None = metadata_path
@@ -1171,6 +1177,9 @@ class PeopleGatorDocument:
         self.load_images: bool = load_images
         self.keep_images_in_memory: bool = keep_images_in_memory
 
+        if self.metadata_path:
+            self.load_metadata()
+
         if not self.page_layouts:
             if self.page_xmls_dir and self.alto_xmls_dir:
                 raise ValueError("Cannot specify both page_xmls_dir and alto_xmls_dir.")
@@ -1179,16 +1188,10 @@ class PeopleGatorDocument:
                 self.from_pagexml(self.page_xmls_dir, _strip_jpg_suffix=True)
 
             elif self.alto_xmls_dir:
-                self.from_altoxml(self.alto_xmls_dir)
-                for page_layout in self.page_layouts:
-                    if page_layout.id.endswith(".jpg"):
-                        page_layout.id = page_layout.id[:-len(".jpg")]
+                self.from_altoxml(self.alto_xmls_dir, _strip_jpg_suffix=True)
 
         if self.load_images:
             self.load_page_images()
-
-        if self.metadata_path:
-            self.load_metadata()
 
     def pages_iterator(self):
         """Yield (image, layout) pairs in page order, loading images as needed."""
@@ -1296,10 +1299,62 @@ class PeopleGatorDocument:
             self.name = metadata["document"]["name"] if "document" in metadata and "name" in metadata["document"] else None
             self.library = metadata["document"]["library"] if "document" in metadata and "library" in metadata["document"] else None
 
-            pages_metadata = metadata.get("pages_metadata", {})
-            for page_layout in self.page_layouts:
-                if page_layout.id in pages_metadata:
-                    page_layout.metadata["people_gator_metadata"] = pages_metadata[page_layout.id]
+            self._apply_page_metadata()
+
+    def _apply_page_metadata(self):
+        """Apply source metadata by the existing page IDs once layouts are available."""
+        if self.source_metadata is None:
+            return
+
+        pages_metadata = self.source_metadata.get("pages_metadata", {})
+        for page_layout in self.page_layouts:
+            if page_layout.id in pages_metadata:
+                page_layout.metadata["people_gator_metadata"] = pages_metadata[page_layout.id]
+
+    def _resolve_page_files(self, directory):
+        """Return parallel source stems and XML filenames in document order.
+
+        Args:
+            directory: Directory containing source XML files.
+
+        Raises:
+            PageOrderError: If source stems are ambiguous or explicit order does
+                not identify every input page exactly once.
+        """
+        files_by_stem = {}
+        for filename in sorted(os.listdir(directory)):
+            if not filename.lower().endswith('.xml'):
+                continue
+            stem = os.path.splitext(filename)[0]
+            if stem in files_by_stem:
+                raise PageOrderError(
+                    f"Ambiguous source XML stem {stem!r}: {files_by_stem[stem]!r} and {filename!r}.")
+            files_by_stem[stem] = filename
+
+        if self.source_metadata is None or 'page_order' not in self.source_metadata:
+            return list(files_by_stem), list(files_by_stem.values())
+
+        order = self.source_metadata['page_order']
+        if not isinstance(order, list):
+            raise PageOrderError("Metadata page_order must be an array of image filename stems.")
+
+        seen = set()
+        for index, stem in enumerate(order):
+            if (not isinstance(stem, str) or not stem or stem in ('.', '..')
+                    or '/' in stem or '\\' in stem):
+                raise PageOrderError(f"Metadata page_order[{index}] must be a nonempty filename stem without a path.")
+            if stem in seen:
+                raise PageOrderError(f"Metadata page_order contains duplicate stem {stem!r}.")
+            seen.add(stem)
+
+        unknown = seen - files_by_stem.keys()
+        missing = files_by_stem.keys() - seen
+        if unknown or missing:
+            raise PageOrderError(
+                f"Metadata page_order must match every source XML stem. "
+                f"Unknown stems: {sorted(unknown)!r}. Missing stems: {sorted(missing)!r}.")
+
+        return list(order), [files_by_stem[stem] for stem in order]
 
     def get_page_image(self, page_layout, force_reload=False):
         """Return a cached page image or load it when missing or forced.
@@ -1323,24 +1378,29 @@ class PeopleGatorDocument:
 
         return page_image
 
-    def from_altoxml(self, alto_dir):
-        """Load ALTO files and rebuild document text-identity clusters.
+    def from_altoxml(self, alto_dir, *, _strip_jpg_suffix=False):
+        """Load ordered ALTO files and rebuild document text-identity clusters.
 
         Args:
             alto_dir: Input ALTO XML directory.
+            _strip_jpg_suffix: Normalize image filenames for the file-based document constructor.
         """
-        files = [file for file in os.listdir(alto_dir) if file.lower().endswith('.xml')]
+        page_order, files = self._resolve_page_files(alto_dir)
         page_layouts = []
 
         for file in files:
             file_path = os.path.join(alto_dir, file)
             page_layout = PeopleGatorPageLayout()
             page_layout.from_altoxml(file_path)
+            if _strip_jpg_suffix and page_layout.id is not None:
+                page_layout.id = page_layout.id.removesuffix(".jpg")
             page_layouts.append(page_layout)
 
+        self.page_order = page_order
         self.page_layouts = page_layouts
         logger.debug("Document %s: loaded %d page layouts", self.id, len(page_layouts))
         self.build_text_entity_clusters()
+        self._apply_page_metadata()
 
     def to_altoxml(self, output_dir, alto_version=ALTOVersion.ALTO_v4_4):
         """Write enriched ALTO files, retaining source OCR when available.
@@ -1386,13 +1446,13 @@ class PeopleGatorDocument:
             pagexml_dir: Input PAGE XML directory.
             _strip_jpg_suffix: Normalize image filenames for the file-based document constructor.
         """
-        files = [file for file in os.listdir(pagexml_dir) if file.lower().endswith('.xml')]
+        page_order, files = self._resolve_page_files(pagexml_dir)
         page_layouts = []
 
         for index, file in enumerate(files):
             file_path = os.path.join(pagexml_dir, file)
             page_layout = PeopleGatorPageLayout(file=file_path)
-            if _strip_jpg_suffix:
+            if _strip_jpg_suffix and page_layout.id is not None:
                 page_layout.id = page_layout.id.removesuffix(".jpg")
             for mention in page_layout.text_entities:
                 mention.source_spans = tuple(
@@ -1401,9 +1461,11 @@ class PeopleGatorDocument:
                 )
             page_layouts.append(page_layout)
 
+        self.page_order = page_order
         self.page_layouts = page_layouts
         logger.debug("Document %s: loaded %d page layouts", self.id, len(page_layouts))
         self.build_text_entity_clusters()
+        self._apply_page_metadata()
 
     def to_pagexml(self, output_dir):
         """Write PAGE files after distributing shared text identities.

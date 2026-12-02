@@ -24,6 +24,10 @@ peoplegator --config config.ini \
   --processing-checkpoints '' --output-alto-path recovered/alto
 ```
 
+The Pickle preserves the resolved source stems in `page_order`, the ordered
+`page_layouts`, and their existing source indices. Older Pickles can lack
+`page_order` and still resume in their stored layout order.
+
 Resume skips fresh XML/metadata loading and the initial app import. It runs the remaining engines with the current settings, device and credentials. Choose a checkpoint whose index fits the intended engine order. To save subsequent stages elsewhere, supply a new checkpoint output directory. A final-stage checkpoint goes straight to the requested app and file exports, including relocated face-prompt output.
 
 If an engine or save fails, use the last successfully written pair. An interrupted save can leave an incomplete stage. Filesystem, JSON and Pickle errors surface directly. Cached images can make the Pickle large. Keep original files at their recorded paths when a later operation needs them, such as lazy JPEG loading or ALTO export using the source XML.

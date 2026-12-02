@@ -152,6 +152,49 @@ def test_page_with_no_mentions_keeps_original_page_order(tmp_path, cli_input, ca
     assert '[1]: 0 mention(s)' in readable
 
 
+@pytest.mark.parametrize(('format', 'option'), [('alto', '--input-alto-path'), ('page', '--input-xml-path')])
+def test_metadata_order_groups_original_sources_and_empty_pages(format, option, tmp_path, cli_input, caplog):
+    from user_scripts import detect_text_entities as cli
+
+    config, prompter = cli_input
+    directory = xml_directory(tmp_path, format, pages=3)
+    # The first and last pages reuse their XML ID but differ in their OCR.
+    # The middle page has its own ID and a shifted mention offset.
+    middle = directory / '1.xml'
+    xml = middle.read_text(encoding='utf-8').replace('repeated-page', 'id_middle')
+    middle.write_text(xml.replace('Čapek 😀', 'x Čapek 😀'), encoding='utf-8')
+    third = directory / '2.xml'
+    third.write_text(third.read_text(encoding='utf-8').replace('Marie', 'Third page'), encoding='utf-8')
+    metadata = tmp_path / 'metadata.json'
+    metadata.write_text('{"document": {"id": "test"}, "page_order": ["2", "1", "0"]}')
+    prompter.side_effect = [{'entities': []}, prompter.return_value, prompter.return_value]
+    target = tmp_path / 'diagnostic.json'
+    args = ['--config', str(config), option, str(directory), '--input-metadata-path', str(metadata),
+            '--output-path', str(target)]
+
+    assert cli.main(args) == 0
+    payload = json.loads(target.read_text(encoding='utf-8'))
+    assert payload['document_id'] == 'test'
+    empty, middle_page, last = payload['pages']
+    assert empty['mentions'] == []
+    assert [p['page_index'] for p in payload['pages']] == [0, 1, 2]
+    assert empty['page_id'] == last['page_id'] != middle_page['page_id']
+    assert 'Third page' in prompter.call_args_list[0].args[0]['text']
+    assert 'x Čapek 😀' in prompter.call_args_list[1].args[0]['text']
+    assert 'Marie' in prompter.call_args_list[2].args[0]['text']
+    for page, offset in [(middle_page, 2), (last, 0)]:
+        span, = page['mentions'][0]['source_spans']
+        assert span['page_id'] == page['page_id']
+        assert span['page_index'] == page['page_index']
+        assert (span['start'], span['end']) == (offset, offset + 5)
+
+    metadata.write_text('{"page_order": ["2", "1"]}')
+    assert cli.main(args) == 1
+    assert 'Missing stems' in caplog.text
+    assert prompter.call_count == 3
+    assert json.loads(target.read_text(encoding='utf-8')) == payload
+
+
 def test_empty_document_has_empty_pages_array():
     from types import SimpleNamespace as NS
     from user_scripts.detect_text_entities import detection_result, readable_result

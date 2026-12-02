@@ -139,7 +139,7 @@ def test_installed_model_free_processing(tmp_path, runtime_mode, runner):
 import logging
 from pathlib import Path
 from uuid import UUID
-from doc_api.api.schemas.base_objects import Job
+from doc_api.api.schemas.base_objects import Image, Job
 from doc_api.connector import Connector
 from processing_api.worker import PeopleGatorWorker
 logging.basicConfig(level=logging.INFO)
@@ -149,6 +149,7 @@ job = Job.model_construct(
     id=UUID('12345678-1234-1234-1234-123456789abc'),
     alto_required=False, page_required=True, meta_json_required=False,
     engine_settings={'outputs': {'alto': True, 'page': True, 'renders': True}},
+    images=[Image.model_construct(name='P0001.jpg', order=10)],
 )
 response = worker.process_job(job, None, str(root / 'images'), str(root / 'results'),
                               page_xml_dir=str(root / 'pages'), engine_dir=str(root))

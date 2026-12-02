@@ -317,7 +317,7 @@ The authoritative [app payload, eligibility and retry limitations](OUTPUT_FORMAT
 | `--config` | **Required** INI processing configuration |
 | `--input-image-path` | Input page-image directory |
 | `--input-alto-path` / `--input-xml-path` | Input ALTO / PAGE XML directory (choose one) |
-| `--input-metadata-path` | Optional JSON document metadata |
+| `--input-metadata-path` | Optional JSON document metadata and [page order](#document-metadata-and-page-order) |
 | `--output-alto-path` / `--output-xml-path` | Output ALTO / PAGE XML directories |
 | `--output-render-path` | Optional annotated JPEG directory |
 | `--output-face-prompts-path` | Optional directory for one prompt/raw-response JSON list per face |
@@ -377,11 +377,52 @@ python -m user_scripts.parse_folder \
   --device cpu
 ```
 
-Use `--input-xml-path` and `--output-xml-path` for PAGE XML. Optional metadata JSON may contain `document.id`, `document.name`, `document.library`, and `pages_metadata`; the first three are used for PeopleGatorApp export.
+Use `--input-xml-path` and `--output-xml-path` for PAGE XML.
 
 The DocAPI-based client and worker in `processing_api/` offer the job-based processing path. See [Architecture](ARCHITECTURE.md) and [Output formats](OUTPUT_FORMATS.md).
 
+### Document metadata and page order
+
+Supply JSON with `--input-metadata-path` or `INPUT_METADATA_PATH` in
+`[PARSE_FOLDER]`. The optional `document.id`, `document.name`, and
+`document.library` fields identify the document for PeopleGatorApp export.
+`pages_metadata` continues to associate metadata by existing page layout ID.
+
+```json
+{
+  "document": {"id": "document-001"},
+  "page_order": ["newspaper.003", "newspaper.001", "newspaper.002"]
+}
+```
+
+The root-level `page_order` array takes precedence over DocAPI image order.
+Each item is an image filename stem and must exactly match a source XML
+filename stem. For example, `newspaper.003` matches `newspaper.003.xml`
+for `newspaper.003.jpg`, preserving internal dots and case. XML-internal
+identifiers and existing image and output filename conventions are independent
+of these stems.
+
+The array must include every input page exactly once. Before loading layouts,
+PeopleGator rejects an invalid array, non-string or empty items, paths,
+duplicate stems, missing or unknown stems, and ambiguous source filenames
+such as `page.xml` and `page.XML` in the same directory. An empty array
+is valid with zero source pages. If the key is absent, DocAPI jobs use
+ascending image order and standalone loads sort XML filenames
+lexicographically.
+
+`PeopleGatorDocument.page_order` stores the resolved source stems separately
+from the original JSON in `source_metadata`. `page_layouts` holds the pages
+in processing order and supplies the zero-based indices for OCR provenance.
+Documents created from in-memory layouts preserve the given sequence and
+have an empty `page_order` because source filename stems are unavailable.
+Region reading order within each page continues to follow the XML.
+
 ### Export pre-annotated PAGE XML
+
+When export creates a page in PeopleGatorApp, it sends `page_number` as the
+one-based position in the resolved document order. Failed creations and
+existing pages still occupy their positions. Existing pages retain their
+stored page numbers, including null. OCR source indices stay zero-based.
 
 Use the existing CLI to send faces from [PeopleGator-annotated PAGE XML](OUTPUT_FORMATS.md#page-xml)
 to PeopleGatorApp. Configure `[DB_API]` with the destination URL and credentials,
@@ -417,7 +458,27 @@ resource layout or configure accessible absolute paths. Installing PeopleGator o
 starting a worker does not download/discover prompts. Review the deployed prompts
 and supply model files, endpoints and credentials before accepting jobs.
 
-The worker invokes the installed `peoplegator` command with the original engine's `config.ini` and the downloaded image directory. It supplies ALTO or PAGE XML paths according to `job.alto_required` or `job.page_required`, and metadata when `job.meta_json_required` is enabled. Missing optional paths are omitted. Jobs requiring both ALTO and PAGE inputs are rejected before starting the subprocess, preserving the processing CLI's mutually exclusive input contract.
+The worker invokes the installed `peoplegator` command with the original
+engine's `config.ini` and the downloaded image directory. It supplies ALTO or
+PAGE XML paths according to `job.alto_required` or `job.page_required` and
+omits missing optional XML paths. Jobs requiring both formats are rejected
+before processing.
+
+The worker always forwards `--input-metadata-path`. When the delivered
+metadata contains `page_order`, it passes that file through unchanged for
+[document-level validation](#document-metadata-and-page-order). Otherwise,
+it sorts `job.images` by ascending `Image.order` and derives stems from the
+original image filenames, matching how DocAPI names the downloaded XML
+files. Order values may have gaps. Duplicate order values or filename stems
+fail the job when deriving order. The worker preserves all delivered
+metadata fields and supplements them in a separate job-local JSON file
+outside the result directory. With no delivered metadata it creates that
+file with just `page_order`. Malformed JSON or a non-object root in a
+delivered file fails the job.
+
+The pinned DocAPI wrapper delivers uploaded metadata only when
+`job.meta_json_required` is true. Explicit metadata precedence applies
+to the file delivered to the worker.
 
 Output arguments come from `job.engine_settings["outputs"]`:
 
@@ -597,7 +658,7 @@ python -m user_scripts.detect_text_entities \
 # Read PAGE pages and write a structured diagnostic snapshot.
 python -m user_scripts.detect_text_entities \
   --config ./config.ini --input-xml-path ./input/page \
-  --output-path ./output/entities.json
+  --input-metadata-path ./metadata.json --output-path ./output/entities.json
 ```
 
 `--config` and exactly one input option are required. The utility finds exactly
@@ -608,8 +669,9 @@ Other engine sections, `[DB_API]` and `[PARSE_FOLDER]` are not executed. No imag
 GPU inference, database credentials or DocAPI installation are needed.
 
 The directory must contain readable, valid XML pages in the selected format.
-Pages load as one `PeopleGatorDocument`, retaining the existing loader's page
-order. JSON and stdout results group mentions by original source page, ordered by
+Pages load as one `PeopleGatorDocument`. The optional `--input-metadata-path`
+uses the same [metadata contract](#document-metadata-and-page-order) as the
+processing CLI. JSON and stdout group mentions by original source page, ordered by
 the document's `page_layouts` list. **Every input page is represented**, including
 pages with zero detections. Page IDs can be absent or repeated: the zero-based
 `page_index` disambiguates them. Each page's mentions and each mention's source
@@ -633,8 +695,8 @@ run remains intact on failure; the exit status identifies whether this run succe
 
 The diagnostic JSON contract is **page-grouped**.
 
-The top-level `document_id` is nullable (the XML-only loader supplies no
-document metadata); `pages` is an array of objects with `page_id`,
+The top-level `document_id` comes from metadata when supplied and is otherwise
+null. `pages` is an array of objects with `page_id`,
 `page_index`, and `mentions`. A document with no pages has `"pages": []`;
 a page with no detections has `"mentions": []`. Duplicate or missing page
 IDs are legal, so identify a source page by its `page_index` as well as its

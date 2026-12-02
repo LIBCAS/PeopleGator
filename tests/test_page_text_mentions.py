@@ -509,8 +509,14 @@ def test_document_reload_rebases_multiline_spans_to_page_position_and_id(annotat
     for page_id in ('p0', 'p1'):
         root.find('pc:Page', NS).set('imageFilename', f'{page_id}.jpg')
         etree.ElementTree(root).write(tmp_path / f'{page_id}.xml', encoding='utf-8')
-    doc = PeopleGatorDocument(page_xmls_dir=str(tmp_path))
-    assert {page.id for page in doc.page_layouts} == {'p0', 'p1'}
+    metadata = tmp_path / 'metadata.json'
+    metadata.write_text('{"page_order": ["p1", "p0"]}', encoding='utf-8')
+    doc = PeopleGatorDocument(page_xmls_dir=str(tmp_path), metadata_path=metadata)
+    assert [page.id for page in doc.page_layouts] == ['p1', 'p0']
+    assert doc.page_order == ['p1', 'p0']
+    assert doc.text_entity_clusters[0].text_entities == [
+        mention for page in doc.page_layouts for mention in page.text_entities if mention.page_identity]
+
     for index, page in enumerate(doc.page_layouts):
         multiline = next(mention for mention in page.text_entities if mention.source_spans)
         assert {(span.source.page_index, span.source.page_id)
@@ -526,3 +532,40 @@ def test_document_reload_rebases_multiline_spans_to_page_position_and_id(annotat
         reloaded = parse_layout(etree.parse(output / f'{page_id}.xml').getroot())
         assert len(reloaded.text_entities) == 3
         assert any(mention.source_spans for mention in reloaded.text_entities)
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_checkpoint_resume_keeps_page_order_and_loaded_sources(annotated_page, tmp_path, legacy):
+    from configparser import ConfigParser
+    from lxml import etree
+
+    from people_gator.core.checkpoints import save_checkpoint
+    from people_gator.core.document_parser import DocumentParser
+    from people_gator.core.layout import PeopleGatorDocument
+
+    xml_dir = tmp_path / 'xml'
+    xml_dir.mkdir()
+    root = serialized_page(annotated_page)
+    for stem, page_id in [('a', 'first-file'), ('z', 'last-file')]:
+        root.find('pc:Page', NS).set('imageFilename', f'{page_id}.jpg')
+        etree.ElementTree(root).write(xml_dir / f'{stem}.xml', encoding='utf-8')
+    metadata = tmp_path / 'metadata.json'
+    metadata.write_text('{"page_order": ["z", "a"]}', encoding='utf-8')
+    doc = PeopleGatorDocument(page_xmls_dir=xml_dir, metadata_path=metadata)
+    expected_spans = [mention.source_spans for mention in doc.text_entities]
+    if legacy:
+        del doc.page_order
+
+    checkpoint = tmp_path / 'checkpoint'
+    save_checkpoint(checkpoint, doc, {'next_step': 0})
+    metadata.unlink()
+    xml_dir.rename(tmp_path / 'unavailable-xml')
+
+    parser = DocumentParser(ConfigParser(), 'cpu', str(tmp_path))
+    restored = parser.process_document(None, resume_from_checkpoint=checkpoint)
+    if not legacy:
+        assert restored.page_order == ['z', 'a']
+    assert [page.id for page in restored.page_layouts] == ['last-file', 'first-file']
+    assert [mention.source_spans for mention in restored.text_entities] == expected_spans
+    for index, page in enumerate(restored.page_layouts):
+        assert {span.source.page_index for mention in page.text_entities for span in mention.source_spans} == {index}

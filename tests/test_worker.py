@@ -2,8 +2,10 @@
 
 import importlib
 import itertools
+import json
 import logging
 import os
+from pathlib import Path
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -32,18 +34,22 @@ def invoke(worker_module, monkeypatch, tmp_path):
     config_path.write_text(config)
 
     def run(settings=None, alto=False, page=False, metadata=False, device="cpu", gpu_id=None,
-            alto_dir="input alto", page_xml_dir="input page", meta_file="meta.json"):
+            alto_dir="input alto", page_xml_dir="input page", meta_file=None, images=(), expect_success=True):
+        popen.reset_mock()
         worker = worker_module.PeopleGatorWorker(
             "https://example.invalid", Mock(), device=device, gpu_id=gpu_id,
         )
         job = SimpleNamespace(id=None, engine_settings=settings, alto_required=alto,
-                              page_required=page, meta_json_required=metadata)
+                              page_required=page, meta_json_required=metadata, images=images)
         response = worker.process_job(
             job, Mock(), "input images", str(tmp_path / "results"),
             alto_dir=alto_dir, page_xml_dir=page_xml_dir, meta_file=meta_file,
             engine_dir=str(tmp_path / "engine"),
         )
-        assert response.success
+        assert response.success == expect_success
+        if not expect_success:
+            popen.assert_not_called()
+            return response
         popen.return_value.communicate.assert_called_once_with()
         args = popen.call_args.args[0]
         assert args[0] == "peoplegator"
@@ -89,10 +95,60 @@ def test_missing_and_partial_output_settings(invoke, settings):
 
 
 @pytest.mark.parametrize("required", [False, True])
-@pytest.mark.parametrize("path", [None, "", "document metadata.json"])
-def test_optional_metadata(invoke, required, path):
-    options = invoke(metadata=required, meta_file=path)
-    assert options.get("--input-metadata-path") == (path if required and path else None)
+@pytest.mark.parametrize("delivery", ["explicit", "supplement", "none"])
+def test_effective_metadata(invoke, tmp_path, required, delivery):
+    original = tmp_path / "meta.json"
+    data = {"document": {"id": "test"}, "pages_metadata": {"page": {"note": "Čapek"}}, "extra": [1]}
+    images = [SimpleNamespace(name="later.jpg", order=12), SimpleNamespace(name="page.003.jpg", order=4)]
+    if delivery == "explicit":
+        data["page_order"] = ["later", "page.003"]
+    if delivery != "none":
+        original.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        original_bytes = original.read_bytes()
+    options = dict(metadata=required, meta_file=str(original) if delivery != "none" else None, images=images)
+    effective = Path(invoke(**options)["--input-metadata-path"])
+    if delivery == "explicit":
+        assert effective == original
+        # A present key is forwarded as-is even with an invalid list or ambiguous job order.
+        assert original.read_bytes() == original_bytes
+        original.write_text('{"page_order": null}', encoding="utf-8")
+        assert invoke(meta_file=str(original), images=[images[0], images[0]])["--input-metadata-path"] == str(original)
+        assert original.read_text() == '{"page_order": null}'
+    else:
+        assert effective.parent == tmp_path
+        assert effective != original
+        first_payload = effective.read_bytes()
+        assert json.loads(first_payload) == {
+            **(data if delivery == "supplement" else {}), "page_order": ["page.003", "later"]}
+        effective.write_text("stale partial metadata")
+        assert Path(invoke(**options)["--input-metadata-path"]) == effective
+        assert effective.read_bytes() == first_payload
+    if delivery == "supplement":
+        assert original.read_bytes() == original_bytes
+    elif delivery == "none":
+        assert not original.exists()
+
+
+@pytest.mark.parametrize(("payload", "message"), [
+    ('{"private-input"', "valid UTF-8 JSON"), ('null', "must be an object"), ('[]', "must be an object"),
+])
+def test_malformed_delivered_metadata_fails_without_exposing_contents(invoke, tmp_path, caplog, payload, message):
+    original = tmp_path / "meta.json"
+    original.write_text(payload)
+    response = invoke(meta_file=str(original), expect_success=False)
+    assert message in response.error_message
+    assert "private-input" not in response.error_message + caplog.text
+    assert original.read_text() == payload
+
+
+@pytest.mark.parametrize(("images", "message"), [
+    ([("a.jpg", 2), ("b.jpg", 2)], "duplicate order value 2"),
+    ([("a.jpg", 2), ("a.png", 9)], "duplicate filename stems"),
+])
+def test_ambiguous_job_order_fails(invoke, images, message):
+    response = invoke(images=[SimpleNamespace(name=name, order=order) for name, order in images],
+                      expect_success=False)
+    assert message in response.error_message
 
 
 @pytest.mark.parametrize("input_format", ["alto", "page"])
@@ -162,7 +218,7 @@ def test_existing_defaults(worker_module, monkeypatch):
 
 
 @pytest.fixture
-def invoke_completion(worker_module, monkeypatch):
+def invoke_completion(worker_module, monkeypatch, tmp_path):
     instance = object.__new__(worker_module.PeopleGatorWorker)
     instance.device = "cpu"
     instance.gpu_id = 0
@@ -170,6 +226,9 @@ def invoke_completion(worker_module, monkeypatch):
     process.communicate.return_value = ("", "")
     popen = Mock(return_value=process)
     monkeypatch.setattr(worker_module.subprocess, "Popen", popen)
+
+    meta_file = tmp_path / "meta.json"
+    meta_file.write_text('{"page_order": ["page"]}')
 
     def run(returncode=0, output=("", ""), job_id="job-29", input_format="alto"):
         process.returncode = returncode
@@ -180,8 +239,9 @@ def invoke_completion(worker_module, monkeypatch):
                               engine_settings={"outputs": {"alto": True, "page": True, "renders": True}})
         return instance.process_job(job, None, "input images", "results",
                                     alto_dir="input alto", page_xml_dir="input page",
-                                    meta_file="meta.json", engine_dir="engine")
+                                    meta_file=str(meta_file), engine_dir="engine")
 
+    run.meta_file = str(meta_file)
     run.process = process
     run.popen = popen
     return run
@@ -236,7 +296,7 @@ def test_command_unchanged(invoke_completion, worker_module, monkeypatch, caplog
         ["peoplegator", "--config", os.path.join("engine", "config.ini"),
          "--input-image-path", "input images",
          "--logging-level", "INFO", "--device", "cpu", "--gpu-id", "0",
-         option, path, "--input-metadata-path", "meta.json",
+         option, path, "--input-metadata-path", invoke_completion.meta_file,
          "--output-alto-path", os.path.join("results", "alto"),
          "--output-xml-path", os.path.join("results", "page"),
          "--output-render-path", os.path.join("results", "renders")],

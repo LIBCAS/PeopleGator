@@ -245,7 +245,7 @@ def test_assignment_updates_and_missing_results(processing, caplog):
 
 
 @pytest.mark.parametrize("exit_status", [0, 7])
-def test_worker_completion_keeps_response_contract(exit_status, monkeypatch, caplog, runtime_mode):
+def test_worker_completion_keeps_response_contract(exit_status, monkeypatch, caplog, runtime_mode, tmp_path):
     if runtime_mode == "tool":
         pytest.skip("DocAPI is outside tool-only mode")
     from processing_api import worker
@@ -256,9 +256,9 @@ def test_worker_completion_keeps_response_contract(exit_status, monkeypatch, cap
     instance = object.__new__(worker.PeopleGatorWorker)
     instance.device = "cpu"
     instance.gpu_id = None
-    job = SimpleNamespace(id="job1", alto_required=False, page_required=False, meta_json_required=False, engine_settings={})
+    job = SimpleNamespace(id="job1", alto_required=False, page_required=False, meta_json_required=False, engine_settings={}, images=[])
     with caplog.at_level(logging.DEBUG):
-        result = instance.process_job(job, None, "images", "results", engine_dir="engine")
+        result = instance.process_job(job, None, "images", str(tmp_path / "results"), engine_dir="engine")
     expected = worker.WorkerResponse.ok() if exit_status == 0 else worker.WorkerResponse.fail(
         f"peoplegator processing for job job1 failed with return code {exit_status}"
     )

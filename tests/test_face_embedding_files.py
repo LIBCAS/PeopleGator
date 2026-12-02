@@ -163,3 +163,51 @@ def test_cli_rejects_conflicting_embedding_destinations(tmp_path, monkeypatch, c
         assert 'Choose only one embedding destination' in caplog.text
     create_parser.assert_not_called()
     assert set(tmp_path.iterdir()) == {config}
+
+
+@pytest.mark.parametrize('metadata_option', ['cli', 'ini'])
+def test_single_file_embedding_and_prompt_order_follow_resolved_pages(tmp_path, monkeypatch, document, metadata_option):
+    from people_gator.core.layout import PeopleGatorPageLayout
+    from user_scripts import parse_folder
+
+    pages = tmp_path / 'xml'
+    pages.mkdir()
+    for page in document.page_layouts[:2]:
+        PeopleGatorPageLayout(page.id, (100, 100)).to_pagexml(pages / f'{page.id}.xml')
+    meta = tmp_path / 'meta.json'
+    order = ['stránka-2', 'page-1']
+    meta.write_text(json.dumps({'page_order': order}), encoding='utf-8')
+    output = tmp_path / 'embeddings.json'
+    prompts = tmp_path / 'prompts'
+    config = tmp_path / 'config.ini'
+    config_text = '[PARSE_FOLDER]\n'
+    argv = ['peoplegator', '--config', str(config), '--input-xml-path', str(pages),
+            '--output-embeddings-file', str(output), '--output-face-prompts-path', str(prompts)]
+    if metadata_option == 'cli':
+        argv.extend(['--input-metadata-path', str(meta)])
+    else:
+        config_text += f'INPUT_METADATA_PATH = {meta}\n'
+    config.write_text(config_text, encoding='utf-8')
+    monkeypatch.setattr(sys, 'argv', argv)
+
+    # Simulate the embeddings and prompts attached by processing, while loading
+    # the actual source XML, metadata and page order through the CLI.
+    faces_by_page = {p.id: p.faces for p in document.page_layouts}
+    original_process_document = parse_folder.DocumentParser.process_document
+
+    def process_document(parser, loaded, **options):
+        for page in loaded.page_layouts:
+            page.regions.extend(faces_by_page[page.id])
+        return original_process_document(parser, loaded, **options)
+
+    monkeypatch.setattr(parse_folder.DocumentParser, 'process_document', process_document)
+    first, second = [faces_by_page[page_id][0] for page_id in order]
+    first.face_metadata.prompts = [{'prompt': 'first page'}]
+    second.face_metadata.prompts = [{'prompt': 'second page'}]
+
+    assert parse_folder.main() == 0
+    records = json.loads(output.read_text(encoding='utf-8'))
+    assert [item['id'] for item in records] == [
+        item.id for face in (first, second) for item in face.embeddings]
+    saved = [json.loads(path.read_text(encoding='utf-8')) for path in sorted(prompts.iterdir())]
+    assert saved == [first.face_metadata.prompts, second.face_metadata.prompts, []]
