@@ -11,7 +11,7 @@ from people_gator.engines import (
     LLMBatchFaceAssignmentEngine, LLMFaceAssignmentEngine,
     LLMTextEntityClusteringEngine, LLMTextEntityDetectionEngine,
 )
-from people_gator.core.services import UuidService
+from people_gator.core.services import DateTimeService, UuidService
 from people_gator.core.connector import AuthenticationError
 from people_gator.core.db import DatabaseApiService, FaceModelListResponse
 
@@ -72,7 +72,10 @@ class DocumentParser:
             document = import_document(document, self.db_api_service)
 
         directory = self.config.get('PARSE_FOLDER', 'PROCESSING_CHECKPOINTS', fallback='').strip()
-        run_dir = Path(directory) / uuid4().hex if directory else None
+        run_dir = None
+        if directory:
+            timestamp = DateTimeService.get_datetime_now().strftime('%Y-%m-%d-%H-%M-%S')
+            run_dir = Path(directory) / f'{timestamp}_{uuid4().hex}'
         for index, engine in enumerate(self.engines[start:], start=start):
             engine_name = type(engine).__name__
             logger.debug("Document %s: running engine %s", document.id, engine_name)
