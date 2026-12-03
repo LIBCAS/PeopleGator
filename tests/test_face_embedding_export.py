@@ -121,7 +121,7 @@ def test_each_document_export_reads_registry_and_filters_face_payloads(service, 
     mock_export(
         service,
         response(200, {'items': [
-            {'model_stub': MODEL_STUB, 'embedding_dim': 512},
+            {'model_stub': CONFIGURED_MODEL, 'embedding_dim': 512},
             {'model_stub': 'other-model', 'embedding_dim': 2},
             {'model_stub': 'dimension-mismatch', 'embedding_dim': 1},
         ]}),
@@ -139,7 +139,7 @@ def test_each_document_export_reads_registry_and_filters_face_payloads(service, 
         'entity_link_state': 'automatic',
         'embeddings': [
             {'model_identifier': 'other-model', 'vector': [-0.12, 0.34]},
-            {'model_identifier': MODEL_STUB, 'vector': [0.123456789012345, -0.5] * 256},
+            {'model_identifier': CONFIGURED_MODEL, 'vector': [0.123456789012345, -0.5] * 256},
         ],
     }
     assert service.connector.post.call_args_list[0] == call(f'{API}/faces', json=expected)
@@ -230,12 +230,11 @@ def test_export_skips_zero_vectors_and_keeps_first_eligible_vector_per_model(ser
     add_embedding(first, mixed, CONFIGURED_MODEL, [0.25, -0.25])
     add_embedding(first, mixed, 'other-model', [-0.5, 0.75])
     add_embedding(first, mixed, CONFIGURED_MODEL, [0.75, 0.5])
-    add_embedding(first, mixed, MODEL_STUB, [0.5, -0.75])
     add_embedding(second, zero_only, 'other-model', [0.0, 0.0])
     originals = [(region.embeddings.copy(), [record.model_dump() for record in region.embeddings])
                  for region in (mixed, zero_only)]
     mock_export(service, response(200, {'items': [
-        {'model_stub': MODEL_STUB, 'embedding_dim': 2},
+        {'model_stub': CONFIGURED_MODEL, 'embedding_dim': 2},
         {'model_stub': 'other-model', 'embedding_dim': 2},
     ]}))
 
@@ -246,16 +245,15 @@ def test_export_skips_zero_vectors_and_keeps_first_eligible_vector_per_model(ser
     mixed_payload, zero_payload = [request.kwargs['json'] for request in posts]
     assert mixed_payload['identifier'] == mixed.id
     assert mixed_payload['embeddings'] == [
-        {'model_identifier': MODEL_STUB, 'vector': [0.25, -0.25]},
+        {'model_identifier': CONFIGURED_MODEL, 'vector': [0.25, -0.25]},
         {'model_identifier': 'other-model', 'vector': [-0.5, 0.75]},
     ]
     assert zero_payload['identifier'] == zero_only.id
     assert 'embeddings' not in zero_payload
     warnings = [record.getMessage() for record in caplog.records if record.levelname == 'WARNING']
     assert warnings == [
-        f'Face {mixed.id} has an all-zero embedding for model {MODEL_STUB}',
-        f'Face {mixed.id} has a duplicate embedding for model {MODEL_STUB}',
-        f'Face {mixed.id} has a duplicate embedding for model {MODEL_STUB}',
+        f'Face {mixed.id} has an all-zero embedding for model {CONFIGURED_MODEL}',
+        f'Face {mixed.id} has a duplicate embedding for model {CONFIGURED_MODEL}',
         f'Face {zero_only.id} has an all-zero embedding for model other-model',
     ]
     for region, (records, values) in zip((mixed, zero_only), originals):
@@ -264,7 +262,7 @@ def test_export_skips_zero_vectors_and_keeps_first_eligible_vector_per_model(ser
         assert [record.model_dump() for record in region.embeddings] == values
 
 
-def test_direct_model_identifier_takes_precedence_over_alias(service, document):
+def test_export_sends_both_model_identifiers_when_registered(service, document):
     from people_gator.core.document_parser import export_document
 
     page = document.page_layouts[0]
@@ -289,7 +287,7 @@ def test_direct_model_identifier_takes_precedence_over_alias(service, document):
 
 @pytest.mark.parametrize('registry_available', [True, False], ids=['subset-supported', 'registry-fails'])
 def test_cli_file_export_preserves_embeddings_during_app_export(
-    tmp_path, monkeypatch, service, document, registry_available,
+    tmp_path, monkeypatch, service, document, caplog, registry_available,
 ):
     from user_scripts import parse_folder
 
@@ -297,7 +295,8 @@ def test_cli_file_export_preserves_embeddings_during_app_export(
     mixed = face(first, suffix='mixed')
     unsupported = face(second, suffix='unsupported')
     supported_vector = [0.123456789012345, -0.5]
-    add_embedding(first, mixed, CONFIGURED_MODEL, supported_vector)
+    add_embedding(first, mixed, CONFIGURED_MODEL, [0.75, -0.25])
+    add_embedding(first, mixed, MODEL_STUB, supported_vector)
     add_embedding(first, mixed, UNSUPPORTED_MODEL, [0.25, 0.75])
     add_embedding(second, unsupported, UNSUPPORTED_MODEL, [-0.75, 0.25])
     originals = [
@@ -324,6 +323,7 @@ def test_cli_file_export_preserves_embeddings_during_app_export(
     assert [mixed_payload['identifier'], unsupported_payload['identifier']] == [mixed.id, unsupported.id]
     if registry_available:
         assert mixed_payload['embeddings'] == [{'model_identifier': MODEL_STUB, 'vector': supported_vector}]
+        assert f'Face {mixed.id} has an embedding from unsupported model {CONFIGURED_MODEL}' in caplog.messages
     else:
         assert 'embeddings' not in mixed_payload
     assert 'embeddings' not in unsupported_payload

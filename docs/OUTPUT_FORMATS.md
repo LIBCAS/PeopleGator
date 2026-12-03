@@ -336,17 +336,15 @@ Before exporting pages, PeopleGator reads the destination app's model registry
 once via `GET /api/v1/face-models`. The endpoint requires browse permission and returns
 an `items` list containing `model_stub` and `embedding_dim` for each registered
 model. Each face creation request includes an `embeddings` list only when the
-face has vectors with a registered model and matching dimension. The entries
-contain `model_identifier` and `vector` and preserve the original values and
-order. Direct registry matches take precedence. If the registry has no direct
-match for `gaunernst/vit_small_patch8_gap_112.cosface_ms1mv3`, export checks
-the app stub `vit_small_patch8_gap_112.cosface_ms1mv3`.
+face has eligible vectors. The stored `processing_info.model` must exactly
+match a registered `model_stub`, and the vector length must match that model's
+`embedding_dim`. Each entry sends the stored identifier as `model_identifier`
+and the original `vector` in record order.
 
-Export skips all-zero vectors and keeps the first eligible vector for each API
-model identifier, including when a configured model and its alias resolve to
-the same identifier. It warns with the face and resolved model identifiers
-when skipping a zero vector or a duplicate. Filtered entries stay in the
-original face records.
+Export skips all-zero vectors and keeps the first eligible vector for each
+stored model identifier. It warns with the face and model identifiers when
+skipping a zero vector or a duplicate. Filtered entries stay in the original
+face records.
 
 Export warns about each embedding whose model is absent from a successfully
 read registry, including an empty registry. When registry retrieval fails, it
