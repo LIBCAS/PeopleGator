@@ -57,7 +57,7 @@ def factory(runtime_mode):
 def test_example_populated_prompts_load_through_shared_engine_factory(method, factory):
     config = ConfigParser()
     config.read(EXAMPLE_CONFIG)
-    section, = (config[s] for s in config.sections() if config[s]['METHOD'] == method)
+    section, = (config[s] for s in config.sections() if s.startswith('ENGINE_') and config[s]['METHOD'] == method)
     engine = factory(section, config_path=str(EXAMPLE_CONFIG.parent), device='cpu')
     assert engine.llm_prompter is not None
 
@@ -89,7 +89,7 @@ def resource_engine(factory, caplog):
     def create(method):
         config = ConfigParser()
         config.read(EXAMPLE_CONFIG)
-        section, = (config[s] for s in config.sections() if config[s]['METHOD'] == method)
+        section, = (config[s] for s in config.sections() if s.startswith('ENGINE_') and config[s]['METHOD'] == method)
         return factory(section, str(EXAMPLE_CONFIG.parent), 'cpu')
     return create
 

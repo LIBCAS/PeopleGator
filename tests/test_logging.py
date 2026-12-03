@@ -4,6 +4,9 @@ import configparser
 import importlib
 import json
 import logging
+import re
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -20,7 +23,7 @@ def processing(runtime_mode):
 
 
 @pytest.mark.parametrize("module_name", [
-    "user_scripts.parse_folder", "user_scripts.merge_document_entities",
+    "user_scripts.merge_document_entities",
     "processing_api.client", "processing_api.worker",
 ])
 @pytest.mark.parametrize("existing", [False, True])
@@ -51,6 +54,172 @@ def test_repeated_logging_setup(module_name, existing, tmp_path, runtime_mode):
             handler.close()
         root.handlers = saved_handlers
         root.setLevel(saved_level)
+
+
+@pytest.fixture
+def processing_cli(processing):
+    module = importlib.import_module("user_scripts.parse_folder")
+    root = logging.getLogger()
+    ultralytics = logging.getLogger("ultralytics")
+    saved_handlers, saved_level = root.handlers[:], root.level
+    saved_filters = ultralytics.filters[:]
+    root.handlers = []
+    try:
+        yield module
+    finally:
+        for handler in root.handlers:
+            handler.close()
+        root.handlers = saved_handlers
+        root.setLevel(saved_level)
+        ultralytics.filters[:] = saved_filters
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_processing_destinations_append_and_reinitialization(processing_cli, existing, tmp_path, capsys):
+    path = tmp_path / "nested" / "logs" / "run.log"
+    if existing:
+        logging.getLogger().addHandler(logging.StreamHandler())
+        path.parent.mkdir(parents=True)
+        path.write_text("previous run\n", encoding="utf-8")
+
+    processing_cli.setup_logging(log_file_path=path)
+    processing_cli.setup_logging(log_file_path=path)
+    project_logger = logging.getLogger("people_gator.test")
+    third_party = logging.getLogger("dependency.test")
+    for level in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+        project_logger.log(logging.getLevelName(level), "project %s Ž", level)
+        third_party.log(logging.getLevelName(level), "dependency %s", level)
+
+    captured = capsys.readouterr()
+    contents = path.read_text(encoding="utf-8")
+    assert captured.out == ""
+    for level in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
+        visible_on_console = int(level in {"WARNING", "ERROR", "CRITICAL"})
+        assert captured.err.count(f"project {level} Ž") == visible_on_console
+        assert captured.err.count(f"dependency {level}") == visible_on_console
+        assert contents.count(f"project {level} Ž") == 1
+        assert contents.count(f"dependency {level}") == visible_on_console
+    assert re.search(r"\[DEBUG\|\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\|test_logging.py:people_gator.test\]: project DEBUG Ž", contents)
+    assert contents.startswith("previous run\n") == existing
+
+    processing_cli.setup_logging()
+    project_logger.error("console after disabling file logging")
+    assert "console after disabling file logging" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == contents
+    assert not any(isinstance(handler, logging.FileHandler) for handler in logging.getLogger().handlers)
+
+
+def test_ultralytics_logs_follow_processing_destinations(runtime_mode, tmp_path, monkeypatch):
+    if runtime_mode == "client":
+        pytest.skip("Processing stack is outside client-only mode")
+    monkeypatch.setenv("YOLO_CONFIG_DIR", str(tmp_path / "ultralytics"))
+    monkeypatch.setenv("YOLO_VERBOSE", "True")
+    log_path = tmp_path / "processing.log"
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import logging
+import sys
+from user_scripts.parse_folder import setup_logging
+
+setup_logging(console_logging_level="ERROR", log_file_path=sys.argv[1])
+from ultralytics.utils import LOGGER
+
+# Ultralytics installs its own stdout handler during import.
+assert not LOGGER.propagate
+assert any(handler.stream is sys.stdout for handler in LOGGER.handlers)
+LOGGER.setLevel(logging.DEBUG)
+for level in ("DEBUG", "INFO", "WARNING", "ERROR"):
+    LOGGER.log(logging.getLevelName(level), "Ultralytics probe %s", level)
+""", str(log_path)],
+        capture_output=True, text=True,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == ""
+    contents = log_path.read_text(encoding="utf-8")
+    assert contents.count(":ultralytics]: Ultralytics probe WARNING") == 1
+    assert contents.count(":ultralytics]: Ultralytics probe ERROR") == 1
+    assert result.stderr.count(":ultralytics]: Ultralytics probe ERROR") == 1
+    assert "Ultralytics probe WARNING" not in result.stderr
+    for level in ("DEBUG", "INFO"):
+        assert f"Ultralytics probe {level}" not in contents
+        assert f"Ultralytics probe {level}" not in result.stderr
+
+
+@pytest.mark.parametrize("source", ["default", "ini", "cli"])
+def test_processing_logging_precedence(processing_cli, source, tmp_path, monkeypatch, capsys):
+    config = tmp_path / "config.ini"
+    ini_log = tmp_path / "ini.log"
+    cli_log = tmp_path / "cli.log"
+    arguments = ["peoplegator", "--config", str(config)]
+    if source == "default":
+        config.write_text("", encoding="utf-8")
+    else:
+        config.write_text(
+            "[PARSE_FOLDER]\nCONSOLE_LOGGING_LEVEL = INFO\nFILE_LOGGING_LEVEL = ERROR\n"
+            f"LOG_FILE_PATH = {ini_log}\n",
+            encoding="utf-8",
+        )
+    if source == "cli":
+        arguments += ["--console-logging-level", "DEBUG", "--file-logging-level", "CRITICAL",
+                      "--log-file-path", str(cli_log)]
+    monkeypatch.setattr(sys, "argv", arguments)
+    project_logger = logging.getLogger("people_gator.test")
+
+    def process_document(document, **options):
+        project_logger.debug("sample debug")
+        project_logger.info("sample info")
+        project_logger.warning("sample warning")
+        project_logger.error("sample error")
+        project_logger.critical("sample critical")
+        return document
+
+    monkeypatch.setattr(processing_cli, "load_document", Mock())
+    monkeypatch.setattr(processing_cli, "create_document_parser",
+                        Mock(return_value=SimpleNamespace(process_document=process_document)))
+    assert processing_cli.main() == 0
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "sample warning" in captured.err
+    assert ("sample info" in captured.err) == (source != "default")
+    assert ("sample debug" in captured.err) == (source == "cli")
+    assert ini_log.exists() == (source == "ini")
+    assert cli_log.exists() == (source == "cli")
+    if source != "default":
+        contents = (ini_log if source == "ini" else cli_log).read_text(encoding="utf-8")
+        assert "sample warning" not in contents
+        assert "sample critical" in contents
+        assert ("sample error" in contents) == (source == "ini")
+
+
+@pytest.mark.parametrize("failure", ["create_directory", "open_file"])
+def test_unavailable_processing_log_stops_before_processing(
+        processing_cli, failure, tmp_path, monkeypatch):
+    config = tmp_path / "config.ini"
+    config.write_text("", encoding="utf-8")
+    blocked = tmp_path / "blocked"
+    if failure == "create_directory":
+        blocked.write_text("ordinary file", encoding="utf-8")
+        path = blocked / "processing.log"
+    else:
+        blocked.mkdir()
+        path = blocked
+    monkeypatch.setattr(sys, "argv", ["peoplegator", "--config", str(config), "--log-file-path", str(path)])
+    load_document = Mock()
+    monkeypatch.setattr(processing_cli, "load_document", load_document)
+
+    with pytest.raises(SystemExit, match=f"Cannot open processing log {str(path)!r}"):
+        processing_cli.main()
+    load_document.assert_not_called()
+
+
+def test_legacy_processing_logging_option_is_rejected(processing_cli, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["peoplegator", "--config", "config.ini", "--logging-level", "INFO"])
+    with pytest.raises(SystemExit) as exc:
+        processing_cli.main()
+    assert exc.value.code == 2
+    assert "unrecognized arguments: --logging-level INFO" in capsys.readouterr().err
 
 
 def test_document_milestones_and_engine_order(processing, caplog):

@@ -328,7 +328,9 @@ The authoritative [app payload, eligibility and retry limitations](OUTPUT_FORMAT
 | `--resume-from-checkpoint` | Load a trusted checkpoint pair, skipping completed engines and initial app import |
 | `--import-from-app` / `--export-to-app` | Import stored annotations before processing / export results after processing |
 | `--device`, `--gpu-id` | CPU or GPU choice and optional GPU index; CPU is the default |
-| `--logging-level` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `--console-logging-level` | Minimum level on stderr. Defaults to `WARNING` |
+| `--file-logging-level` | Minimum level in the processing log file. Defaults to `DEBUG` |
+| `--log-file-path` | Optional processing log file to append to |
 
 ### `[PARSE_FOLDER]` configuration
 
@@ -343,7 +345,7 @@ IMPORT_FROM_APP = no
 EXPORT_TO_APP = no
 ```
 
-Supported keys are `INPUT_IMAGE_PATH`, `INPUT_ALTO_PATH`, `INPUT_XML_PATH`, `INPUT_METADATA_PATH`, `OUTPUT_ALTO_PATH`, `OUTPUT_XML_PATH`, `OUTPUT_RENDER_PATH`, `OUTPUT_FACE_PROMPTS_PATH`, `OUTPUT_EMBEDDINGS_PATH`, `OUTPUT_EMBEDDINGS_FILE`, `IMPORT_FROM_APP`, and `EXPORT_TO_APP`. Choose one input XML format. CLI path options override the corresponding configured values; passing an import/export flag enables it. `--config`, `--device`, `--gpu-id`, `--logging-level`, and `--embeddings-jsonlines` are CLI-only options in the current script.
+Supported keys are `INPUT_IMAGE_PATH`, `INPUT_ALTO_PATH`, `INPUT_XML_PATH`, `INPUT_METADATA_PATH`, `OUTPUT_ALTO_PATH`, `OUTPUT_XML_PATH`, `OUTPUT_RENDER_PATH`, `OUTPUT_FACE_PROMPTS_PATH`, `OUTPUT_EMBEDDINGS_PATH`, `OUTPUT_EMBEDDINGS_FILE`, `IMPORT_FROM_APP`, and `EXPORT_TO_APP`. Choose one input XML format. CLI path options override the corresponding configured values; passing an import/export flag enables it. The [logging settings](#logging) are also available under `[PARSE_FOLDER]`. `--config`, `--device`, `--gpu-id`, and `--embeddings-jsonlines` are CLI-only options in the current script.
 
 The script can therefore run with just `--config ./config.ini` when the remaining processing paths and options are defined in that file.
 
@@ -490,7 +492,7 @@ Output arguments come from `job.engine_settings["outputs"]`:
 
 For example, `{"outputs": {"alto": true, "page": true, "renders": false}}` requests both XML formats from either supported input format. Disabled or unspecified outputs add no command-line paths; missing or empty engine settings add none. The original configuration is passed through unchanged, so any `[PARSE_FOLDER]` paths in it retain the local CLI behavior described above. Engine configurations intended to select outputs solely through job settings should leave output paths unset in `[PARSE_FOLDER]`.
 
-The worker forwards `--device` and an explicitly supplied integer `--gpu-id` (including zero). Its CLI defaults to `gpu`; direct `PeopleGatorWorker` construction continues to default to `cpu`. The GPU ID defaults to `None` and is omitted unless configured. The subprocess receives the worker logger's effective level through `--logging-level`; the worker CLI defaults to `INFO`.
+The worker forwards `--device` and an explicitly supplied integer `--gpu-id` (including zero). Its CLI defaults to `gpu`; direct `PeopleGatorWorker` construction continues to default to `cpu`. The GPU ID defaults to `None` and is omitted unless configured. The worker's own `--logging-level` defaults to `INFO`. It forwards its effective level to the processing subprocess using `--console-logging-level` and captures the subprocess's stderr and stdout separately.
 
 PeopleGatorApp credentials remain in the engine's `[DB_API]` section. The worker's `--api-url` and `--api-key` authenticate with DocAPI and are separate from that database connection.
 
@@ -503,13 +505,41 @@ are omitted from these diagnostics and the concise failure response.
 
 ## Logging
 
-The processing CLI, entity-merging utility, DocAPI client, and worker retain their
-`--logging-level` options. `INFO` reports initialization, document/job milestones,
-and output generation. Use `DEBUG` for page IDs, engine selection, eligible-region
-and face counts, assignment modes, and matching outcomes. Recoverable skips and
-failed requests use `WARNING` or `ERROR` as appropriate. Repeated initialization
-reuses existing root handlers, including the worker's rotating file handler for
-the same log filename. The worker retains its format, date-format, and file options.
+`peoplegator` writes console logs to stderr when run directly or by the worker.
+It can also write a UTF-8 processing log file at an independent severity level.
+Each explicit CLI option overrides its corresponding `[PARSE_FOLDER]` key.
+
+| CLI option | INI key | Default |
+| --- | --- | --- |
+| `--console-logging-level` | `CONSOLE_LOGGING_LEVEL` | `WARNING` |
+| `--file-logging-level` | `FILE_LOGGING_LEVEL` | `DEBUG` |
+| `--log-file-path` | `LOG_FILE_PATH` | File logging disabled |
+
+Both destination levels accept `DEBUG`, `INFO`, `WARNING`, `ERROR`, and
+`CRITICAL`. With a file path and the default levels, PeopleGator's `DEBUG`
+and `INFO` records go to the file, and `WARNING` and higher go to both
+destinations. Third-party diagnostics below `WARNING` are suppressed.
+Processing logs include a timestamp, severity, module, and message. Repeated
+setup avoids duplicate records.
+
+Relative log paths resolve from the working directory. Processing creates missing
+parent directories and appends to existing files. If directory creation or file
+opening fails, the command reports the error and stops. To create a separate
+timestamped file for each standalone run, supply a timestamped path alongside
+your usual processing options.
+
+```bash
+peoplegator --config ./config.ini --log-file-path "./logs/processing-$(date +%Y%m%d-%H%M%S)-$$.log"
+```
+
+`INFO` reports initialization, document/job milestones, and output generation.
+Use `DEBUG` for page IDs, engine selection, eligible-region and face counts,
+assignment modes, and matching outcomes. Recoverable skips and failed requests
+use `WARNING` or `ERROR` as appropriate.
+
+The entity-merging utility, DocAPI client, and worker use their own
+`--logging-level` options. The worker also has its own format, date-format,
+and rotating log file options.
 
 Project loggers use module names and parameterized messages. Diagnostics omit
 credentials, proposed person names, OCR/caption text, API response bodies, and

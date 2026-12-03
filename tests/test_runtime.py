@@ -42,10 +42,11 @@ if mode == 'client':
 
 
 @pytest.mark.parametrize(("name", "options"), [
-    ("peoplegator", ["--config", "--input-alto-path", "--input-xml-path", "--device"]),
+    ("peoplegator", ["--config", "--input-alto-path", "--input-xml-path", "--device",
+                     "--console-logging-level", "--file-logging-level", "--log-file-path"]),
     ("peoplegator_merge_document_entities", ["--metadata", "--prompt", "--model"]),
     ("peoplegator_client", ["--api-url", "--alto-xmls", "--page-xmls"]),
-    ("peoplegator_worker", ["--api-url", "--engines-dir", "--device", "--gpu-id"]),
+    ("peoplegator_worker", ["--api-url", "--engines-dir", "--device", "--gpu-id", "--logging-level"]),
 ])
 def test_installed_cli_help(name, options, tmp_path, runtime_mode):
     if runtime_mode == "tool" and name in {"peoplegator_client", "peoplegator_worker"}:
@@ -126,18 +127,32 @@ def test_installed_model_free_processing(tmp_path, runtime_mode, runner):
   </Page>
 </PcGts>''')
     config = tmp_path / "config.ini"
-    config.write_text("[PARSE_FOLDER]\n")
+    log_path = tmp_path / "processing.log"
+    config.write_text(
+        f"[PARSE_FOLDER]\nCONSOLE_LOGGING_LEVEL = CRITICAL\nLOG_FILE_PATH = {log_path}\n",
+        encoding="utf-8",
+    )
     output_page = tmp_path / "output-page"
     output_alto = tmp_path / "output-alto"
     if runner == "cli":
-        command("peoplegator", "--config", str(config), "--input-image-path", str(images),
-                "--input-xml-path", str(pages), "--output-xml-path", str(output_page),
-                "--output-alto-path", str(output_alto), "--device", "cpu", cwd=tmp_path)
+        executable = Path(sys.executable).parent / ("peoplegator.exe" if os.name == "nt" else "peoplegator")
+        result = subprocess.run(
+            [str(executable), "--config", str(config), "--input-image-path", str(images),
+             "--input-xml-path", str(pages), "--output-xml-path", str(output_page),
+             "--output-alto-path", str(output_alto), "--device", "cpu", "--console-logging-level", "INFO"],
+            cwd=tmp_path, text=True, capture_output=True,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Processing completed successfully." in result.stderr
+        assert "Processing CLI initialized" not in result.stderr
+        assert result.stdout == ""
     else:
         # Exercise the installed worker and its real processing subprocess away from the checkout.
         result = subprocess.run([sys.executable, "-I", "-c", """
 import logging
 from pathlib import Path
+import subprocess
+from unittest.mock import patch
 from uuid import UUID
 from doc_api.api.schemas.base_objects import Image, Job
 from doc_api.connector import Connector
@@ -151,8 +166,17 @@ job = Job.model_construct(
     engine_settings={'outputs': {'alto': True, 'page': True, 'renders': True}},
     images=[Image.model_construct(name='P0001.jpg', order=10)],
 )
-response = worker.process_job(job, None, str(root / 'images'), str(root / 'results'),
-                              page_xml_dir=str(root / 'pages'), engine_dir=str(root))
+class CapturedProcess(subprocess.Popen):
+    def communicate(self):
+        stdout, stderr = super().communicate()
+        assert 'Processing completed successfully.' in stderr
+        assert 'Processing CLI initialized' not in stderr
+        assert stdout == ''
+        return stdout, stderr
+
+with patch('processing_api.worker.subprocess.Popen', CapturedProcess):
+    response = worker.process_job(job, None, str(root / 'images'), str(root / 'results'),
+                                  page_xml_dir=str(root / 'pages'), engine_dir=str(root))
 assert response.success
 """], cwd=tmp_path, text=True, capture_output=True,
             env={**os.environ, "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")})
@@ -161,6 +185,7 @@ assert response.success
         output_alto = tmp_path / "results" / "alto"
         rendered = cv2.imread(str(tmp_path / "results" / "renders" / "P0001.jpg"))
         assert rendered is not None and rendered.shape == (64, 64, 3)
+    assert "Processing CLI initialized" in log_path.read_text(encoding="utf-8")
     page = etree.parse(str(output_page / "P0001.xml"))
     assert page.xpath("//*[local-name()='Unicode']/text()") == ["Test page"]
     assert page.xpath("//*[local-name()='Page']/@imageWidth") == ["64"]

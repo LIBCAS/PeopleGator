@@ -220,7 +220,7 @@ class PeopleGatorWorker(DocWorkerWrapper):
             "peoplegator",
             "--config", config_path,
             "--input-image-path", images_dir,
-            "--logging-level", logging.getLevelName(logger.getEffectiveLevel()),
+            "--console-logging-level", logging.getLevelName(logger.getEffectiveLevel()),
             "--device", self.device
         ]
 

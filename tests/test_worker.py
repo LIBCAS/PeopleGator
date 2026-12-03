@@ -63,7 +63,7 @@ def invoke(worker_module, monkeypatch, tmp_path):
         assert options.keys() <= {
             "--config", "--input-image-path", "--input-alto-path", "--input-xml-path",
             "--input-metadata-path", "--output-alto-path", "--output-xml-path",
-            "--output-render-path", "--device", "--gpu-id", "--logging-level",
+            "--output-render-path", "--device", "--gpu-id", "--console-logging-level",
         }
         return options
 
@@ -182,7 +182,7 @@ def test_device_and_gpu_id(invoke, device, gpu_id):
 def test_effective_logging_level(invoke, worker_module, monkeypatch, root_level, worker_level, expected):
     monkeypatch.setattr(logging.getLogger(), "level", root_level)
     monkeypatch.setattr(worker_module.logger, "level", worker_level)
-    assert invoke()["--logging-level"] == expected
+    assert invoke()["--console-logging-level"] == expected
 
 
 @pytest.mark.parametrize("gpu_id", [None, 0, 3])
@@ -295,7 +295,7 @@ def test_command_unchanged(invoke_completion, worker_module, monkeypatch, caplog
     invoke_completion.popen.assert_called_once_with(
         ["peoplegator", "--config", os.path.join("engine", "config.ini"),
          "--input-image-path", "input images",
-         "--logging-level", "INFO", "--device", "cpu", "--gpu-id", "0",
+         "--console-logging-level", "INFO", "--device", "cpu", "--gpu-id", "0",
          option, path, "--input-metadata-path", invoke_completion.meta_file,
          "--output-alto-path", os.path.join("results", "alto"),
          "--output-xml-path", os.path.join("results", "page"),
