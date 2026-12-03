@@ -302,9 +302,19 @@ The `[DB_API]` section configures the PeopleGatorApp database connection. `Datab
 
 These parameters are needed for the authenticated connection; the code does not define defaults. `DocumentParser` initializes this connection when `[DB_API]` is present. Entity matching and the optional `--import-from-app` / `--export-to-app` stages use it.
 
-### Linked text-mention export
+### Text-mention export
 
-After `ENTITY_MATCHING` (or with already-linked mentions), `export_document()` sends each eligible text occurrence through `DatabaseApiService.create_text_mention()` when app export is enabled. This uses the existing authenticated connector and page registration; it adds no engine or configuration. Unlinked or invalid occurrences are skipped, and individual failed sends do not prevent later occurrences or page/face exports. Reruns can create duplicates, because this interface does not supply occurrence IDs or delete existing text mentions.
+When app export is enabled, `export_document()` sends each eligible text
+occurrence through `DatabaseApiService.create_text_mention()` using the
+registered page source UUID. Occurrences with a resolved app UUID are exported
+with an automatic link. Occurrences without a page identity or with a null app
+ID are exported unlinked and can be assigned manually in PeopleGatorApp. The
+unlinked create request omits both `entity_id` and `entity_link_state`.
+
+Unusable recorded names and malformed non-null IDs are skipped. An individual
+send failure still allows later occurrences and page/face exports to proceed.
+Reruns can create duplicates because this interface has no occurrence IDs and
+keeps existing text mentions.
 
 The authoritative [app payload, eligibility and retry limitations](OUTPUT_FORMATS.md#peoplegatorapp-text-mention-export) are documented with other output contracts.
 
@@ -674,10 +684,12 @@ invalid-envelope responses retry through `LLMPrompter`; unrecoverable failures r
 all chunks succeed, so failure leaves the document unchanged. Logs contain counts,
 positions and failure types, never OCR, names, response payloads or credentials.
 
-Text-mention ALTO/PAGE serialization remains follow-up work in #33. Linked
-occurrences can be sent through [app export](#linked-text-mention-export) after
-identity linking; unresolved detections remain in memory. Clustering and face
-cooperation are described below; XML export does not persist text detections.
+PeopleGator writes and reloads linked and unlinked
+[PAGE XML text mentions](OUTPUT_FORMATS.md#page-text-mentions), including their
+source spans and any page identity. Detected occurrences can also be sent
+through [app export](#text-mention-export) with or without a resolved app
+identity. ALTO XML text-mention support is tracked in
+[#94](https://github.com/LIBCAS/PeopleGator/issues/94).
 
 ### Standalone text-detection inspection CLI
 
@@ -1212,9 +1224,11 @@ the same app ID. No database-ID regrouping is performed.
 only, skips conflicting/unresolved clusters, preserves existing identity objects
 and allocates unique nonblank `person_text_*` / `MODS_PERSON_TEXT_*` IDs when a
 mention needs a wrapper. The optional subset argument supports focused propagation;
-XML export uses the same safe helper. Linked mentions can use the existing
-[app export](#linked-text-mention-export); full text XML serialization, import,
-cluster persistence and round-trip remain **step 7 of #33**.
+XML export uses the same safe helper. Individual linked and unlinked mentions
+can round-trip through [PAGE XML](OUTPUT_FORMATS.md#page-text-mentions) and can
+be sent through [app export](#text-mention-export). Document-level cluster
+persistence in XML and PeopleGatorApp remains follow-up work under
+[#33](https://github.com/LIBCAS/PeopleGator/issues/33).
 
 Successful units apply immediately. A recoverable candidate search/details,
 LLM request/decision or entity-create failure logs an error, leaves that unit's

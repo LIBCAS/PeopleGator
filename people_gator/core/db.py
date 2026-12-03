@@ -361,11 +361,11 @@ class DatabaseApiService:
         return result
 
     def create_text_mention(self, name, entity_id, source_id, context=None, route="/api/v1/text-mentions", response_model=None):
-        """Create one linked OCR occurrence through the shared authenticated connector.
+        """Create one linked or unlinked OCR occurrence through the shared authenticated connector.
 
         Args:
-            name: Original recorded OCR spelling, not a normalized identity name.
-            entity_id: Previously resolved app entity UUID string.
+            name: Original recorded OCR spelling.
+            entity_id: Previously resolved app entity UUID string, or None for an unlinked mention.
             source_id: Registered app page source UUID string.
             context: Existing OCR context, or None when unavailable.
             route: API route; defaults to the single text-mention create endpoint.
@@ -380,9 +380,11 @@ class DatabaseApiService:
             Exception: If the connector request fails; callers isolate each occurrence.
         """
         payload = {
-            'name': name, 'context': context, 'entity_id': entity_id,
-            'source_id': source_id, 'entity_link_state': 'automatic',
+            'name': name, 'context': context, 'source_id': source_id,
         }
+        if entity_id is not None:
+            payload['entity_id'] = entity_id
+            payload['entity_link_state'] = 'automatic'
         response = self.connector.post(self.compose_url(route), json=payload)
         if response.status_code != HTTPStatus.CREATED:
             logger.warning('Database operation create_text_mention failed (HTTP %s)', response.status_code)
@@ -395,8 +397,11 @@ class DatabaseApiService:
             raise
         # A 201 error object/invalid shape is not a confirmed annotation create.
         try:
-            for field in ('mention_id', 'entity_id', 'source_id'):
-                UUID(result[field])
+            UUID(result['mention_id'])
+            returned_entity_id = result['entity_id']
+            if entity_id is not None or returned_entity_id is not None:
+                UUID(returned_entity_id)
+            UUID(result['source_id'])
             if not isinstance(result['name'], str) or not result['name'].strip():
                 raise ValueError('Missing recorded name')
             if result['context'] is not None and not isinstance(result['context'], str):
