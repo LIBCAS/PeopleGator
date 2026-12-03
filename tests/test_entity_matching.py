@@ -384,7 +384,7 @@ def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch
     evidence = json.JSONDecoder().raw_decode(text_prompt.split('SOURCE EVIDENCE: ', 1)[1])[0]
     assert evidence['sources'][0]['person_attributes'] == attributes
     assert evidence['sources'][0]['cluster']['person_attributes'] == attributes
-    assert evidence['faces'] == (
+    assert evidence['identities'] == (
         [{'name': canonical_name, 'person_attributes': {'surname': 'Novák'}}] if with_face else [])
     if with_face:
         assert person.peoplegator_id == 'created'
@@ -399,6 +399,62 @@ def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch
         assert mention.line is line
         assert mention.span == (start, end)
         assert mention.source_spans == (SourceSpan(source_line, start, end),)
+
+
+def test_page_text_identity_attributes_reach_person_creation(monkeypatch):
+    from people_gator.core.db import DatabaseApiService
+    from people_gator.core.document_parser import engine_factory
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityCluster
+    from people_gator.engines import llm
+    from test_page_text_mentions import IDENTITY, line_elements, page_xml, parse_layout
+
+    name = 'Jan Novák'
+    attributes = {'first_name': 'Jan', 'surname': 'Novák', 'birth_date': '1875-03-12'}
+    root = page_xml()
+    line = line_elements(root)[0]
+    custom = json.loads(line.attrib['custom'])
+    custom['text_entities'] = [{
+        'mention_id': 'text_1', 'type': 'person', 'name': name, 'start': 2, 'end': 11,
+        'page_identity': dict(IDENTITY, identity=dict(IDENTITY['identity'], peoplegator_id=None, **attributes)),
+    }]
+    line.set('custom', json.dumps(custom))
+    page = parse_layout(root)
+    mention, = page.text_entities
+    wrapper = mention.page_identity
+    person = wrapper.identity
+    assert not page.faces and person.peoplegator_id is None
+    assert person.person_attributes() == attributes
+    assert mention.person_attributes is None
+    cluster = PeopleGatorTextEntityCluster([mention], name=name)
+    doc = PeopleGatorDocument(page_layouts=[page], text_entity_clusters=[cluster])
+
+    result = decision('create', name=name, short_description='', description='', **attributes)
+    create_response = Mock(return_value=responses_result(status='completed', output_text=json.dumps(result)))
+    monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create_response))))
+    service = object.__new__(DatabaseApiService)
+    service.api_url = 'https://example.invalid/'
+    service.connector = Mock()
+    service.connector.get.return_value = NS(status_code=200, json=lambda: {'items': []})
+    service.connector.post.return_value = NS(status_code=201, json=lambda: {'entity_id': 'created'})
+    resources = Path(__file__).resolve().parents[1] / 'resources'
+    config = ConfigParser()
+    config.read(resources / 'config.example.ini')
+    engine_factory(config['ENGINE_ENTITY_MATCHING'], str(resources), 'cpu', service).process_document(doc)
+
+    create_response.assert_called_once()
+    request = create_response.call_args.kwargs
+    text_prompt = request['input'][1]['content'][0]['text']
+    evidence = json.JSONDecoder().raw_decode(text_prompt.split('SOURCE EVIDENCE: ', 1)[1])[0]
+    assert evidence['identities'] == [{'name': name, 'person_attributes': attributes}]
+    assert 'person_attributes' not in evidence['sources'][0]
+    assert 'person_attributes' not in evidence['sources'][0]['cluster']
+    service.connector.post.assert_called_once_with('https://example.invalid/api/v1/people', json={
+        'entity_type': 'person', 'name': name, **attributes, 'middle_names': None, 'death_date': None,
+        'description': '', 'short_description': '', 'aliases': [], 'wikidata_id': '', 'nlcr_authority_id': '',
+    })
+    assert mention.page_identity is wrapper and wrapper.identity is person
+    assert person.peoplegator_id == cluster.identity.peoplegator_id == 'created'
+    assert person.person_attributes() == cluster.identity.person_attributes() == attributes
 
 
 @pytest.mark.parametrize('ambiguous', [False, True])

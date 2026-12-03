@@ -1199,7 +1199,9 @@ a mapping**, containing `name`, `aliases`, `short_description`, `description`,
 `descriptions`, `captions`, and ordered `sources`. Each source contains exact OCR
 name/context, detection/cluster proposals, page provenance and source spans.
 Mention and cluster records include a `person_attributes` object when available.
-The `faces` array supplies named face proposals with their structured attributes.
+The `identities` array supplies names and structured attributes from existing
+identity objects associated with source mentions, clusters or faces. This includes
+unresolved text identities read from PAGE XML.
 `entities` contains hydrated app records with trusted zero-based `item_id`,
 `entity_id`, `entity_type`, `name`, aliases and descriptions. Render mappings with
 `tojson` rather than assuming `context` is a caption string.

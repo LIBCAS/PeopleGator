@@ -175,19 +175,18 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 record = mention.to_evidence_record(page, index, mention.resolve_sources(page, index),
                                                     'text', membership.get(id(mention)))
                 sources.append(record)
-        face_evidence = []
-        for _, face in unit.faces:
-            identity = face.face_metadata.page_identity.identity
+        identity_evidence = []
+        for identity in identities:
             attributes = identity.person_attributes()
             if attributes:
-                face_evidence.append({'name': identity.name, 'person_attributes': attributes})
+                identity_evidence.append({'name': identity.name, 'person_attributes': attributes})
         return {'name': names[0] if names else '', 'aliases': names[1:],
                 'short_description': next((_text(c.short_description) for c in unit.clusters
                                            if _text(c.short_description)), ''),
                 'description': next((_text(c.description) for c in unit.clusters if _text(c.description)),
                                     '\n'.join(_strings(m.description for c in unit.clusters for m in c.text_entities))),
                 'descriptions': descriptions, 'sources': sources,
-                'faces': face_evidence,
+                'identities': identity_evidence,
                 'captions': _strings(assigned_caption(f.source_region) for _, f in unit.faces)}
 
     def _units(self, document):
