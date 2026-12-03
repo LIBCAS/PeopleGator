@@ -122,7 +122,6 @@ def load_document(directory, alto, metadata_path=None):
                                    page_xmls_dir=None if alto else str(directory),
                                    metadata_path=metadata_path)
     except PageOrderError as exc:
-        logger.error('Error: invalid XML page order; check for unique source stems and a complete metadata page_order')
         raise InputError(str(exc)) from None
 
 

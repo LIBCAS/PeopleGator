@@ -1,6 +1,7 @@
 """Page order is resolved from source filenames before any page processing."""
 
 import json
+import logging
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -115,33 +116,36 @@ def test_fallback_sorts_filenames_and_preserves_input_metadata(xml_input, tmp_pa
     assert doc.source_metadata == {'extra': 1}
 
 
-@pytest.mark.parametrize(('value', 'error'), [
-    (None, 'must be an array'),
-    ({}, 'must be an array'),
-    ('archive.003', 'must be an array'),
-    ([3], r'page_order\[0\]'),
-    ([''], r'page_order\[0\]'),
-    (['directory/archive.003'], 'without a path'),
-    ([r'directory\archive.003'], 'without a path'),
-    (['A02', 'A02'], "duplicate stem 'A02'"),
-    (['A02'], r"Missing stems: \['archive.003'\]"),
-    ([], 'Missing stems'),
-    (['A02', 'Archive.003'], r"Unknown stems: \['Archive.003'\]"),
-    (['A02', 'archive.003.xml'], r"Unknown stems: \['archive.003.xml'\]"),
+@pytest.mark.parametrize(('value', 'error', 'diagnostic'), [
+    (None, 'must be an array', 'page_order must be an array'),
+    ({}, 'must be an array', 'page_order must be an array'),
+    ('archive.003', 'must be an array', 'page_order must be an array'),
+    ([3], r'page_order\[0\]', 'page_order[0] must be a nonempty filename stem without a path'),
+    ([''], r'page_order\[0\]', 'page_order[0] must be a nonempty filename stem without a path'),
+    (['directory/archive.003'], 'without a path', 'page_order[0] must be a nonempty filename stem without a path'),
+    ([r'directory\archive.003'], 'without a path', 'page_order[0] must be a nonempty filename stem without a path'),
+    (['A02', 'A02'], "duplicate stem 'A02'", 'page_order[1] repeats a filename stem'),
+    (['A02'], r"Missing stems: \['archive.003'\]", 'unknown stems: 0, missing stems: 1'),
+    ([], 'Missing stems', 'unknown stems: 0, missing stems: 2'),
+    (['A02', 'Archive.003'], r"Unknown stems: \['Archive.003'\]", 'unknown stems: 1, missing stems: 1'),
+    (['A02', 'archive.003.xml'], r"Unknown stems: \['archive.003.xml'\]", 'unknown stems: 1, missing stems: 1'),
 ])
-def test_rejects_bad_explicit_page_order_before_loading_xml(xml_input, tmp_path, value, error):
+def test_rejects_bad_explicit_page_order_before_loading_xml(xml_input, tmp_path, value, error, diagnostic, caplog):
     from people_gator.core.layout import PageOrderError, PeopleGatorDocument
 
     directory, _, param = xml_input
     (directory / 'A02.xml').write_text('invalid XML')
     meta = tmp_path / 'metadata.json'
     meta.write_text(json.dumps({'page_order': value}), encoding='utf-8')
-    with pytest.raises(PageOrderError, match=error):
+    with caplog.at_level(logging.ERROR), pytest.raises(PageOrderError, match=error):
         PeopleGatorDocument(metadata_path=meta, **{param: directory})
+
+    assert diagnostic in caplog.text
+    assert all(stem not in caplog.text for stem in ('A02', 'archive.003', 'Archive.003', 'directory'))
 
 
 @pytest.mark.parametrize('explicit', [False, True])
-def test_rejects_ambiguous_stems_before_loading_xml(xml_input, tmp_path, monkeypatch, explicit):
+def test_rejects_ambiguous_stems_before_loading_xml(xml_input, tmp_path, monkeypatch, explicit, caplog):
     from people_gator.core import layout
 
     directory, _, param = xml_input
@@ -151,8 +155,11 @@ def test_rejects_ambiguous_stems_before_loading_xml(xml_input, tmp_path, monkeyp
                         lambda path: ['A02.xml', 'A02.XML'] if path == directory else original_listdir(path))
     meta = tmp_path / 'metadata.json'
     meta.write_text(json.dumps({'page_order': ['A02']} if explicit else {}), encoding='utf-8')
-    with pytest.raises(layout.PageOrderError, match="Ambiguous source XML stem 'A02'"):
+    with caplog.at_level(logging.ERROR), pytest.raises(layout.PageOrderError, match="Ambiguous source XML stem 'A02'"):
         layout.PeopleGatorDocument(metadata_path=meta, **{param: directory})
+
+    assert "ambiguous source XML filename stems" in caplog.text
+    assert "A02" not in caplog.text
 
 
 def test_empty_file_inputs_and_in_memory_layouts_keep_existing_order(xml_input, tmp_path):
