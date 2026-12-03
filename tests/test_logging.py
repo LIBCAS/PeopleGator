@@ -12,7 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from processing_fixtures import responses_result
+from processing_fixtures import person_fields, responses_result
 
 
 @pytest.fixture
@@ -377,7 +377,7 @@ def test_matching_candidates_preserve_identity(processing, count, caplog):
         action=action, source_is_person=True, item_id=0 if count == 1 else None,
         name="private-name" if count != 3 else None, reason="Supplied source evidence",
         short_description="Český spisovatel." if count == 1 else "",
-        description="Byl českým spisovatelem." if count == 1 else ""))
+        description="Byl českým spisovatelem." if count == 1 else "", **person_fields()))
     with caplog.at_level(logging.DEBUG):
         assert engine.process_page(page) is page
     assert identity.peoplegator_id == ("new" if count == 0 else "0" if count == 1 else None)
@@ -400,14 +400,14 @@ def test_assignment_updates_and_missing_results(processing, caplog):
     with caplog.at_level(logging.DEBUG):
         assert single.update_layout(page, [data]) is page
     assert identity.name == "before"
-    data.result = FaceAssignmentResult(name_normalized="after", name_in_text=None)
+    data.result = FaceAssignmentResult(name_normalized="after", name_in_text=None, **person_fields())
     single.update_layout(page, [data])
     assert identity.name == "after"
     batch = object.__new__(LLMBatchFaceAssignmentEngine)
     data = BatchFaceAssignmentData(faces=[{"id": 0, "coordinates": (10, 20)}], face_regions=[face])
     batch.update_layout([data])
     assert identity.name == "after"
-    data.result = BatchFaceAssignmentResult(faces=[BatchFaceAssignmentResultItem(id=0, coordinates=[10, 20], name_normalized="batch", name_in_text=None)])
+    data.result = BatchFaceAssignmentResult(faces=[BatchFaceAssignmentResultItem(id=0, coordinates=[10, 20], name_normalized="batch", name_in_text=None, **person_fields())])
     batch.update_layout([data])
     assert identity.name == "batch"
     assert "after" not in caplog.text and "before" not in caplog.text
@@ -546,7 +546,7 @@ def test_single_assignment_request_contract(processing, caplog, tmp_path):
     with caplog.at_level(logging.DEBUG):
         assert engine.process_page(None, page) is page
     assert identity.name == "before"
-    result = FaceAssignmentResult(name_normalized="after", name_in_text=None)
+    result = FaceAssignmentResult(name_normalized="after", name_in_text=None, **person_fields())
     engine.llm_prompter.return_value = result
     assert engine.process_page(None, page) is page
     assert identity.name == "after"
@@ -573,7 +573,7 @@ def test_batch_assignment_page_requests(processing, parallel, caplog, tmp_path):
     engine = LLMBatchFaceAssignmentEngine(config['engine'], 'cpu', str(tmp_path))
     engine.processing_mode = ProcessingMode.PAGE_PARALLEL if parallel else ProcessingMode.SEQUENTIAL
     engine.prepare_face_data = Mock(return_value=[data])
-    result = BatchFaceAssignmentResult(faces=[BatchFaceAssignmentResultItem(id=0, coordinates=[10, 20], name_normalized="after", name_in_text=None)])
+    result = BatchFaceAssignmentResult(faces=[BatchFaceAssignmentResultItem(id=0, coordinates=[10, 20], name_normalized="after", name_in_text=None, **person_fields())])
     engine.llm_prompter = Mock()
     engine.llm_prompter.process.return_value = result
     engine.llm_prompter.process_parallel.return_value = [result]

@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from processing_fixtures import responses_result
+from processing_fixtures import person_fields, responses_result
 
 
 @pytest.fixture(autouse=True)
@@ -43,7 +43,7 @@ def decision(action='unresolved', index=None, name='Karel Čapek', person=True,
         description = '' if action == 'unresolved' else 'Karel Čapek byl český spisovatel.'
     return dict(action=action, source_is_person=person, item_id=index,
                 name=name if action != 'unresolved' else None, reason='Supplied evidence supports this outcome.',
-                short_description=short_description, description=description, **person_attributes)
+                short_description=short_description, description=description, **person_fields(**person_attributes))
 
 
 def candidate(entity_id='existing', name='Karel Čapek', description='Czech writer', **options):
@@ -218,7 +218,7 @@ def test_invalid_decisions_never_select_or_fall_through_to_create(engine, invali
     doc = document()
     engine.db_api_service.search_entities.return_value = {'items': [candidate()]}
     engine.db_api_service.get_entity_info.return_value = candidate()
-    payload = {'action': 'select', 'source_is_person': True, 'item_id': 0,
+    payload = {**person_fields(), 'action': 'select', 'source_is_person': True, 'item_id': 0,
                'name': 'Karel Čapek', 'reason': 'Supplied source context supports this person.'}
     engine.llm_prompter.return_value = dict(payload, **invalid)
     assert engine.process_document(doc) is doc
@@ -346,9 +346,9 @@ def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch
         face(page, person, source=source)
 
     detection = {'entities': [dict(name=canonical_name, type='being', info=None, mentions=[
-        dict(name=name, context=context) for name, context in zip(original_names, contexts)], **attributes)]}
+        dict(name=name, context=context) for name, context in zip(original_names, contexts)], **person_fields(**attributes))]}
     clustering = {'clusters': [dict(name=canonical_name, entity_indices=[1, 2],
-                                    short_description=None, long_description=None, **attributes)]}
+                                    short_description=None, long_description=None, **person_fields(**attributes))]}
     matching = decision('create', name=canonical_name, short_description='', description='', **attributes)
     create_response = Mock(side_effect=[
         responses_result(status='completed', output_text=json.dumps(payload))

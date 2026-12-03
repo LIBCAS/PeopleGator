@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from processing_fixtures import responses_result
+from processing_fixtures import person_fields, responses_result
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -262,7 +262,7 @@ def test_detection_resource_typed_response_and_description(populated, resource_e
     page.from_pagexml(str(ROOT / 'tests/resources/text_chunking/input.page.xml'))
     document = PeopleGatorDocument(page_layouts=[page])
     payload = {'entities': [{'name': 'Karel Čapek', 'type': 'being', 'info': 'spisovatel',
-                            'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'}]}] if populated else []}
+                            'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'}], **person_fields()}] if populated else []}
     create = Mock(return_value=responses_result(status='completed', output_text=json.dumps(payload)))
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
     engine.process_document(document)
@@ -289,7 +289,7 @@ def test_clustering_resource_uses_serialized_records_and_typed_partition(
                for name, description in [('Čapek', 'spisovatel'), ('K. Čapek', None)]]
     doc = PeopleGatorDocument(page_layouts=[NS(text_entities=members)])
     payload = {'clusters': [dict(name='Karel Čapek', short_description=None,
-                                 long_description=None, entity_indices=indices)
+                                 long_description=None, entity_indices=indices, **person_fields())
                             for indices in ([[1], [2]] if split else [[1, 2]])]}
     create = Mock(return_value=responses_result(status='completed', output_text=json.dumps(payload)))
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
@@ -331,11 +331,11 @@ def test_matching_resource_structured_evidence_and_typed_decisions(
     payload = dict(action=action, source_is_person=person, item_id=1 if action == 'select' else None,
                    name=None if action == 'unresolved' else name, reason='Supplied evidence supports this decision.',
                    short_description='Český spisovatel.' if has_descriptions else '',
-                   description='Karel Čapek byl český spisovatel.' if has_descriptions else '')
+                   description='Karel Čapek byl český spisovatel.' if has_descriptions else '', **person_fields())
     create = Mock(return_value=responses_result(status='completed', output_text=json.dumps(payload)))
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
     result = engine.match_entity(name, context, candidates)
-    assert isinstance(result, EntityMatchingResult) and result.model_dump(exclude_unset=True) == payload
+    assert isinstance(result, EntityMatchingResult) and result.model_dump() == payload
     request = create.call_args.kwargs
     text = request['input'][1]['content'][0]['text']
     assert json_section(text, 'SOURCE NAME') == name
@@ -362,7 +362,7 @@ def test_matching_retries_empty_descriptions_when_evidence_exists(action, resour
     source = {'descriptions': ['Czech writer']} if action == 'create' else {}
     candidates = [dict(name=name, entity_type='person', short_description='Czech writer')] if action == 'select' else []
     empty = dict(action=action, source_is_person=True, item_id=0 if candidates else None,
-                 name=name, reason='Supplied evidence supports this decision.', short_description=' ', description='')
+                 name=name, reason='Supplied evidence supports this decision.', short_description=' ', description='', **person_fields())
     consolidated = dict(empty, short_description='Český spisovatel.', description='Karel Čapek byl český spisovatel.')
     create = Mock(side_effect=[
         responses_result(status='completed', output_text=json.dumps(payload))
@@ -373,7 +373,7 @@ def test_matching_retries_empty_descriptions_when_evidence_exists(action, resour
 
     result = engine.match_entity(name, source, candidates, interactions=interactions)
 
-    assert result.model_dump(exclude_unset=True) == consolidated
+    assert result.model_dump() == consolidated
     assert create.call_count == len(interactions) == 2
     assert [json.loads(record['response']) for record in interactions] == [empty, consolidated]
 
@@ -409,9 +409,9 @@ def test_parse_folder_config_deployment_retains_engine_order_and_source_mapping(
         (inputs / f'p{i}.xml').write_bytes(fixture.read_bytes())
 
     extraction = {'entities': [{'name': 'Karel Čapek', 'type': 'being', 'info': 'spisovatel',
-                               'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'}]}]}
+                               'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'}], **person_fields()}]}
     grouping = {'clusters': [{'name': 'Karel Čapek', 'short_description': None,
-                              'long_description': None, 'entity_indices': [1, 2]}]}
+                              'long_description': None, 'entity_indices': [1, 2], **person_fields()}]}
     create = Mock(side_effect=[responses_result(status='completed', output_text=json.dumps(payload))
                                for payload in (extraction, extraction, grouping)])
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
@@ -458,10 +458,14 @@ def test_parse_folder_config_deployment_retains_engine_order_and_source_mapping(
     ('ENTITY_MATCHING', None),
 ])
 def test_structured_person_fields_are_explicit_and_nullable_in_prompts_and_schemas(engine_name, definition):
+    from pydantic import ValidationError
+
     from people_gator.engines.entity_matching import EntityMatchingResult
-    from people_gator.engines.face_assignment import BatchFaceAssignmentResult, FaceAssignmentResult
-    from people_gator.engines.text_entity_clustering import TextEntityClusteringResult
-    from people_gator.engines.text_entity_detection import TextEntityDetectionResult
+    from people_gator.engines.face_assignment import (
+        BatchFaceAssignmentResult, BatchFaceAssignmentResultItem, FaceAssignmentResult,
+    )
+    from people_gator.engines.text_entity_clustering import TextEntityClusteringResult, TextEntityClusterResult
+    from people_gator.engines.text_entity_detection import TextEntityDetectionResult, TextEntityResult
 
     models = {
         'TEXT_ENTITY_DETECTION': TextEntityDetectionResult,
@@ -483,3 +487,22 @@ def test_structured_person_fields_are_explicit_and_nullable_in_prompts_and_schem
         assert 'default' not in field
     assert 'YYYY-MM-DD' in prompt
     assert 'space-separated string' in prompt
+
+
+    response_models = {
+        'TEXT_ENTITY_DETECTION': (TextEntityResult, dict(name='Jan Novák', type='being', info=None, mentions=[])),
+        'TEXT_ENTITY_CLUSTERING': (TextEntityClusterResult, dict(
+            name='Jan Novák', short_description=None, long_description=None, entity_indices=[1])),
+        'LLM_FACE_ASSIGNMENT': (FaceAssignmentResult, dict(name_in_text=None, name_normalized=None)),
+        'LLM_BATCH_FACE_ASSIGNMENT': (BatchFaceAssignmentResultItem, dict(
+            id=0, coordinates=[10, 20], name_in_text=None, name_normalized=None)),
+        'ENTITY_MATCHING': (EntityMatchingResult, dict(
+            action='unresolved', source_is_person=True, item_id=None, name=None,
+            reason='Insufficient evidence', short_description='', description='')),
+    }
+    model, base_payload = response_models[engine_name]
+    payload = dict(base_payload, **person_fields())
+    assert model.model_validate(payload).birth_date is None
+    del payload['birth_date']
+    with pytest.raises(ValidationError, match='birth_date'):
+        model.model_validate(payload)

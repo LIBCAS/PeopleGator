@@ -131,12 +131,18 @@ page or off-page evidence and can store supported values on the proposed face
 identity when its name is identified. Existing app-linked identities keep their
 structured values during face assignment.
 
-The five response fields accept strings or JSON null. `middle_names` is one
+Every response includes all five fields as strings or JSON null. `middle_names` is one
 space-separated string. Life dates must be full calendar dates in `YYYY-MM-DD`
 format, with death on or after birth when both are supplied. A year or month
 alone cannot supply a full date. The prompts use null for missing or uncertain
 facts, including ambiguous name parts and conflicting dates. Each engine keeps
 its existing evidence boundaries when proposing or consolidating values.
+
+Detection, clustering and face assignment treat a partial or impossible date
+as unknown while retaining the other supported fields and the valid mention,
+cluster or face assignment. When both calendar dates are valid and death
+precedes birth, both dates become unknown. Matching validates the dates in a
+create decision before calling the person endpoint.
 
 ## Shared LLM prompt configuration and data diagnostics
 

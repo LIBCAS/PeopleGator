@@ -8,6 +8,8 @@ from unittest.mock import Mock
 
 import pytest
 
+from processing_fixtures import person_fields
+
 
 @pytest.fixture(autouse=True)
 def processing_only(runtime_mode):
@@ -39,7 +41,7 @@ api_url = invalid
     monkeypatch.setattr(DatabaseApiService, '__init__', Mock(side_effect=AssertionError('database')))
     response = {'entities': [{'name': 'Karel Čapek', 'type': 'being', 'info': 'spisovatel',
                              'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'},
-                                          {'name': 'Karel \nMarie', 'context': ' Karel \nMarie'}]}]}
+                                          {'name': 'Karel \nMarie', 'context': ' Karel \nMarie'}], **person_fields()}]}
     prompter = Mock(return_value=response)
     monkeypatch.setattr(LLMPrompter, '__call__', prompter)
     return config, prompter

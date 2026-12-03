@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from processing_fixtures import responses_result
+from processing_fixtures import person_fields, responses_result
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +36,7 @@ def document(*texts):
 
 def entity(name='Karel', context='Karel came', proposed='Karel Čapek'):
     return {'name': proposed, 'type': 'being', 'info': 'spisovatel',
-            'mentions': [{'name': name, 'context': context}]}
+            'mentions': [{'name': name, 'context': context}], **person_fields()}
 
 
 def test_single_line_metadata_legacy_and_idempotence():
@@ -286,8 +286,7 @@ def test_pydantic_models_filter_candidates_without_losing_valid_mentions():
     assert isinstance(mention, TextEntityMentionResult)
     assert mention.name == good['mentions'][0]['name']
     assert mention.context == good['mentions'][0]['context']
-    assert result.model_dump(exclude_unset=True) == {'entities': [good]}
-    assert result.entities[0].person_attributes() == {}
+    assert result.model_dump() == {'entities': [good]}
     assert TextEntityDetectionResult.model_validate(result) is result
     legacy = TextEntityDetectionResult.model_validate([entity()])
     assert legacy.entities[0].type == 'being'
@@ -359,3 +358,22 @@ def test_multiline_identity_helpers():
     doc.build_text_entity_clusters(drop_mentions_identities=True)
     assert mention.identity_name is None
     assert doc.text_entity_clusters[0].identity is identity
+
+
+@pytest.mark.parametrize('dates,supported_dates', [
+    ({'birth_date': '1875', 'death_date': '1945-06-14'}, {'death_date': '1945-06-14'}),
+    ({'birth_date': '1875-03-12', 'death_date': '1875-12-01T10:00:00'}, {'birth_date': '1875-03-12'}),
+    ({'birth_date': '1875-03-12', 'death_date': '1874-06-14'}, {}),
+])
+def test_unusable_optional_date_does_not_discard_ocr_mention(dates, supported_dates):
+    detector = engine()
+    detector.llm_prompter = Mock(return_value={'entities': [
+        dict(entity('Novák', 'Novák arrived.', proposed='Jan Novák'), surname='Novák', **dates),
+    ]})
+    doc = document('Novák arrived.')
+    detector.process_document(doc)
+
+    mention, = doc.page_layouts[0].text_entities
+    assert (mention.name, mention.text, mention.span) == ('Novák', 'Novák arrived.', (0, 5))
+    assert mention.proposed_name == 'Jan Novák'
+    assert mention.person_attributes == {'surname': 'Novák', **supported_dates}

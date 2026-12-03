@@ -5,14 +5,14 @@ import logging
 import unicodedata
 from typing import Literal
 
-from pydantic import ConfigDict, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
-from people_gator.engines.person_attributes import PersonAttributesResult
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
 from people_gator.engines.llm import LLMRequestError, LLMResponseError
-from people_gator.core.utils import assigned_caption, caption_mentions
+from people_gator.core.utils import assigned_caption, caption_mentions, without_unusable_life_dates
 from people_gator.text.chunking import is_valid_text
 from people_gator.core.layout import PeopleGatorDocument, PeopleGatorIdentity
+from people_gator.globals import PERSON_ATTRIBUTE_FIELDS
 
 
 logger = logging.getLogger(__name__)
@@ -56,7 +56,7 @@ class _MatchingValidationError(ValueError):
     """A locally authored reason safe to log without private response content."""
 
 
-class EntityMatchingResult(PersonAttributesResult):
+class EntityMatchingResult(BaseModel):
     """An explicit selection, justified creation or unresolved person decision."""
 
     action: Literal['select', 'create', 'unresolved']
@@ -66,6 +66,11 @@ class EntityMatchingResult(PersonAttributesResult):
     reason: str
     short_description: str
     description: str
+    first_name: str | None
+    middle_names: str | None
+    surname: str | None
+    birth_date: str | None
+    death_date: str | None
     model_config = ConfigDict(extra='forbid', strict=True, revalidate_instances='always')
 
     @field_validator('reason')
@@ -105,6 +110,15 @@ class EntityMatchingResult(PersonAttributesResult):
             raise ValueError('Selection requires a nonnegative candidate index')
         elif self.action == 'create' and self.item_id is not None:
             raise ValueError('Creation cannot select an existing candidate')
+        return self
+
+    @model_validator(mode='after')
+    def validate_creation_dates(self):
+        """Require complete, chronologically consistent dates for person creation."""
+        if self.action == 'create':
+            dates = self.model_dump(include={'birth_date', 'death_date'}, exclude_none=True)
+            if without_unusable_life_dates(dates) != dates:
+                raise ValueError('Person creation requires complete, chronologically consistent life dates')
         return self
 
 
@@ -339,7 +353,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 if decision.action == 'select':
                     entity = candidates[decision.item_id]
                 else:
-                    person_attributes = decision.person_attributes()
+                    person_attributes = decision.model_dump(include=PERSON_ATTRIBUTE_FIELDS, exclude_none=True)
                     record = {
                         'state': 'uncertain', 'targets': tuple(targets), 'source': source, 'entity_id': None,
                         'description': decision.description, 'short_description': decision.short_description,

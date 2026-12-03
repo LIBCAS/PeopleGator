@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from processing_fixtures import responses_result
+from processing_fixtures import person_fields, responses_result
 
 
 ENGINE_METHODS = ['LLM_FACE_ASSIGNMENT', 'LLM_BATCH_FACE_ASSIGNMENT', 'ENTITY_MATCHING', 'TEXT_ENTITY_DETECTION', 'TEXT_ENTITY_CLUSTERING']
@@ -268,13 +268,13 @@ def test_all_engine_response_models_keep_existing_shared_request_contract(method
         'TEXT_ENTITY_CLUSTERING': (TextEntityClusteringResult, {'entities': 'private-payload-value'}, {'clusters': []}),
         'LLM_FACE_ASSIGNMENT': (FaceAssignmentResult,
             {'face_coordinates': (0, 0, 1, 1), 'context_text': 'private-payload-value', 'caption_text': ''},
-            {'name_normalized': 'Candidate', 'name_in_text': None}),
+            {'name_normalized': 'Candidate', 'name_in_text': None, **person_fields()}),
         'LLM_BATCH_FACE_ASSIGNMENT': (BatchFaceAssignmentResult,
             {'faces': [], 'context_text': 'private-payload-value', 'caption_text': ''}, {'faces': []}),
         'ENTITY_MATCHING': (EntityMatchingResult,
             {'name': 'private-payload-value', 'context': '', 'entities': []},
             {'action': 'unresolved', 'source_is_person': True, 'item_id': None, 'name': None,
-             'reason': 'Insufficient evidence', 'short_description': '', 'description': ''}),
+             'reason': 'Insufficient evidence', 'short_description': '', 'description': '', **person_fields()}),
         'TEXT_ENTITY_DETECTION': (TextEntityDetectionResult, {'text': 'private-payload-value'}, {'entities': []}),
     }
     model, data, payload = cases[method]
@@ -289,7 +289,7 @@ def test_all_engine_response_models_keep_existing_shared_request_contract(method
     with caplog.at_level(logging.WARNING, logger=llm.__name__):
         results = engine.llm_prompter.process_parallel([data, data], response_model=model) if parallel else [
             engine.llm_prompter(data, response_model=model)]
-    assert all(isinstance(result, model) and result.model_dump(exclude_unset=True) == payload for result in results)
+    assert all(isinstance(result, model) and result.model_dump() == payload for result in results)
     assert create.call_count == (2 if parallel else 1)
     assert create.call_args.kwargs['text']['format']['schema'] == model.model_json_schema()
     assert not [record for record in caplog.records if record.name == llm.__name__]

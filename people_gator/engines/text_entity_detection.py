@@ -7,8 +7,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr, ValidationError, field_validator, model_validator
 
-from people_gator.engines.person_attributes import PersonAttributesResult
+from people_gator.globals import PERSON_ATTRIBUTE_FIELDS
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
+from people_gator.core.utils import without_unusable_life_dates
 from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityMention
 from people_gator.text import text_chunker_factory
 from people_gator.text.chunking import normalize_ocr
@@ -36,13 +37,18 @@ class TextEntityMentionResult(BaseModel):
         return value
 
 
-class TextEntityResult(PersonAttributesResult):
+class TextEntityResult(BaseModel):
     """A person-like entity proposal with individually validated mention evidence."""
 
     name: str
     type: Literal['being']
     info: str | None
     mentions: list[TextEntityMentionResult]
+    first_name: str | None
+    middle_names: str | None
+    surname: str | None
+    birth_date: str | None
+    death_date: str | None
     model_config = ConfigDict(extra='forbid', strict=True)
     _rejected_mentions: int = PrivateAttr(default=0)
 
@@ -234,6 +240,8 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                                    'check LLM service and response format') from None
             rejected = result._rejected_candidates
             for entity in result.entities:
+                attributes = without_unusable_life_dates(
+                    entity.model_dump(include=PERSON_ATTRIBUTE_FIELDS, exclude_none=True))
                 for mention in entity.mentions:
                     match = match_mention(chunk.text, mention.name, mention.context, self.match_cutoff)
                     if match is None:
@@ -254,7 +262,7 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                     staged[spans] = (page, PeopleGatorTextEntityMention(
                         name=chunk.text[start:end], text=chunk.text[a:b], line=line, span=span,
                         source_spans=spans, proposed_name=entity.name, description=entity.info,
-                        person_attributes=entity.person_attributes()))
+                        person_attributes=attributes.copy()))
             logger.debug('Text detection page=%d chunk=%d entities=%d rejected=%d',
                          chunk.page_index, chunk.index, len(result.entities), rejected)
         for page, mention in staged.values():

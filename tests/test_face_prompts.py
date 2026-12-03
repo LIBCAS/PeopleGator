@@ -11,7 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from processing_fixtures import responses_result
+from processing_fixtures import person_fields, responses_result
 
 
 @pytest.fixture(autouse=True)
@@ -131,7 +131,8 @@ def test_assignment_modes_attach_exact_attempts_to_only_participating_faces(tmp_
             return responses_result(status='completed', output_text='malformed Čapek')
         if count == 2:
             raise OSError('private transport error')
-        raw = json.dumps({'name_normalized': None, 'name_in_text': None, 'faces': [], 'prompt': prompt}, ensure_ascii=False)
+        payload = dict(name_normalized=None, name_in_text=None, **person_fields()) if mode == 'single' else {'faces': []}
+        raw = json.dumps(payload)
         return responses_result(status='completed', output_text=raw)
 
     llm = install_provider(monkeypatch, create)
@@ -146,7 +147,8 @@ def test_assignment_modes_attach_exact_attempts_to_only_participating_faces(tmp_
             assert all(face.source_region.graphical_metadata.title in r['prompt'] for r in records)
             assert records[0]['response'] == 'malformed Čapek'
             assert records[1]['response'] is None
-            assert json.loads(records[2]['response'])['prompt'] == records[2]['prompt']
+            expected = dict(name_normalized=None, name_in_text=None, **person_fields()) if mode == 'single' else {'faces': []}
+            assert json.loads(records[2]['response']) == expected
             assert any(records[2]['prompt'] == rendered(request) for request in requests)
             assert records[0]['prompt'] == records[1]['prompt'] == records[2]['prompt']
             assert 'data:image' not in json.dumps(records)
@@ -192,7 +194,7 @@ def test_matching_multiple_faces_text_only_and_unrelated_units(tmp_path, monkeyp
     engine = EntityMatchingEngine(config['ENGINE'], 'cpu', str(tmp_path), db_api_service=db)
     raw = '{bad Čapek' if fail else json.dumps(dict(
         action='unresolved', source_is_person=True, item_id=None, name=None,
-        reason='No matching evidence.', short_description='', description=''))
+        reason='No matching evidence.', short_description='', description='', **person_fields()))
     create = Mock(return_value=responses_result(status='completed', output_text=raw))
     install_provider(monkeypatch, create)
     assert engine.process_document(doc) is doc

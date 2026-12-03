@@ -8,20 +8,26 @@ import unicodedata
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from rapidfuzz.fuzz import partial_token_sort_ratio
 
-from people_gator.engines.person_attributes import PersonAttributesResult
+from people_gator.globals import PERSON_ATTRIBUTE_FIELDS
+from people_gator.core.utils import without_unusable_life_dates
 from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityCluster
 from people_gator.engines.base import DocumentProcessingEngine
 from people_gator.engines.llm import LLMBasedEngine, LLMResponseError
 from people_gator.text.chunking import is_valid_text
 
 
-class TextEntityClusterResult(PersonAttributesResult):
+class TextEntityClusterResult(BaseModel):
     """One resolved group with a supplied name and request-local member indices."""
 
     name: str
     short_description: str | None
     long_description: str | None
     entity_indices: list[int]
+    first_name: str | None
+    middle_names: str | None
+    surname: str | None
+    birth_date: str | None
+    death_date: str | None
     model_config = ConfigDict(extra='forbid', strict=True, revalidate_instances='always')
 
     @field_validator('name', 'short_description', 'long_description')
@@ -212,11 +218,13 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
                 name_key = _normalized_name(resolved.name)
                 if not name_key or name_key not in observed:
                     raise ValueError('Unsupported cluster name')
+                attributes = without_unusable_life_dates(
+                    resolved.model_dump(include=PERSON_ATTRIBUTE_FIELDS, exclude_none=True))
                 clusters.append(PeopleGatorTextEntityCluster(
                     members, name=resolved.name,
                     description=resolved.long_description or resolved.short_description,
                     short_description=resolved.short_description,
-                    person_attributes=resolved.person_attributes()))
+                    person_attributes=attributes))
             return clusters
         except (ValidationError, ValueError):
             self.logger.warning('Rejected text clustering partition; retaining %d singletons', len(mentions))

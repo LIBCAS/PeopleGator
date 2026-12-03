@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from processing_fixtures import mention_fields
+from processing_fixtures import mention_fields, person_fields
 
 
 @pytest.fixture(autouse=True)
@@ -409,9 +409,9 @@ def test_all_engine_modes_exact_requests_and_null_preservation(tmp_path, mode, c
         assert request['text']['format']['schema'] == response_model.model_json_schema()
         if mode == 'single':
             assert response_model is FaceAssignmentResult
-            return FaceAssignmentResult(name_in_text=None, name_normalized=None)
+            return FaceAssignmentResult(name_in_text=None, name_normalized=None, **person_fields())
         assert response_model is BatchFaceAssignmentResult
-        return BatchFaceAssignmentResult(faces=[dict(id=f['id'], coordinates=f['coordinates'], name_in_text=None, name_normalized=None) for f in data['faces']])
+        return BatchFaceAssignmentResult(faces=[dict(id=f['id'], coordinates=f['coordinates'], name_in_text=None, name_normalized=None, **person_fields()) for f in data['faces']])
 
     def parallel(data_list, images_list, response_model, interactions=None):
         return [respond(d, i, response_model) for d, i in zip(data_list, images_list)]
@@ -454,7 +454,7 @@ def test_missing_ocr_and_earlier_engines_still_make_image_requests(tmp_path, mod
         p.regions[0].lines = []
         p.lines_iterator = lambda: iter(())
     engine = make_engine(tmp_path, mode)
-    result = FaceAssignmentResult(name_in_text=None, name_normalized=None) if mode == 'single' else BatchFaceAssignmentResult(faces=[])
+    result = FaceAssignmentResult(name_in_text=None, name_normalized=None, **person_fields()) if mode == 'single' else BatchFaceAssignmentResult(faces=[])
     engine.llm_prompter = Mock(return_value=result)
     engine.llm_prompter.process.return_value = result
     engine.llm_prompter.process_parallel.side_effect = lambda data_list, **kwargs: [result] * len(data_list)
@@ -485,13 +485,13 @@ def test_result_correspondence_images_and_partial_predictions(tmp_path, mode):
         if mode == 'single':
             # Independent per-face decisions in the original face order.
             name = data['caption_text'] if len(requests) % 2 == 0 else None
-            return FaceAssignmentResult(name_in_text=name, name_normalized=name, **(attributes if name else {}))
+            return FaceAssignmentResult(name_in_text=name, name_normalized=name, **person_fields(**(attributes if name else {})))
         # Provider output order differs, only one prediction is positive.
         faces = [dict(id=f['id'], coordinates=f['coordinates'], name_in_text=data['caption_text'] if f['id'] else None,
                       name_normalized=data['caption_text'] if f['id'] else None,
-                      **(attributes if f['id'] else {})) for f in reversed(data['faces'])]
-        faces += [dict(id=999, coordinates=[10, 36], name_in_text='wrong', name_normalized='wrong'),
-                  dict(id=0, coordinates=[10], name_in_text='partial', name_normalized='partial')]
+                      **person_fields(**(attributes if f['id'] else {}))) for f in reversed(data['faces'])]
+        faces += [dict(id=999, coordinates=[10, 36], name_in_text='wrong', name_normalized='wrong', **person_fields()),
+                  dict(id=0, coordinates=[10], name_in_text='partial', name_normalized='partial', **person_fields())]
         return BatchFaceAssignmentResult(faces=faces)
 
     engine.llm_prompter = Mock(side_effect=respond)
@@ -586,7 +586,7 @@ def test_batch_horizontal_center_order_and_result_mapping(tmp_path, mode, boxes,
         # Shuffled responses must still update the original region for each ID.
         return BatchFaceAssignmentResult(faces=[
             dict(id=f['id'], coordinates=f['coordinates'],
-                 name_in_text=f"Person {f['id']}", name_normalized=f"Person {f['id']}")
+                 name_in_text=f"Person {f['id']}", name_normalized=f"Person {f['id']}", **person_fields())
             for f in reversed(data['faces'])])
 
     engine.llm_prompter = Mock()
@@ -746,11 +746,11 @@ def test_real_document_parser_detection_clustering_then_face_context(tmp_path, m
         seen.append(response_model)
         if response_model is TextEntityDetectionResult:
             return {'entities': [{'name': 'Karel Čapek', 'type': 'being', 'info': 'writer',
-                                  'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'}]}]}
+                                  'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'}], **person_fields()}]}
         if response_model is TextEntityClusteringResult:
-            return {'clusters': [{'name': 'Karel Čapek', 'short_description': 'writer', 'long_description': None, 'entity_indices': [1, 2]}]}
+            return {'clusters': [{'name': 'Karel Čapek', 'short_description': 'writer', 'long_description': None, 'entity_indices': [1, 2], **person_fields()}]}
         face_requests.append(data)
-        return FaceAssignmentResult(name_in_text=None, name_normalized=None)
+        return FaceAssignmentResult(name_in_text=None, name_normalized=None, **person_fields())
 
     monkeypatch.setattr(LLMPrompter, '__call__', predict)
     parser = DocumentParser(config, 'cpu', str(tmp_path))
@@ -799,10 +799,10 @@ def test_unresolved_predictions_preserve_existing_face_identities(tmp_path, mode
         if mode == 'single':
             positive = data['face_coordinates'][0] == 40
             name = f" {data['caption_text']} " if positive else unresolved_name
-            return FaceAssignmentResult(name_in_text=data['caption_text'] if positive else None, name_normalized=name)
+            return FaceAssignmentResult(name_in_text=data['caption_text'] if positive else None, name_normalized=name, **person_fields())
         return BatchFaceAssignmentResult(faces=[dict(id=f['id'], coordinates=f['coordinates'],
             name_in_text=data['caption_text'] if f['id'] else None,
-            name_normalized=f" {data['caption_text']} " if f['id'] else unresolved_name) for f in reversed(data['faces'])])
+            name_normalized=f" {data['caption_text']} " if f['id'] else unresolved_name, **person_fields()) for f in reversed(data['faces'])])
 
     engine.llm_prompter = Mock(side_effect=predict)
     engine.llm_prompter.process.side_effect = predict
@@ -914,7 +914,7 @@ def test_later_page_direct_preparation_and_processing_preserve_original_indices(
 
     def predict(data, images, response_model, interactions=None):
         requests.append(data)
-        return FaceAssignmentResult(name_in_text=None, name_normalized=None) if mode == 'single' else BatchFaceAssignmentResult(faces=[])
+        return FaceAssignmentResult(name_in_text=None, name_normalized=None, **person_fields()) if mode == 'single' else BatchFaceAssignmentResult(faces=[])
 
     engine.llm_prompter = Mock(side_effect=predict)
     engine.llm_prompter.process.side_effect = predict
@@ -963,7 +963,7 @@ def test_noncontiguous_caption_lines_in_all_engine_modes(tmp_path, mode, legacy)
 
     def predict(data, images, response_model, interactions=None):
         requests.append(data)
-        return FaceAssignmentResult(name_in_text=None, name_normalized=None) if mode == 'single' else BatchFaceAssignmentResult(faces=[])
+        return FaceAssignmentResult(name_in_text=None, name_normalized=None, **person_fields()) if mode == 'single' else BatchFaceAssignmentResult(faces=[])
 
     engine.llm_prompter = Mock(side_effect=predict)
     engine.llm_prompter.process.side_effect = predict
@@ -1047,3 +1047,34 @@ def test_caption_view_retains_region_reading_order_offsets_and_dehyphenation():
     assert [(record['start'], record['end']) for record in records] == [(6, len(first.transcription)), (0, 3)]
     assert m.source_spans is spans
     assert [r.lines[0].transcription for r in p.regions] == [last.transcription, article.transcription, first.transcription]
+
+
+@pytest.mark.parametrize('mode', ['single', 'sequential'])
+def test_unusable_optional_date_does_not_discard_face_assignments(tmp_path, mode):
+    from people_gator.engines.face_assignment import BatchFaceAssignmentResult, FaceAssignmentResult
+
+    doc, _, faces = batch_ordering_document([(0, 20, 10, 30), (30, 20, 40, 30)])
+    engine = make_engine(tmp_path, mode)
+    first = dict(name_in_text='Jan Novák', name_normalized='Jan Novák',
+                 **person_fields(surname='Novák', birth_date='1875-03-12', death_date='1874-06-14'))
+    second = dict(name_in_text='Anna Nováková', name_normalized='Anna Nováková',
+                  **person_fields(surname='Nováková', birth_date='1876-06-03'))
+    if mode == 'single':
+        engine.llm_prompter = Mock(side_effect=[FaceAssignmentResult(**first), FaceAssignmentResult(**second)])
+    else:
+        def predict(data, **options):
+            return BatchFaceAssignmentResult(faces=[
+                dict(record, id=face['id'], coordinates=face['coordinates'])
+                for face, record in zip(data['faces'], (first, second))
+            ])
+
+        engine.llm_prompter = Mock()
+        engine.llm_prompter.process.side_effect = predict
+
+    engine.process_document(doc)
+
+    first_identity, second_identity = [face.face_metadata.page_identity.identity for face in faces]
+    assert (first_identity.name, first_identity.person_attributes()) == ('Jan Novák', {'surname': 'Novák'})
+    assert (second_identity.name, second_identity.surname, second_identity.birth_date) == (
+        'Anna Nováková', 'Nováková', '1876-06-03',
+    )

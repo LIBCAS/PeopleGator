@@ -11,3 +11,5 @@ peoplegator_xml_prefix = "pg"
 
 page_xml_namespace = "http://schema.primaresearch.org/PAGE/gts/pagecontent/2019-07-15"
 page_xml_prefix = "pc"
+
+PERSON_ATTRIBUTE_FIELDS = frozenset({"first_name", "middle_names", "surname", "birth_date", "death_date"})

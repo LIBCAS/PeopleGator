@@ -1,3 +1,4 @@
+from datetime import date
 import os
 import cv2
 import json
@@ -13,6 +14,33 @@ from shapely.geometry import Polygon
 
 
 logger = logging.getLogger(__name__)
+
+
+def without_unusable_life_dates(attributes: dict[str, str]) -> dict[str, str]:
+    """Copy known person attributes, omitting unusable or contradictory life dates.
+
+    Args:
+        attributes: Structured person attributes with unknown values already omitted.
+    """
+    supported = attributes.copy()
+    for field in ('birth_date', 'death_date'):
+        value = supported.get(field)
+        if value is None:
+            continue
+        try:
+            canonical = date.fromisoformat(value).isoformat()
+        except ValueError:
+            del supported[field]
+            continue
+        if canonical != value:
+            del supported[field]
+
+    birth_date = supported.get('birth_date')
+    death_date = supported.get('death_date')
+    if birth_date is not None and death_date is not None and death_date < birth_date:
+        del supported['birth_date']
+        del supported['death_date']
+    return supported
 
 
 def compose_path(file_path, reference_path):

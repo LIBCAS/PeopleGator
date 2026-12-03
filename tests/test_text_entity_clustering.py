@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from processing_fixtures import mention_fields, responses_result
+from processing_fixtures import mention_fields, person_fields, responses_result
 
 
 @pytest.fixture(autouse=True)
@@ -46,7 +46,7 @@ def document(*pages):
 
 def cluster(indices, name='Karel Čapek', **options):
     return {'name': name, 'short_description': 'spisovatel', 'long_description': None,
-            'entity_indices': indices, **options}
+            'entity_indices': indices, **person_fields(), **options}
 
 
 def membership(doc):
@@ -388,7 +388,7 @@ def test_detection_then_clustering_parser_xml(format, engine, tmp_path, monkeypa
         seen.append(response_model)
         if response_model is TextEntityDetectionResult:
             return {'entities': [{'name': 'Karel Čapek', 'type': 'being', 'info': 'spisovatel',
-                'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'}]}]}
+                'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'}], **person_fields()}]}
         return {'clusters': [cluster([1, 2])]}
     monkeypatch.setattr(LLMPrompter, '__call__', predict)
     parser = DocumentParser(config, 'cpu', str(tmp_path))
@@ -513,3 +513,19 @@ def test_failed_response_on_later_group_preserves_original_cluster_list(engine, 
     assert 'singletons' not in caplog.text
     assert 'Text clustering completed' not in caplog.text
     assert not any(value in caplog.text for value in ['Ada', 'Karel', 'private-key'])
+
+
+def test_unusable_optional_date_does_not_discard_valid_partition(engine):
+    first, second = mention('K. Čapek', 'Karel Čapek'), mention()
+    doc = document([first, second])
+    clustering = engine()
+    clustering.llm_prompter = Mock(return_value={'clusters': [
+        cluster([1, 2], surname='Čapek', birth_date='1890-01-09', death_date='1938-02-30'),
+    ]})
+
+    clustering.process_document(doc)
+
+    resolved, = doc.text_entity_clusters
+    assert resolved.text_entities == [first, second]
+    assert resolved.name == 'Karel Čapek'
+    assert resolved.person_attributes == {'surname': 'Čapek', 'birth_date': '1890-01-09'}

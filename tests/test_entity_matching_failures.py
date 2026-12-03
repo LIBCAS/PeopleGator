@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from processing_fixtures import responses_result
+from processing_fixtures import person_fields, responses_result
 
 from test_entity_matching import (
     engine, processing_only, add_cluster, candidate, decision, document, face,
@@ -32,7 +32,7 @@ def test_unit_12_safe_validation_reason_and_later_success(engine, caplog, bad, e
     later_hit = dict(hit, entity_id='existing', entity_type='person')
     engine.db_api_service.search_entities.side_effect = [{'items': [hit]}, {'items': [later_hit]}]
     engine.db_api_service.get_entity_info.side_effect = [hit, later_hit]
-    payload = dict(action='select', source_is_person=True, item_id=0,
+    payload = dict(**person_fields(), action='select', source_is_person=True, item_id=0,
                    name=hit['name'], reason='private-reason OCR caption',
                    short_description='Český spisovatel.', description='Karel Čapek byl český spisovatel.')
     engine.llm_prompter.side_effect = [dict(payload, **bad), dict(payload)]
@@ -217,7 +217,7 @@ def test_parse_folder_exports_failed_face_diagnostics_and_normal_outputs(
     db.search_entities.return_value = {'items': [hit]}
     db.get_entity_info.return_value = hit
     monkeypatch.setattr(document_parser, 'DatabaseApiService', Mock(return_value=db))
-    valid = dict(action='select', source_is_person=True, item_id=0, name=hit['name'], reason='private-reason',
+    valid = dict(**person_fields(), action='select', source_is_person=True, item_id=0, name=hit['name'], reason='private-reason',
                  short_description='Český spisovatel.', description='Karel Čapek byl český spisovatel.')
     invalid = dict(valid, name='private-mismatched-name')
     raw = json.dumps(invalid, ensure_ascii=False) if failure == 'selection' else '{private-malformed-response'
