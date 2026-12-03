@@ -71,6 +71,21 @@ def processing_log_filter(record):
     )
 
 
+def route_ultralytics_record(record):
+    """Send eligible Ultralytics records through the processing handlers.
+
+    Args:
+        record: Log record submitted to the Ultralytics logger.
+
+    Returns:
+        False to prevent its own stdout handler from emitting the record.
+    """
+    root_logger = logging.getLogger()
+    if record.levelno >= logging.WARNING and root_logger.isEnabledFor(record.levelno):
+        root_logger.handle(record)
+    return False
+
+
 def setup_logging(console_logging_level="WARNING", file_logging_level="DEBUG", log_file_path=None):
     """Configure the processing CLI's stderr and optional file destinations.
 
@@ -108,8 +123,8 @@ def setup_logging(console_logging_level="WARNING", file_logging_level="DEBUG", l
         root_logger.addHandler(handler)
     root_logger.setLevel(min(handler.level for _, handler in handlers))
 
-    # Ultralytics has its own handler, including during its import by the parser.
-    logging.getLogger("ultralytics").addFilter(processing_log_filter)
+    # Install the filter before the parser imports Ultralytics and it adds its stdout handler.
+    logging.getLogger("ultralytics").addFilter(route_ultralytics_record)
 
     logger.info("Logging initialized")
 

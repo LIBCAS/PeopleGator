@@ -5,6 +5,7 @@ import importlib
 import json
 import logging
 import re
+import subprocess
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -106,6 +107,43 @@ def test_processing_destinations_append_and_reinitialization(processing_cli, exi
     assert "console after disabling file logging" in capsys.readouterr().err
     assert path.read_text(encoding="utf-8") == contents
     assert not any(isinstance(handler, logging.FileHandler) for handler in logging.getLogger().handlers)
+
+
+def test_ultralytics_logs_follow_processing_destinations(runtime_mode, tmp_path, monkeypatch):
+    if runtime_mode == "client":
+        pytest.skip("Processing stack is outside client-only mode")
+    monkeypatch.setenv("YOLO_CONFIG_DIR", str(tmp_path / "ultralytics"))
+    monkeypatch.setenv("YOLO_VERBOSE", "True")
+    log_path = tmp_path / "processing.log"
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import logging
+import sys
+from user_scripts.parse_folder import setup_logging
+
+setup_logging(console_logging_level="ERROR", log_file_path=sys.argv[1])
+from ultralytics.utils import LOGGER
+
+# Ultralytics installs its own stdout handler during import.
+assert not LOGGER.propagate
+assert any(handler.stream is sys.stdout for handler in LOGGER.handlers)
+LOGGER.setLevel(logging.DEBUG)
+for level in ("DEBUG", "INFO", "WARNING", "ERROR"):
+    LOGGER.log(logging.getLevelName(level), "Ultralytics probe %s", level)
+""", str(log_path)],
+        capture_output=True, text=True,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == ""
+    contents = log_path.read_text(encoding="utf-8")
+    assert contents.count(":ultralytics]: Ultralytics probe WARNING") == 1
+    assert contents.count(":ultralytics]: Ultralytics probe ERROR") == 1
+    assert result.stderr.count(":ultralytics]: Ultralytics probe ERROR") == 1
+    assert "Ultralytics probe WARNING" not in result.stderr
+    for level in ("DEBUG", "INFO"):
+        assert f"Ultralytics probe {level}" not in contents
+        assert f"Ultralytics probe {level}" not in result.stderr
 
 
 @pytest.mark.parametrize("source", ["default", "ini", "cli"])
