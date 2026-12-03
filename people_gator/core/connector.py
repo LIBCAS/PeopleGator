@@ -35,7 +35,7 @@ def refresh_token(func):
             logger.error("HTTP operation %s failed (%s)", func.__name__, type(exc).__name__)
             raise
         if response.status_code == 401:
-            logger.info("Access token expired, refreshing token...")
+            logger.debug("HTTP operation %s returned 401; refreshing authentication before retry", func.__name__)
             self.refresh()
             response = func(self, *args, **kwargs)
 
@@ -169,7 +169,7 @@ class Connector:
         response = self.session.post(self.login_route, data=login_data)
 
         if response.status_code != 200:
-            logger.error("Authentication request failed (HTTP %s)", response.status_code)
+            logger.error("Authentication login POST rejected (HTTP %s; expected 200)", response.status_code)
             raise AuthenticationError(f"Login failed with status code {response.status_code}: {response.text}")
 
         response_data = response.json()
@@ -195,7 +195,7 @@ class Connector:
         response = self.session.post(self.refresh_route, data=refresh_data)
 
         if response.status_code != 200:
-            logger.error("Authentication request failed (HTTP %s)", response.status_code)
+            logger.error("Authentication refresh POST rejected (HTTP %s; expected 200)", response.status_code)
             raise AuthenticationError(f"Token refresh failed with status code {response.status_code}: {response.text}")
 
         response_data = response.json()

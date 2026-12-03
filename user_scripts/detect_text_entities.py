@@ -71,13 +71,16 @@ def load_detector(config_path):
                 if section.startswith('ENGINE_') and
                 config[section].get('METHOD') == 'TEXT_ENTITY_DETECTION']
     if len(sections) != 1:
+        logger.error('Error: expected exactly one configured text detector; found %d', len(sections))
         raise InputError('Configuration must contain exactly one [ENGINE_*] section '
                          f'with METHOD = TEXT_ENTITY_DETECTION; found {len(sections)}.')
     try:
         detector = engine_factory(config[sections[0]], config_path=str(config_path.parent), device='cpu')
     except LLMPromptConfigurationError as exc:
+        logger.error('Error: text detector prompt configuration is invalid; check PROMPT_TEMPLATE_PATH')
         raise InputError(str(exc)) from None
     if detector is None:
+        logger.error('Error: TEXT_ENTITY_DETECTION is unavailable in the loaded PeopleGator package')
         raise InputError('TEXT_ENTITY_DETECTION is unavailable in the loaded PeopleGator package; '
                          'use a checkout or installation containing that engine.')
     return detector
@@ -96,25 +99,30 @@ def load_document(directory, alto, metadata_path=None):
 
     directory = Path(directory)
     if not directory.is_dir():
+        logger.error('Error: input XML path must be an existing directory')
         raise InputError('Input XML path must be an existing directory.')
     files = [path for path in directory.iterdir() if path.name.lower().endswith('.xml')]
     if not files:
+        logger.error('Error: input directory contains no XML files')
         raise InputError('Input directory contains no XML files.')
     expected = 'alto' if alto else 'PcGts'
     for path in files:
         try:
             root = etree.parse(str(path), etree.XMLParser(resolve_entities=False, no_network=True)).getroot()
             if etree.QName(root).localname != expected or not root.xpath(".//*[local-name()='Page']"):
+                logger.error('Error: input XML must contain a %s root and a Page element', expected)
                 raise InputError(f'Input XML must contain a {expected} root and a Page element.')
         except InputError:
             raise
         except Exception as exc:
+            logger.error('Error: cannot read input XML (%s)', type(exc).__name__)
             raise InputError(f'Cannot read input XML file {path.name!r} ({type(exc).__name__}).') from None
     try:
         return PeopleGatorDocument(alto_xmls_dir=str(directory) if alto else None,
                                    page_xmls_dir=None if alto else str(directory),
                                    metadata_path=metadata_path)
     except PageOrderError as exc:
+        logger.error('Error: invalid XML page order; check for unique source stems and a complete metadata page_order')
         raise InputError(str(exc)) from None
 
 
@@ -214,7 +222,7 @@ def main(argv=None):
         else:
             sys.stdout.write(readable_result(result))
     except InputError as exc:
-        logger.error('Error: %s', exc)
+        logger.debug('%s stopped after input validation (%s)', stage, type(exc).__name__)
         return 1
     except Exception as exc:
         # Exception messages from providers/XML/config parsing can expose private data.

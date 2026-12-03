@@ -198,15 +198,18 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
             result = TextEntityClusteringResult.model_validate(result)
             indices = [i for c in result.clusters for i in c.entity_indices]
             if sorted(indices) != list(range(1, len(mentions) + 1)):
+                self.logger.debug('Rejected text clustering partition: Partition must cover each request record exactly once')
                 raise ValueError('Partition must cover each request record exactly once')
             clusters = []
             for resolved in result.clusters:
                 if not resolved.entity_indices:
+                    self.logger.debug('Rejected text clustering partition: Empty cluster')
                     raise ValueError('Empty cluster')
                 members = [mentions[i - 1] for i in sorted(resolved.entity_indices)]
                 observed = {_normalized_name(n) for m in members for n in _names(m)}
                 name_key = _normalized_name(resolved.name)
                 if not name_key or name_key not in observed:
+                    self.logger.debug('Rejected text clustering partition: Unsupported cluster name')
                     raise ValueError('Unsupported cluster name')
                 clusters.append(PeopleGatorTextEntityCluster(
                     members, name=resolved.name,

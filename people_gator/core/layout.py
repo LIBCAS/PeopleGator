@@ -1693,7 +1693,8 @@ def pagexml_load_text_entities(page_layout, page_tree):
         try:
             page_layout.text_entities.append(pagexml_text_mention(parts))
         except (ValueError, KeyError):
-            logger.warning("PAGE %s: could not load complete text mention %s", page_layout.id, mention_id)
+            logger.warning("PAGE %s: could not load complete text mention from %d fragments; skipping occurrence",
+                           page_layout.id, len(parts))
 
 
 def pagexml_text_mention(parts):

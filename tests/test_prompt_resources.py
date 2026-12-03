@@ -354,7 +354,12 @@ def test_matching_resource_structured_evidence_and_typed_decisions(
 
 
 @pytest.mark.parametrize('action', ['select', 'create'])
-def test_matching_retries_empty_descriptions_when_evidence_exists(action, resource_engine, monkeypatch):
+@pytest.mark.parametrize('failure, reason', [
+    ('descriptions', 'Both consolidated descriptions are required when descriptive evidence exists'),
+    ('action', 'Creation cannot select an existing candidate'),
+])
+def test_matching_retries_local_validation_with_safe_diagnostics(
+        action, failure, reason, resource_engine, monkeypatch, caplog):
     from people_gator.engines import llm
 
     engine = resource_engine('ENTITY_MATCHING')
@@ -364,18 +369,25 @@ def test_matching_retries_empty_descriptions_when_evidence_exists(action, resour
     empty = dict(action=action, source_is_person=True, item_id=0 if candidates else None,
                  name=name, reason='Supplied evidence supports this decision.', short_description=' ', description='')
     consolidated = dict(empty, short_description='Český spisovatel.', description='Karel Čapek byl český spisovatel.')
+    invalid = empty if failure == 'descriptions' else dict(consolidated, action='create', item_id=0)
     create = Mock(side_effect=[
         responses_result(status='completed', output_text=json.dumps(payload))
-        for payload in (empty, consolidated)
+        for payload in (invalid, consolidated)
     ])
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
     interactions = []
 
-    result = engine.match_entity(name, source, candidates, interactions=interactions)
+    with caplog.at_level(logging.DEBUG):
+        result = engine.match_entity(name, source, candidates, interactions=interactions)
 
     assert result.model_dump() == consolidated
     assert create.call_count == len(interactions) == 2
-    assert [json.loads(record['response']) for record in interactions] == [empty, consolidated]
+    assert [json.loads(record['response']) for record in interactions] == [invalid, consolidated]
+    assert create.call_args_list[0] == create.call_args_list[1]
+    assert 'LLM attempt 1/3: response schema validation failed (schema=MatchingResponse' in caplog.text
+    assert reason in caplog.text
+    assert name not in caplog.text
+    assert 'Czech writer' not in caplog.text
 
 
 @pytest.mark.parametrize('xml_format', ['alto', 'page'])

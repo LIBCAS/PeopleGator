@@ -175,27 +175,29 @@ def import_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
         db_api_service: Optional authenticated PeopleGatorApp client.
     """
     if document.library is None:
-        logger.error("Document library is not specified, cannot import from PeopleGator App")
+        logger.error("Document %s: app import stopped; library is missing", document.id)
         return document
 
     if document.id is None:
-        logger.error("Document ID is not specified, cannot import from PeopleGator App")
+        logger.error("Library %s: app import stopped; document ID is missing", document.library)
         return document
 
     db_document = db_api_service.get_document_info(document.id, library=document.library)
     if not db_document:
-        logger.error("Failed to get document info from PeopleGator App")
+        logger.error("Document %s: app import stopped; document lookup returned no usable record", document.id)
         return document
 
     for page_layout in document.page_layouts:
         db_page = db_api_service.get_page_info(document.id, page_layout.id, library=document.library)
         if not db_page:
-            logger.error('Failed to get page info for page %s from PeopleGator App', page_layout.id)
+            logger.warning("Document %s page %s: app import skipped; page lookup returned no usable record",
+                           document.id, page_layout.id)
             continue
 
         db_faces = db_api_service.get_faces_for_page(db_page['source_id'])
         if db_faces is None:
-            logger.error('Failed to get faces for page %s from PeopleGator App', page_layout.id)
+            logger.warning("Document %s page %s: app import skipped; face retrieval failed",
+                           document.id, page_layout.id)
             continue
 
         for db_face in db_faces['items']:
@@ -203,11 +205,13 @@ def import_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
             if db_face["entity_id"] is not None:
                 db_entity = db_api_service.get_entity_info(db_face["entity_id"])
                 if not db_entity:
-                    logger.error('Failed to get entity info for entity %s from PeopleGator App', db_face['entity_id'])
+                    logger.warning("Document %s page %s: app face import skipped; linked entity lookup returned no usable record",
+                                   document.id, page_layout.id)
                     continue
 
             face_region = PeopleGatorFaceRegionLayout.from_app_dict(db_face, db_entity, page_layout)
             page_layout.regions.append(face_region)
+            logger.debug("Document %s page %s: imported face %s", document.id, page_layout.id, face_region.id)
 
     logger.info("Finished import operations for document %s", document.id)
     return document
@@ -230,30 +234,30 @@ def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
             defaults to False. Existing text mentions are not deleted.
     """
     if document.library is None:
-        logger.error("Document library is not specified, cannot export to PeopleGator App")
+        logger.error("Document %s: app export stopped; library is missing", document.id)
         return
 
     if document.id is None:
-        logger.error("Document ID is not specified, cannot export to PeopleGator App")
+        logger.error("Library %s: app export stopped; document ID is missing", document.library)
         return
 
     if document.name is None:
-        logger.error("Document name is not specified, cannot export to PeopleGator App")
+        logger.error("Document %s: app export stopped; document name is missing", document.id)
         return
 
     db_document = db_api_service.get_document_info(document.id, library=document.library)
     if not db_document:
-        logger.info('Document %s does not exist in PeopleGator App, creating new document', document.id)
+        logger.info("Document %s: app lookup returned no usable record; attempting creation", document.id)
         db_document = db_api_service.create_document(document.id, document.name, library=document.library)
         if not db_document:
-            logger.error('Failed to create document %s in PeopleGator App', document.id)
+            logger.error("Document %s: app export stopped; document creation returned no usable record", document.id)
             return
     else:
         if drop_existing_annotations:
             logger.info('Dropping existing annotations for document %s in PeopleGator App', document.id)
             result = db_api_service.delete_document_annotations(document.id, library=document.library)
             if not result:
-                logger.error('Failed to drop existing annotations for document %s in PeopleGator App', document.id)
+                logger.warning("Document %s: app annotation deletion failed; continuing export", document.id)
 
     try:
         face_models = db_api_service.get_face_models(response_model=FaceModelListResponse)
@@ -269,14 +273,16 @@ def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
     for page_number, (page_image, page_layout) in enumerate(document.pages_iterator(), start=1):
         db_page = db_api_service.get_page_info(document.id, page_layout.id, library=document.library)
         if not db_page:
-            logger.debug('Page %s does not exist in PeopleGator App, creating new page', page_layout.id)
+            logger.debug("Document %s page %s: app lookup returned no usable record; attempting creation",
+                         document.id, page_layout.id)
             db_page = db_api_service.create_page(
                 page_layout.id, document.id, library=document.library, page_number=page_number)
             if not db_page:
-                logger.error('Failed to create page %s in PeopleGator App', page_layout.id)
+                logger.warning("Document %s page %s: app creation returned no usable record; skipping page",
+                               document.id, page_layout.id)
                 continue
         else:
-            logger.debug('Page %s already exists in PeopleGator App, updating existing page', page_layout.id)
+            logger.debug("Document %s page %s: using the existing app page for export", document.id, page_layout.id)
 
         for face_region in page_layout.faces:
             metadata = face_region.face_metadata
@@ -293,16 +299,18 @@ def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
                     if db_entity is None:
                         db_entity = db_api_service.put_person_entity(face_entity_id, identity)
                     if db_entity is None:
-                        logger.error('Failed to resolve entity %s for face %s on page %s',
-                                     face_entity_id, face_region.id, page_layout.id)
+                        logger.warning("Failed to resolve entity %s for document %s page %s face %s; skipping face export",
+                                       face_entity_id, document.id, page_layout.id, face_region.id)
                         continue
 
             db_face = db_api_service.create_face(
                 face_region, db_page["source_id"], accepted_face_models=accepted_face_models)
             if not db_face:
-                logger.error('Failed to create face %s in PeopleGator App', face_region.id)
+                logger.warning("Document %s page %s: failed to create app face %s; continuing export",
+                               document.id, page_layout.id, face_region.id)
             else:
-                logger.debug("Created face %s in PeopleGatorApp", face_region.id)
+                logger.debug("Created face %s in PeopleGatorApp for document %s page %s",
+                             face_region.id, document.id, page_layout.id)
 
         exported_mentions = skipped_mentions = failed_mentions = 0
         for mention in page_layout.text_entities:
@@ -311,15 +319,21 @@ def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
             entity_id = identity.peoplegator_id if identity is not None else None
             if not isinstance(mention.name, str) or not mention.name.strip():
                 skipped_mentions += 1
+                logger.debug("Document %s page %s: text mention #%d skipped; recorded name is missing",
+                             document.id, page_layout.id, exported_mentions + failed_mentions + skipped_mentions)
                 continue
             if entity_id is not None:
                 if not isinstance(entity_id, str):
                     skipped_mentions += 1
+                    logger.debug("Document %s page %s: text mention #%d skipped; entity ID is not text",
+                                 document.id, page_layout.id, exported_mentions + failed_mentions + skipped_mentions)
                     continue
                 try:
                     UUID(entity_id)
                 except ValueError:
                     skipped_mentions += 1
+                    logger.debug("Document %s page %s: text mention #%d skipped; entity ID is not a UUID",
+                                 document.id, page_layout.id, exported_mentions + failed_mentions + skipped_mentions)
                     continue
 
             try:
@@ -328,11 +342,14 @@ def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
                     entity_id=entity_id, source_id=db_page['source_id'])
             except Exception as exc:
                 failed_mentions += 1
-                logger.warning('Page %s: text mention export failed (%s)', page_layout.id, type(exc).__name__)
+                logger.warning("Document %s page %s: text mention #%d export failed (%s); continuing",
+                               document.id, page_layout.id, exported_mentions + failed_mentions + skipped_mentions,
+                               type(exc).__name__)
                 continue
             if db_mention is None:
                 failed_mentions += 1
-                logger.warning('Page %s: text mention export failed; no valid create response', page_layout.id)
+                logger.warning("Document %s page %s: text mention #%d export failed; no valid create response; continuing",
+                               document.id, page_layout.id, exported_mentions + failed_mentions + skipped_mentions)
             else:
                 exported_mentions += 1
         if skipped_mentions:
@@ -343,13 +360,15 @@ def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
 
         result = db_api_service.put_page_image(page_image, db_page['source_id'])
         if not result:
-            logger.error('Failed to upload page image for page %s in PeopleGator App', page_layout.id)
+            logger.warning("Document %s page %s: app image upload failed; attempting layout upload",
+                           document.id, page_layout.id)
         else:
             logger.debug('Uploaded page image for page %s in PeopleGator App', page_layout.id)
 
         result = db_api_service.put_page_layout(page_layout.to_app_dict(), db_page['source_id'])
         if not result:
-            logger.error('Failed to upload page layout for page %s in PeopleGator App', page_layout.id)
+            logger.warning("Document %s page %s: app layout upload failed; continuing export",
+                           document.id, page_layout.id)
         else:
             logger.debug('Uploaded page layout for page %s in PeopleGator App', page_layout.id)
 

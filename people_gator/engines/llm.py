@@ -212,12 +212,12 @@ class LLMPrompter:
                         if raise_on_failure:
                             raise LLMRequestError('LLM output allowance exhausted')
                         return None
-                    logger.warning("LLM attempt %d/%d returned an incomplete response; retrying",
+                    logger.warning("LLM attempt %d/%d returned an incomplete response",
                                    attempt + 1, max_attempts)
                     continue
                 if status != "completed":
                     result = None
-                    logger.warning("LLM attempt %d/%d returned a non-completed response; retrying",
+                    logger.warning("LLM attempt %d/%d returned a non-completed response",
                                    attempt + 1, max_attempts)
                     continue
                 decode_stage = "model output decoding"
@@ -247,11 +247,15 @@ class LLMPrompter:
 
             except (ValidationError, PydanticValidationError) as e:
                 failure_type = LLMResponseError
-                logger.warning("LLM attempt %d/%d: response schema validation failed (%s)", attempt + 1, max_attempts, type(e).__name__)
+                logger.warning("LLM attempt %d/%d: response schema validation failed (schema=%s, %s)",
+                               attempt + 1, max_attempts,
+                               request_args.get("text", {}).get("format", {}).get("name", "unspecified"),
+                               type(e).__name__)
                 continue
 
             except Exception as e:
-                logger.warning("LLM attempt %d/%d failed (%s)", attempt + 1, max_attempts, type(e).__name__)
+                logger.warning("LLM attempt %d/%d request or response handling failed (%s)",
+                               attempt + 1, max_attempts, type(e).__name__)
                 continue
 
             validated = True

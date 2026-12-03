@@ -144,8 +144,10 @@ class PeopleGatorWorker(DocWorkerWrapper):
                 with open(meta_file, encoding="utf-8") as stream:
                     metadata = json.load(stream)
             except (json.JSONDecodeError, UnicodeDecodeError):
+                logger.debug("Job %s: delivered metadata is not valid UTF-8 JSON", job.id)
                 raise ValueError("Delivered metadata must contain valid UTF-8 JSON.") from None
             if not isinstance(metadata, dict):
+                logger.debug("Job %s: delivered metadata is not a JSON object", job.id)
                 raise ValueError("Delivered metadata JSON must be an object.")
             if "page_order" in metadata:
                 return meta_file
@@ -155,9 +157,11 @@ class PeopleGatorWorker(DocWorkerWrapper):
         page_order = []
         for image in sorted(job.images, key=lambda image: image.order):
             if image.order in order_values:
+                logger.debug("Job %s: duplicate DocAPI image order", job.id)
                 raise ValueError(f"DocAPI images have duplicate order value {image.order}.")
             stem = os.path.splitext(image.name)[0]
             if stem in stems:
+                logger.debug("Job %s: duplicate DocAPI image filename stems", job.id)
                 raise ValueError("DocAPI images have duplicate filename stems; use distinct image names.")
             order_values.add(image.order)
             stems.add(stem)
@@ -199,6 +203,7 @@ class PeopleGatorWorker(DocWorkerWrapper):
         config_path = os.path.join(engine_dir, "config.ini")
 
         if job.alto_required and job.page_required:
+            logger.error("Job %s: subprocess launch skipped; ALTO and PAGE inputs are mutually exclusive", job_id)
             raise ValueError("ALTO and PAGE XML inputs are mutually exclusive")
 
         try:
@@ -209,7 +214,8 @@ class PeopleGatorWorker(DocWorkerWrapper):
             else:
                 detail = str(exc)
             message = f"Cannot prepare metadata for job {job_id}. {detail}"
-            logger.error("%s", message)
+            logger.error("Cannot prepare metadata for job %s (%s); subprocess launch skipped",
+                         job_id, type(exc).__name__)
             return WorkerResponse.fail(message)
 
         engine_settings = job.engine_settings if job.engine_settings else {}

@@ -513,6 +513,7 @@ def test_import_export_keeps_app_contract(processing, monkeypatch, caplog):
     assert service.put_page_image.call_args.args[0] is image
     service.put_page_layout.assert_called_once_with(page.to_app_dict(), "page-source")
     assert "private-document-title" not in caplog.text
+    assert "Document doc1 page P1: imported face face1" in caplog.text
     assert "Finished import operations for document doc1" in caplog.text
     assert "Finished export operations for document doc1" in caplog.text
 
@@ -593,7 +594,7 @@ def test_database_lookup_not_found_is_debug(processing, caplog):
     service.connector.get.return_value = SimpleNamespace(status_code=404)
     with caplog.at_level(logging.DEBUG):
         assert service.get_document_info("doc1", "library1") is None
-    assert "get_document_info failed (HTTP 404)" in caplog.text
+    assert "get_document_info lookup returned no usable record (HTTP 404" in caplog.text
     assert all(record.levelno == logging.DEBUG for record in caplog.records)
 
 
@@ -665,3 +666,43 @@ def test_entity_merge_progress_at_info(processing, monkeypatch, caplog, page_cou
         )
     for private in ("secret-key", "private-title", "private-name", "private-description", "page-0"):
         assert private not in caplog.text
+
+
+def test_database_rejection_context_omits_route_override_and_body(processing, caplog):
+    from people_gator.core.db import DatabaseApiService
+
+    service = object.__new__(DatabaseApiService)
+    service.api_url = "https://example.invalid"
+    service.connector = Mock()
+    response = Mock(status_code=422, text="private-server-body")
+    service.connector.post.return_value = response
+    route = "https://private-url@example.invalid/private-path?api_key=private-token"
+    with caplog.at_level(logging.DEBUG):
+        assert service.create_document("doc-1", "private-title", "archive", route=route) is None
+
+    service.connector.post.assert_called_once_with(
+        route, json={"document_id": "doc-1", "name": "private-title", "library": "archive"})
+    response.json.assert_not_called()
+    assert "create_document failed (HTTP 422); expected 201 [POST documents endpoint]" in caplog.text
+    assert "for document doc-1 in library archive" in caplog.text
+    assert "/api/v1/documents" not in caplog.text
+    assert "private-" not in caplog.text
+
+
+def test_database_invalid_json_logs_operation_and_preserves_exception(processing, caplog):
+    from people_gator.core.db import DatabaseApiService
+
+    service = object.__new__(DatabaseApiService)
+    service.api_url = "https://example.invalid"
+    service.connector = Mock()
+    failure = ValueError("private-response")
+    response = Mock(status_code=200)
+    response.json.side_effect = failure
+    service.connector.get.return_value = response
+    with caplog.at_level(logging.DEBUG), pytest.raises(ValueError) as caught:
+        service.get_page_info("doc-1", "page-2", "archive")
+    assert caught.value is failure
+    assert service.connector.get.call_count == 1
+    assert "get_page_info: invalid JSON response (HTTP 200) [GET pages endpoint]" in caplog.text
+    assert "for page page-2 of document doc-1" in caplog.text
+    assert "private-response" not in caplog.text

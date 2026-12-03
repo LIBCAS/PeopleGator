@@ -392,6 +392,8 @@ def test_failed_mention_does_not_stop_other_mentions_faces_or_uploads(document, 
         export_document(document, service)
     assert api.connector.post.call_count == 2
     assert 'exported 1 text mentions; 1 failed; 1 skipped' in caplog.text
+    assert 'page archive-page-0: text mention #1 export failed' in caplog.text
+    assert 'page archive-page-0: text mention #2 skipped; recorded name is missing' in caplog.text
     assert PRIVATE not in caplog.text
     service.create_face.assert_called_once_with(face, SOURCES[1], accepted_face_models=None)
     assert service.put_page_image.call_count == service.put_page_layout.call_count == 2

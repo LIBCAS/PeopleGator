@@ -143,7 +143,7 @@ def test_installed_model_free_processing(tmp_path, runtime_mode, runner):
             cwd=tmp_path, text=True, capture_output=True,
         )
         assert result.returncode == 0, result.stdout + result.stderr
-        assert "Processing completed successfully." in result.stderr
+        assert "Processing completed." in result.stderr
         assert "Processing CLI initialized" not in result.stderr
         assert result.stdout == ""
     else:
@@ -169,7 +169,7 @@ job = Job.model_construct(
 class CapturedProcess(subprocess.Popen):
     def communicate(self):
         stdout, stderr = super().communicate()
-        assert 'Processing completed successfully.' in stderr
+        assert 'Processing completed.' in stderr
         assert 'Processing CLI initialized' not in stderr
         assert stdout == ''
         return stdout, stderr

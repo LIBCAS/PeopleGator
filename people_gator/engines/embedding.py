@@ -156,8 +156,10 @@ class FaceEmbeddingEngine(DocumentProcessingEngine):
                         aligned = self._align_opencv(page_image, points)
                     if aligned is not None:
                         return aligned
-                except (cv2.error, np.linalg.LinAlgError, OverflowError):
+                except (cv2.error, np.linalg.LinAlgError, OverflowError) as exc:
                     # An alignment failure uses the same bounding box for both methods.
+                    self.logger.debug("Face %s: landmark alignment failed (%s); using bounding box crop",
+                                      face.id, type(exc).__name__)
                     pass
 
         x_min, y_min, x_max, y_max = bounds
@@ -180,6 +182,7 @@ class FaceEmbeddingEngine(DocumentProcessingEngine):
             for face in faces:
                 image = self._face_image(page_image, face)
                 if image is None:
+                    self.logger.debug("Page %s face %s: skipping embedding because the crop is empty", page.id, face.id)
                     continue
 
                 rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)

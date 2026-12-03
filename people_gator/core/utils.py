@@ -48,7 +48,7 @@ def config_get_list(config, key, fallback=None, make_lowercase=False):
     try:
         value = json.loads(config[key])
     except json.decoder.JSONDecodeError as e:
-        logger.warning("Invalid JSON list in configuration key %s; using fallback", key)
+        logger.warning("Invalid JSON list in configuration key %s at character %d; using fallback", key, e.pos)
         return fallback
 
     if not isinstance(value, list):
