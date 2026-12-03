@@ -617,6 +617,10 @@ description grounded in the chunk, in the source language, or null; it is not a
 language code or an inferred biography. Mention names retain the OCR spelling;
 contexts must be contiguous source substrings containing the occurrence, with
 enough context to locate repeated names uniquely, including multiline evidence.
+The supplied prompt asks for standard capitalization, removal of titles, ranks
+and honorifics, and linguistically reliable citation forms in the canonical
+proposal. For example, it asks for `Jan Novák` as the proposal while preserving
+`JAN NOVÁK` as the OCR mention.
 These extractive instructions complement the source-mapping checks below.
 
 Models require strings without coercing numbers to text, nonblank names/evidence,
@@ -852,11 +856,12 @@ avoid facts outside the supplied evidence. Code contains no disambiguation
 wording.
 
 The checked-in template renders the pre-serialized string directly, without
-`tojson` double encoding. It copies a name from a member's canonical name or
-aliases, preferring a title-free form only when actually observed. Language
-preferences only break ties among observed, reliably recognizable variants; no
-language labels are required. Generated descriptive facts come from member
-`description` fields; OCR `context` is disambiguation evidence only. A singleton
+`tojson` double encoding. It copies the fullest appropriate name from a member's
+canonical name or aliases, preferring a supplied normalized canonical proposal
+over a raw OCR alias when suitable. Language preferences only break ties among
+observed, reliably recognizable variants, and require no language labels.
+Generated descriptive facts come from member `description` fields. The template
+uses OCR `context` for disambiguation only. A singleton
 in an LLM-proposed partition copies its description into both description fields
 (or null if absent). An isolated component bypasses the LLM, retaining its
 original description with `short_description=None`.
