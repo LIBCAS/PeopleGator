@@ -684,10 +684,12 @@ invalid-envelope responses retry through `LLMPrompter`; unrecoverable failures r
 all chunks succeed, so failure leaves the document unchanged. Logs contain counts,
 positions and failure types, never OCR, names, response payloads or credentials.
 
-Text-mention ALTO/PAGE serialization remains follow-up work in #33. Detected
-occurrences can be sent through [app export](#text-mention-export) with or without
-a resolved app identity. Clustering and face cooperation are described below;
-XML export does not persist text detections.
+PeopleGator writes and reloads linked and unlinked
+[PAGE XML text mentions](OUTPUT_FORMATS.md#page-text-mentions), including their
+source spans and any page identity. Detected occurrences can also be sent
+through [app export](#text-mention-export) with or without a resolved app
+identity. ALTO XML text-mention support is tracked in
+[#94](https://github.com/LIBCAS/PeopleGator/issues/94).
 
 ### Standalone text-detection inspection CLI
 
@@ -1222,9 +1224,11 @@ the same app ID. No database-ID regrouping is performed.
 only, skips conflicting/unresolved clusters, preserves existing identity objects
 and allocates unique nonblank `person_text_*` / `MODS_PERSON_TEXT_*` IDs when a
 mention needs a wrapper. The optional subset argument supports focused propagation;
-XML export uses the same safe helper. Linked and unlinked mentions can use
-[app export](#text-mention-export). Full text XML serialization, import,
-cluster persistence and round-trip remain **step 7 of #33**.
+XML export uses the same safe helper. Individual linked and unlinked mentions
+can round-trip through [PAGE XML](OUTPUT_FORMATS.md#page-text-mentions) and can
+be sent through [app export](#text-mention-export). Document-level cluster
+persistence in XML and PeopleGatorApp remains follow-up work under
+[#33](https://github.com/LIBCAS/PeopleGator/issues/33).
 
 Successful units apply immediately. A recoverable candidate search/details,
 LLM request/decision or entity-create failure logs an error, leaves that unit's
