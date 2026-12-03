@@ -316,13 +316,11 @@ class DatabaseApiService:
             embeddings = []
             emitted_models = set()
             for embedding in face_region.embeddings:
-                model = embedding.processing_info.model
-                model_identifier = model
-                if model not in accepted_face_models and model == "gaunernst/vit_small_patch8_gap_112.cosface_ms1mv3":
-                    model_identifier = "vit_small_patch8_gap_112.cosface_ms1mv3"
+                model_identifier = embedding.processing_info.model
                 dimension = accepted_face_models.get(model_identifier)
                 if dimension is None:
-                    logger.warning("Face %s has an embedding from unsupported model %s", face_region.id, model)
+                    logger.warning("Face %s has an embedding from unsupported model %s",
+                                   face_region.id, model_identifier)
                     continue
                 vector = embedding.embedding
                 if len(vector) != dimension:
