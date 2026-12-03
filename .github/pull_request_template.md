@@ -38,7 +38,7 @@ write "None" when all work is complete. -->
 
 <!-- Author self-review; checked items do not replace an independent architectural PR review under AGENTS.md. -->
 
-- [ ] The changes stay within the issue's agreed scope.
+- [ ] The changes stay within the issue's agreed scope and approved requirement origins; for material compatibility changes (including hardcoded special cases, identifier translations, fallbacks and changed external request values), the supporting verified contract or explicit requester decision is identified in the PR where applicable, and the behavior belongs to the responsible component.
 - [ ] Every acceptance criterion has an outcome and supporting evidence.
 - [ ] Relevant processing tests ran successfully, or blockers are documented.
 - [ ] Applicable documentation and output contracts are updated.
