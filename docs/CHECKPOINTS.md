@@ -11,16 +11,18 @@ peoplegator --config config.ini --input-alto-path input/alto \
   --input-image-path input/images --processing-checkpoints processing-checkpoints
 ```
 
-After each successful engine, the parser writes a new stage directory under `DIR/<run>/<stage-number>-<engine-class>/`. Numbering starts at 0001. Each invocation that saves gets its own run directory. Each stage contains two files, written in this order.
+After each successful engine, the parser writes a new stage directory under `DIR/<run>/<stage-number>-<engine-class>/`. Numbering starts at 0001. Each invocation that saves, including a resumed run, gets its own run directory named `YYYY-MM-DD-HH-MM-SS_<uuid>`. The timestamp uses UTC and a 24-hour clock. Sorting by name orders these runs to second precision. The random UUID suffix distinguishes runs started within the same second.
+
+Each stage contains two files, written in this order.
 
 - `document.pkl` contains the complete document returned by the engine, including layouts, shared identities, prompts, linking receipts and any cached images. For both confirmed and uncertain entity creates, new receipts retain the descriptions submitted in the POST.
 - `checkpoint.json` contains the document ID, completed engine class, zero-based `last_completed` index and zero-based `next_step` index into the loaded engine list. Only `next_step` controls resume.
 
-Pass the stage directory or its `checkpoint.json`. A copied pair works on its own. For example, if the first engine was face detection, substitute its actual run directory below.
+Pass the stage directory or its `checkpoint.json`. A copied pair works on its own, and existing UUID-only run directories can still be used. For example, if the first engine was face detection, substitute its actual run directory below.
 
 ```bash
 peoplegator --config config.ini \
-  --resume-from-checkpoint 'processing-checkpoints/<run>/0001-FaceDetectionYoloEngine' \
+  --resume-from-checkpoint 'processing-checkpoints/2026-12-03-13-38-07_6c0dc6f0478f4e3a9c61491fa82b1234/0001-FaceDetectionYoloEngine' \
   --processing-checkpoints '' --output-alto-path recovered/alto
 ```
 

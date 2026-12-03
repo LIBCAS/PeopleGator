@@ -2,13 +2,15 @@
 
 from configparser import ConfigParser
 from copy import copy
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import pickle
+import re
 import shutil
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -91,6 +93,9 @@ def test_native_checkpoint_pair(tmp_path, fmt):
 def test_resume_with_current_settings_and_export(tmp_path, monkeypatch, checkpoint_index):
     from people_gator.core import document_parser
     from people_gator.core.layout import PeopleGatorDocument
+    from people_gator.core.services import DateTimeService
+    now = Mock(return_value=datetime(2026, 12, 3, 13, 38, 7, tzinfo=timezone.utc))
+    monkeypatch.setattr(DateTimeService, 'get_datetime_now', now)
     parser, engines, _ = pipeline(tmp_path, monkeypatch)
     parser.db_api_service = Mock()
     imported = PeopleGatorDocument(id='doc', name='imported')
@@ -105,30 +110,46 @@ def test_resume_with_current_settings_and_export(tmp_path, monkeypatch, checkpoi
     assert full.name == 'imported 0 1 2'
     paths = snapshots(tmp_path)
     assert len(paths) == 3
+    run_dir, = {path.parents[1] for path in paths}
+    assert re.fullmatch(r'2026-12-03-13-38-07_[0-9a-f]{32}', run_dir.name)
+    now.assert_called_once_with()
     for index, path in enumerate(paths):
+        assert path.parent.name == f'{index + 1:04d}-Mock'
         result, metadata = load_checkpoint(path)
         assert result.name == engines[index].process_document.call_args.args[0].name + f' {index}'
         assert metadata == {'next_step': index + 1, 'last_completed': index, 'engine': 'Mock', 'document_id': 'doc'}
-    copied = tmp_path / 'copied'
+    copied = tmp_path / '6c0dc6f0478f4e3a9c61491fa82b1234' / paths[checkpoint_index].parent.name
     shutil.copytree(paths[checkpoint_index].parent, copied)
     # Only the copied pair is available at the resume path.
     (tmp_path / 'snapshots').rename(tmp_path / 'archived')
     resumed, engines, config = pipeline(tmp_path, monkeypatch, model='revised', device='gpu')
     resumed.db_api_service = parser.db_api_service
     config['PARSE_FOLDER']['PROCESSING_CHECKPOINTS'] = str(tmp_path / 'resumed')
+    now.return_value = datetime(2026, 12, 3, 13, 38, 8, tzinfo=timezone.utc)
     restored = resumed.process_document(None, resume_from_checkpoint=copied, import_from_app=checkpoint_index == 0,
                                         export_to_app=True, drop_existing_annotations=True)
     assert restored.name == full.name
     assert app_import.call_count == 1
     app_export.assert_called_with(restored, parser.db_api_service, drop_existing_annotations=True)
     assert [engine.process_document.call_count for engine in engines] == [int(i > checkpoint_index) for i in range(3)]
-    assert len(list((tmp_path / 'resumed').rglob('checkpoint.json'))) == 2 - checkpoint_index
+    resumed_paths = sorted((tmp_path / 'resumed').rglob('checkpoint.json'))
+    assert len(resumed_paths) == 2 - checkpoint_index
+    if resumed_paths:
+        resumed_run_dir, = {path.parents[1] for path in resumed_paths}
+        assert re.fullmatch(r'2026-12-03-13-38-08_[0-9a-f]{32}', resumed_run_dir.name)
+        assert [path.parent.name for path in resumed_paths] == ['0002-Mock', '0003-Mock']
     assert not (tmp_path / 'snapshots').exists()
 
 
 def test_independent_runs_and_skipped_engine_sections(tmp_path, monkeypatch):
-    from people_gator.core import document_parser
+    from people_gator.core import document_parser, services
     from people_gator.core.layout import PeopleGatorDocument
+    earlier = datetime(2026, 12, 3, 13, 38, 7, 100000, tzinfo=timezone.utc)
+    later = datetime(2026, 12, 3, 13, 38, 8, tzinfo=timezone.utc)
+    same_second = earlier.replace(microsecond=900000)
+    clock = Mock()
+    clock.now.side_effect = [later, earlier, same_second]
+    monkeypatch.setattr(services, 'datetime', clock)
     config = ConfigParser()
     config.read_dict({'PARSE_FOLDER': {'PROCESSING_CHECKPOINTS': str(tmp_path / 'snapshots')},
                       'ENGINE_0': {}, 'ENGINE_1': {'METHOD': 'TEXT_ENTITY_DETECTION'}})
@@ -136,10 +157,18 @@ def test_independent_runs_and_skipped_engine_sections(tmp_path, monkeypatch):
     engine.process_document.side_effect = lambda doc: doc
     monkeypatch.setattr(document_parser, 'engine_factory', Mock(side_effect=[None, engine]))
     parser = document_parser.DocumentParser(config, 'cpu', str(tmp_path))
-    for name in ('first', 'second'):
+    for name in ('later', 'earlier', 'same second'):
         parser.process_document(PeopleGatorDocument(name=name))
-    assert sorted((doc.name, info['next_step']) for doc, info in map(load_checkpoint, snapshots(tmp_path))) == [
-        ('first', 1), ('second', 1)]
+    assert clock.now.call_args_list == [call(timezone.utc)] * 3
+    first, second, third = snapshots(tmp_path)
+    for path in (first, second):
+        assert re.fullmatch(r'2026-12-03-13-38-07_[0-9a-f]{32}', path.parents[1].name)
+    assert first.parents[1] != second.parents[1]
+    assert re.fullmatch(r'2026-12-03-13-38-08_[0-9a-f]{32}', third.parents[1].name)
+    restored = list(map(load_checkpoint, (first, second, third)))
+    assert {doc.name for doc, _ in restored[:2]} == {'earlier', 'same second'}
+    assert restored[2][0].name == 'later'
+    assert [info['next_step'] for _, info in restored] == [1, 1, 1]
 
 
 @pytest.mark.parametrize('failure', ['engine', 'save'])
@@ -190,7 +219,7 @@ def test_inspect_pair_without_processing(tmp_path, monkeypatch, capsys):
     doc = document(linked=person)
     page = doc.page_layouts[0]
     face(page, person, source=page.regions[0])
-    stage = tmp_path / 'stage'
+    stage = tmp_path / '6c0dc6f0478f4e3a9c61491fa82b1234' / '0001-FaceDetectionYoloEngine'
     save_checkpoint(stage, doc, {'next_step': 1})
     before = {p: p.read_bytes() for p in stage.iterdir()}
     output = tmp_path / 'diagnostics' / 'selected.json'
