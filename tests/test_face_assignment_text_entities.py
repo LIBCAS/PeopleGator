@@ -469,6 +469,11 @@ def test_result_correspondence_images_and_partial_predictions(tmp_path, mode):
     from people_gator.engines.face_assignment import FaceAssignmentResult, BatchFaceAssignmentResult
     doc, _ = engine_document()
     p = doc.page_layouts[0]
+    protected = p.faces[-1].face_metadata.page_identity.identity
+    protected.peoplegator_id = 'verified'
+    protected.set_person_attributes(surname='Verified')
+    p.text_entities[0].person_attributes = {'surname': 'A', 'birth_date': '1875-03-12'}
+    p.text_entities[1].person_attributes = {'surname': 'B'}
     image = next(doc.pages_iterator())[0]
     doc.pages_iterator = lambda: iter([(image, p)])
     engine = make_engine(tmp_path, mode)
@@ -476,13 +481,15 @@ def test_result_correspondence_images_and_partial_predictions(tmp_path, mode):
 
     def respond(data, images, response_model, interactions=None):
         requests.append(data)
+        attributes = data['caption_entities'][0]['person_attributes']
         if mode == 'single':
             # Independent per-face decisions in the original face order.
             name = data['caption_text'] if len(requests) % 2 == 0 else None
-            return FaceAssignmentResult(name_in_text=name, name_normalized=name)
+            return FaceAssignmentResult(name_in_text=name, name_normalized=name, **(attributes if name else {}))
         # Provider output order differs, only one prediction is positive.
         faces = [dict(id=f['id'], coordinates=f['coordinates'], name_in_text=data['caption_text'] if f['id'] else None,
-                      name_normalized=data['caption_text'] if f['id'] else None) for f in reversed(data['faces'])]
+                      name_normalized=data['caption_text'] if f['id'] else None,
+                      **(attributes if f['id'] else {})) for f in reversed(data['faces'])]
         faces += [dict(id=999, coordinates=[10, 36], name_in_text='wrong', name_normalized='wrong'),
                   dict(id=0, coordinates=[10], name_in_text='partial', name_normalized='partial')]
         return BatchFaceAssignmentResult(faces=faces)
@@ -492,6 +499,10 @@ def test_result_correspondence_images_and_partial_predictions(tmp_path, mode):
     engine.llm_prompter.process_parallel.side_effect = lambda data_list, images_list, response_model, interactions=None: [respond(d, i, response_model) for d, i in zip(data_list, images_list)]
     engine.process_document(doc)
     assert [f.face_metadata.page_identity.identity.name for f in p.regions[1:]] == [None, 'Caption A', None, 'Caption B']
+    assert [face.face_metadata.page_identity.identity.person_attributes() for face in p.faces] == [
+        {}, {'surname': 'A', 'birth_date': '1875-03-12'}, {}, {'surname': 'Verified'},
+    ]
+    assert protected.peoplegator_id == 'verified'
     assert np.count_nonzero(image) == 0  # Markers only modify copied crops.
     data = engine.prepare_face_data(image, p, doc)
     if mode == 'single':

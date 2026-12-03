@@ -8,6 +8,7 @@ from copy import deepcopy
 
 from shapely.geometry import Polygon, box
 
+from people_gator.engines.person_attributes import PersonAttributesResult
 from people_gator.core.utils import (find_text_in_bounding_box, assigned_caption,
                                      caption_mentions)
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
@@ -63,6 +64,8 @@ def _off_page_entities(page, document, membership, occurrences):
                     group = dict(provenance='document', provisional=True, name=cluster.name,
                                  description=cluster.description, short_description=cluster.short_description,
                                  aliases=[], sources=[])
+                    if cluster.person_attributes:
+                        group['person_attributes'] = cluster.person_attributes.copy()
                     groups[id(cluster)] = group
                     result.append(group)
                 groups[id(cluster)]['sources'].append(record)
@@ -208,7 +211,7 @@ class FaceAssignmentData:
         return f"FaceAssignmentData(face_region={self.face_region}, face_image={self.face_image}, context_image={self.context_image}, context_text={self.context_text}, caption_text={self.caption_text}, result={repr(self.result)})"
 
 
-class FaceAssignmentResult(BaseModel):
+class FaceAssignmentResult(PersonAttributesResult):
     """Normalized and source-text names proposed for one face."""
     name_normalized: str|None
     name_in_text: str|None
@@ -344,12 +347,15 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
 
                 name = face_item.result.name_normalized
                 if isinstance(name, str) and name.strip():
-                    face_region.face_metadata.page_identity.identity.name = name
+                    identity = face_region.face_metadata.page_identity.identity
+                    identity.name = name
+                    if identity.peoplegator_id is None:
+                        identity.set_person_attributes(**face_item.result.person_attributes())
 
         return page_layout
 
 
-class BatchFaceAssignmentResultItem(BaseModel):
+class BatchFaceAssignmentResultItem(PersonAttributesResult):
     """One batch prediction with an ID, relative center, and proposed names."""
     id: int
     coordinates: list[int]
@@ -362,6 +368,8 @@ class BatchFaceAssignmentResultItem(BaseModel):
 class BatchFaceAssignmentResult(BaseModel):
     """Structured predictions for the faces in one source-region batch."""
     faces: list[BatchFaceAssignmentResultItem]
+
+    model_config = ConfigDict(json_schema_extra={"additionalProperties": False})
 
 
 class BatchFaceAssignmentData:
@@ -623,4 +631,7 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
 
                     name = face_result.name_normalized
                     if isinstance(name, str) and name.strip():
-                        target_face_region.face_metadata.page_identity.identity.name = name
+                        identity = target_face_region.face_metadata.page_identity.identity
+                        identity.name = name
+                        if identity.peoplegator_id is None:
+                            identity.set_person_attributes(**face_result.person_attributes())

@@ -119,6 +119,25 @@ The engine loads pretrained weights once per instance and runs locally with
 are 112×112 and the model produces 512 values per face. Each run appends one
 structured result per processed face. See [face embedding outputs](OUTPUT_FORMATS.md#face-embeddings).
 
+### Structured person attributes
+
+Text detection can record `first_name`, `middle_names`, `surname`,
+`birth_date` and `death_date` as evidence on a mention. The verbatim OCR name,
+context and source spans remain independent of the canonical proposal.
+Clustering receives the mention evidence and can consolidate it on the cluster.
+An automatic singleton carries its mention's attributes forward. Both face
+assignment engines receive available attributes with the existing caption, crop,
+page or off-page evidence and can store supported values on the proposed face
+identity when its name is identified. Existing app-linked identities keep their
+structured values during face assignment.
+
+The five response fields accept strings or JSON null. `middle_names` is one
+space-separated string. Life dates must be full calendar dates in `YYYY-MM-DD`
+format, with death on or after birth when both are supplied. A year or month
+alone cannot supply a full date. The prompts use null for missing or uncertain
+facts, including ambiguous name parts and conflicting dates. Each engine keeps
+its existing evidence boundaries when proposing or consolidating values.
+
 ## Shared LLM prompt configuration and data diagnostics
 
 Every engine inheriting `LLMBasedEngine` requires a nonblank
@@ -1032,8 +1051,9 @@ Each mention record contains `provenance` (`caption`, `surrounding`, `page`,
 standalone pages whose original index cannot be determined), verbatim `name` and `context`,
 nullable `proposed_name` and `description`, and ordered `source_spans` with the
 original IDs, indices and half-open offsets. Optional `cluster` contains `name`,
-`short_description`, `description`, and `provisional: true`. Cluster lookup uses
-**mention object membership**, never name equality or app IDs.
+`short_description`, `description`, and `provisional: true`. Mention records
+and cluster summaries can each include a `person_attributes` object.
+Cluster lookup uses **mention object membership**, never name equality or app IDs.
 
 Off-page clusters are represented once, in document/page/mention order, with
 `provenance: document`, `provisional: true`, `name`, `short_description`,
@@ -1156,8 +1176,12 @@ Equivalent duplicate app records do not require a unique choice: the LLM can
 select a matching existing record. PeopleGatorApp owns duplicate cleanup.
 
 The same LLM decision consolidates short and long descriptions. Creation uses
-source evidence and sends the consolidated descriptions with the source name
-and distinct aliases. Selection uses source evidence and the selected record's
+source evidence and calls `DatabaseApiService.create_person()` with the source
+name, distinct aliases, consolidated descriptions and supported structured
+attributes. It sends one `POST /api/v1/people` and uses the returned `entity_id`
+for the existing linking process. Unknown attributes are sent as JSON null.
+The generic `create_entity()` method remains available for callers using
+`POST /api/v1/entities`. Selection uses source evidence and the selected record's
 descriptions, preserving relevant supported facts and adding supported new facts.
 Only changed description fields are sent to the entity PATCH endpoint. Subsequent
 units see successfully saved descriptions in the existing candidate cache. If
@@ -1174,15 +1198,18 @@ The existing Jinja inputs remain `name`, `context`, `entities`. **`context` is n
 a mapping**, containing `name`, `aliases`, `short_description`, `description`,
 `descriptions`, `captions`, and ordered `sources`. Each source contains exact OCR
 name/context, detection/cluster proposals, page provenance and source spans.
+Mention and cluster records include a `person_attributes` object when available.
+The `faces` array supplies named face proposals with their structured attributes.
 `entities` contains hydrated app records with trusted zero-based `item_id`,
 `entity_id`, `entity_type`, `name`, aliases and descriptions. Render mappings with
 `tojson` rather than assuming `context` is a caption string.
 
 The [entity matching template](../resources/prompts/entity_matching.json)
 documents these structured inputs and their evidence limits. Configure it explicitly
-or update your custom template to request all seven required fields:
-`action`, `source_is_person`, `item_id`, `name`, `reason`, `short_description`
-and `description` (the long description). A selection copies the trusted
+or update your custom template to request `action`, `source_is_person`,
+`item_id`, `name`, `reason`, `short_description`, `description` (the long
+description), and all five structured person fields. Supply structured values
+for creation only. A selection copies the trusted
 candidate index and exact name. Creation uses a null index and the source name.
 An unresolved decision uses null for both. Every decision needs a nonblank reason
 explaining the assessment.
@@ -1253,14 +1280,16 @@ Configuration errors, invalid global cluster/document invariants, interrupts,
 unrelated engines, broken face-interaction storage and broken in-memory
 propagation can still fail fast. Interaction attachment runs outside the
 recoverable handler, including after a failed LLM attempt. Successful
-create receipts remain replayable after a propagation failure. There is no generic
-exception handling in `DocumentParser`. Reruns skip protected resolutions.
+create receipts replay the app ID and structured values after a propagation
+failure. There is no generic exception handling in `DocumentParser`. Reruns
+skip protected resolutions.
 
 `PeopleGatorDocument.entity_linking_journal` is an **in-memory** list of creation
 receipts. Each new receipt records `state`, original object `targets`, original
-`source` evidence, `entity_id`, and the consolidated `short_description` and
-`description` strings supplied in the POST. Before the request, the engine saves
-both strings and marks the receipt `uncertain`. On an exception or an unusable
+`source` evidence, `entity_id`, the consolidated `short_description` and
+`description` strings, and the known `person_attributes` supplied in the POST.
+The engine records these values and marks the receipt `uncertain` before sending
+the request. On an exception or an unusable
 response, the receipt stays `uncertain` with no app ID. The failed unit logs that
 manual app reconciliation is required. Later independent units continue. Retries of
 the same document skip uncertain targets and matching names/aliases and log a warning

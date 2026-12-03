@@ -47,7 +47,7 @@ def test_unit_12_safe_validation_reason_and_later_success(engine, caplog, bad, e
         assert 'candidate_index=0' in caplog.text
     assert '14 processed; 13 linked; 1 failed; 0 skipped' in caplog.text
     assert 'private-' not in caplog.text
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
     assert engine.llm_prompter.call_count == 2
 
 
@@ -85,7 +85,7 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
                               short_description='Francouzský malíř.', description='Byl francouzským malířem.')
     error = ConnectionError('private-credential private-OCR private-caption private-response')
     engine.llm_prompter.side_effect = [decision('create'), later_decision]
-    engine.db_api_service.create_entity.side_effect = [{'entity_id': 'first'}, {'entity_id': 'later'}]
+    engine.db_api_service.create_person.side_effect = [{'entity_id': 'first'}, {'entity_id': 'later'}]
     if failure.startswith('search'):
         bad = error if failure == 'search' else None if failure == 'search_payload' else {'items': [None]}
         engine.db_api_service.search_entities.side_effect = [bad, {'items': []}]
@@ -94,7 +94,7 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
         engine.db_api_service.get_entity_info.side_effect = [error if failure == 'details' else {'private': 'OCR'}]
     if failure.startswith('search') or failure.startswith('details'):
         engine.llm_prompter.side_effect = [later_decision]
-        engine.db_api_service.create_entity.side_effect = [{'entity_id': 'later'}]
+        engine.db_api_service.create_person.side_effect = [{'entity_id': 'later'}]
     if failure in ('llm_request', 'llm_response', 'pydantic'):
         if failure == 'pydantic':
             try:
@@ -104,9 +104,9 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
         else:
             error = (LLMRequestError if failure == 'llm_request' else LLMResponseError)('private-payload')
         engine.llm_prompter.side_effect = [error, later_decision]
-        engine.db_api_service.create_entity.side_effect = [{'entity_id': 'later'}]
+        engine.db_api_service.create_person.side_effect = [{'entity_id': 'later'}]
     if failure.startswith('create'):
-        engine.db_api_service.create_entity.side_effect = [error if failure == 'create' else None, {'entity_id': 'later'}]
+        engine.db_api_service.create_person.side_effect = [error if failure == 'create' else None, {'entity_id': 'later'}]
     with caplog.at_level(logging.DEBUG):
         assert engine.process_document(doc) is doc
     assert first.identity is person and person.peoplegator_id is None
@@ -124,13 +124,13 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
         receipt = doc.entity_linking_journal[0]
         assert receipt['state'] == 'uncertain' and receipt['entity_id'] is None
         assert 'manual reconciliation' in caplog.text
-        assert engine.db_api_service.create_entity.call_count == 2
+        assert engine.db_api_service.create_person.call_count == 2
         engine.process_document(doc)
-        assert engine.db_api_service.create_entity.call_count == 2
+        assert engine.db_api_service.create_person.call_count == 2
         assert receipt is doc.entity_linking_journal[0] and first.identity.peoplegator_id is None
         assert '2 processed; 1 linked; 0 failed; 1 skipped' in caplog.text
     else:
-        engine.db_api_service.create_entity.assert_called_once_with(
+        engine.db_api_service.create_person.assert_called_once_with(
             name=later.name, aliases=[], description='Byl francouzským malířem.',
             short_description='Francouzský malíř.')
 
@@ -178,7 +178,7 @@ def test_interrupts_still_propagate(engine, interrupt):
     engine.llm_prompter.side_effect = interrupt()
     with pytest.raises(interrupt):
         engine.process_document(doc)
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
 
 
 @pytest.mark.parametrize('fmt', ['alto', 'page'])
@@ -260,7 +260,7 @@ API_KEY = private-api-key
             etree.parse(str(path))
     for page in doc.page_layouts:
         assert cv2.imread(str(outputs['renders'] / (page.id + '.jpg'))) is not None
-    db.create_entity.assert_not_called()
+    db.create_person.assert_not_called()
     assert 'private-' not in caplog.text and 'Karel Čapek' not in caplog.text
     assert '2 processed; 1 linked; 1 failed; 0 skipped' in caplog.text
 
@@ -272,10 +272,10 @@ def test_zero_candidates_invalid_selection_and_summary_skips(engine, caplog):
         assert engine.process_document(doc) is doc
     assert 'invalid/unavailable candidate index; candidate_count=0; candidate_index=0' in caplog.text
     assert '4 processed; 1 linked; 1 failed; 2 skipped' in caplog.text
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
 
 
-@pytest.mark.parametrize('operation', ['search_entities', 'get_entity_info', 'create_entity'])
+@pytest.mark.parametrize('operation', ['search_entities', 'get_entity_info', 'create_entity', 'create_person'])
 def test_app_status_is_reported_safely_at_the_database_boundary(caplog, operation):
     from requests import Response
     from people_gator.core.db import DatabaseApiService
@@ -291,6 +291,7 @@ def test_app_status_is_reported_safely_at_the_database_boundary(caplog, operatio
         'search_entities': service.search_entities,
         'get_entity_info': service.get_entity_info,
         'create_entity': service.create_entity,
+        'create_person': service.create_person,
     }[operation]
 
     assert request('private-query') is None
@@ -321,7 +322,7 @@ def test_face_interaction_storage_failure_propagates(engine, caplog, llm_fails):
     storage.extend.assert_called_once()
     assert list(storage.extend.call_args.args[0]) == [dict(engine='ENTITY_MATCHING', **record)]
     assert engine.llm_prompter.call_count == 1
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
     assert doc.faces[1].face_metadata.prompts == []
     assert all(f.face_metadata.page_identity.identity.peoplegator_id is None for f in doc.faces)
     assert 'private-' not in caplog.text

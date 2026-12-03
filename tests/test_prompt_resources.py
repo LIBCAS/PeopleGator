@@ -305,7 +305,7 @@ def test_clustering_resource_uses_serialized_records_and_typed_partition(
         assert phrase in system
     records = json.JSONDecoder().raw_decode(text.split('Input records (JSON):\n', 1)[1])[0]
     assert records == [dict(index=i, name='Karel Čapek', aliases=[m.name], description=m.description,
-                            context=m.text) for i, m in enumerate(members, 1)]
+                            context=m.text, person_attributes=None) for i, m in enumerate(members, 1)]
     assert isinstance(records, list)  # The pre-serialized input must not be double-encoded.
     assert [c.text_entities for c in doc.text_entity_clusters] == ([[members[0]], [members[1]]] if split else [members])
     assert request['text']['format']['schema'] == TextEntityClusteringResult.model_json_schema()
@@ -335,7 +335,7 @@ def test_matching_resource_structured_evidence_and_typed_decisions(
     create = Mock(return_value=responses_result(status='completed', output_text=json.dumps(payload)))
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
     result = engine.match_entity(name, context, candidates)
-    assert isinstance(result, EntityMatchingResult) and result.model_dump() == payload
+    assert isinstance(result, EntityMatchingResult) and result.model_dump(exclude_unset=True) == payload
     request = create.call_args.kwargs
     text = request['input'][1]['content'][0]['text']
     assert json_section(text, 'SOURCE NAME') == name
@@ -373,7 +373,7 @@ def test_matching_retries_empty_descriptions_when_evidence_exists(action, resour
 
     result = engine.match_entity(name, source, candidates, interactions=interactions)
 
-    assert result.model_dump() == consolidated
+    assert result.model_dump(exclude_unset=True) == consolidated
     assert create.call_count == len(interactions) == 2
     assert [json.loads(record['response']) for record in interactions] == [empty, consolidated]
 
@@ -448,3 +448,38 @@ def test_parse_folder_config_deployment_retains_engine_order_and_source_mapping(
     assert create.call_count == 3
     assert json_section(create.call_args_list[0].kwargs['input'][1]['content'][0]['text'], 'OCR_CHUNK').startswith('Čapek 😀')
     assert 'entity_indices' in create.call_args.kwargs['text']['format']['schema']['$defs']['TextEntityClusterResult']['properties']
+
+
+@pytest.mark.parametrize('engine_name,definition', [
+    ('TEXT_ENTITY_DETECTION', 'TextEntityResult'),
+    ('TEXT_ENTITY_CLUSTERING', 'TextEntityClusterResult'),
+    ('LLM_FACE_ASSIGNMENT', None),
+    ('LLM_BATCH_FACE_ASSIGNMENT', 'BatchFaceAssignmentResultItem'),
+    ('ENTITY_MATCHING', None),
+])
+def test_structured_person_fields_are_explicit_and_nullable_in_prompts_and_schemas(engine_name, definition):
+    from people_gator.engines.entity_matching import EntityMatchingResult
+    from people_gator.engines.face_assignment import BatchFaceAssignmentResult, FaceAssignmentResult
+    from people_gator.engines.text_entity_clustering import TextEntityClusteringResult
+    from people_gator.engines.text_entity_detection import TextEntityDetectionResult
+
+    models = {
+        'TEXT_ENTITY_DETECTION': TextEntityDetectionResult,
+        'TEXT_ENTITY_CLUSTERING': TextEntityClusteringResult,
+        'LLM_FACE_ASSIGNMENT': FaceAssignmentResult,
+        'LLM_BATCH_FACE_ASSIGNMENT': BatchFaceAssignmentResult,
+        'ENTITY_MATCHING': EntityMatchingResult,
+    }
+    schema = models[engine_name].model_json_schema()
+    assert schema['additionalProperties'] is False
+    if definition is not None:
+        schema = schema['$defs'][definition]
+    assert schema['additionalProperties'] is False
+    prompt = json.loads((PROMPTS / FILES[engine_name]).read_text())['system']
+    for name in ('first_name', 'middle_names', 'surname', 'birth_date', 'death_date'):
+        assert name in prompt and name in schema['required']
+        field = schema['properties'][name]
+        assert field['anyOf'] == [{'type': 'string'}, {'type': 'null'}]
+        assert 'default' not in field
+    assert 'YYYY-MM-DD' in prompt
+    assert 'space-separated string' in prompt

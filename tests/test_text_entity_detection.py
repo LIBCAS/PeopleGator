@@ -286,7 +286,8 @@ def test_pydantic_models_filter_candidates_without_losing_valid_mentions():
     assert isinstance(mention, TextEntityMentionResult)
     assert mention.name == good['mentions'][0]['name']
     assert mention.context == good['mentions'][0]['context']
-    assert result.model_dump() == {'entities': [good]}
+    assert result.model_dump(exclude_unset=True) == {'entities': [good]}
+    assert result.entities[0].person_attributes() == {}
     assert TextEntityDetectionResult.model_validate(result) is result
     legacy = TextEntityDetectionResult.model_validate([entity()])
     assert legacy.entities[0].type == 'being'
@@ -310,7 +311,9 @@ def test_model_schema_has_typed_required_fields_only():
     assert schema['additionalProperties'] is False
     assert schema['properties']['entities']['items'] == {'$ref': '#/$defs/TextEntityResult'}
     candidate = schema['$defs']['TextEntityResult']
-    assert set(candidate['required']) == {'name', 'type', 'info', 'mentions'}
+    assert set(candidate['required']) == {
+        'name', 'type', 'info', 'mentions', 'first_name', 'middle_names', 'surname', 'birth_date', 'death_date',
+    }
     assert candidate['properties']['type']['const'] == 'being'
     assert candidate['properties']['mentions']['items'] == {'$ref': '#/$defs/TextEntityMentionResult'}
     assert set(schema['$defs']['TextEntityMentionResult']['required']) == {'name', 'context'}

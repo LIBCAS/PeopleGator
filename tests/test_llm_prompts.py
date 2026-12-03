@@ -289,7 +289,7 @@ def test_all_engine_response_models_keep_existing_shared_request_contract(method
     with caplog.at_level(logging.WARNING, logger=llm.__name__):
         results = engine.llm_prompter.process_parallel([data, data], response_model=model) if parallel else [
             engine.llm_prompter(data, response_model=model)]
-    assert all(isinstance(result, model) and result.model_dump() == payload for result in results)
+    assert all(isinstance(result, model) and result.model_dump(exclude_unset=True) == payload for result in results)
     assert create.call_count == (2 if parallel else 1)
     assert create.call_args.kwargs['text']['format']['schema'] == model.model_json_schema()
     assert not [record for record in caplog.records if record.name == llm.__name__]

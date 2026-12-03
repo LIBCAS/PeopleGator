@@ -198,9 +198,11 @@ On import, the page identity object requires string `tag_id` and `mods_id`
 fields and a nested `identity` object. The optional `mods_uuid`,
 `record_identifier` and `creation_date_time` fields accept strings or null,
 `used_ai_models` accepts an object or null, and `confidence` accepts a number
-or null. The nested identity's optional `name` and `peoplegator_id` fields
-accept strings or null, and `other_ids` accepts an object of string values or
-null. Omitted and null optional fields use the existing model defaults.
+or null. The nested identity's optional `name`, `peoplegator_id`,
+`first_name`, `middle_names`, `surname`, `birth_date` and `death_date` fields
+accept strings or null. `other_ids` accepts an object of string values or
+null. The writer emits known structured attributes in the nested identity
+for faces and text mentions, repeating them on each mention fragment. Omitted and null optional fields use the existing model defaults.
 A missing app ID stays missing. The identity IDs and occurrence ID serve
 different purposes.
 
@@ -228,6 +230,9 @@ different links.
         "confidence": null,
         "identity": {
           "name": "Jan Novák",
+          "first_name": "Jan",
+          "surname": "Novák",
+          "birth_date": "1875-03-12",
           "peoplegator_id": "ed8bae46-adff-4c10-81d7-2b03c210cc3e",
           "other_ids": {"wikidata": "Q1"}
         }
@@ -360,8 +365,8 @@ leaves stored entities and text mentions in place. See the
 ## In-memory text clusters
 
 `TEXT_ENTITY_CLUSTERING` populates `PeopleGatorDocument.text_entity_clusters`
-with original mention references, proposed names/descriptions and optional
-`short_description`. `identity=None` represents a group before app linking; no
+with original mention references, proposed names/descriptions, optional
+`short_description` and structured evidence from its members. `identity=None` represents a group before app linking; no
 app ID or page identity is fabricated or propagated. This is an in-memory
 contract for clustering: this stage adds no ALTO/PAGE text-cluster serialization
 or app persistence. Member occurrences can later be written to PAGE XML or sent
@@ -377,7 +382,12 @@ Explicitly shared or uniquely caption-supported named faces receive that ID too.
 Existing identity objects, authority IDs and page-local XML/provenance fields are
 retained. New text wrappers have unique nonblank tag/MODS IDs; unresolved clusters
 receive no fabricated wrapper or app ID. Distribution skips conflicting protected
-IDs and never rebuilds document clusters by database ID.
+IDs and never rebuilds document clusters by database ID. When matching creates
+a person, the linked identities also retain the structured values submitted to
+the person endpoint. The existing nested identity dictionary stores these known
+values, while complete processing checkpoints also retain provisional
+mention and cluster evidence. ALTO/MODS continues to serialize the full name
+and identifiers through its existing representation.
 
 This is the handoff for step 7 of #33. The PAGE writer can persist member
 occurrences, their spans and page identities. The app exporter handles linked and

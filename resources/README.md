@@ -45,6 +45,12 @@ as untrusted evidence and preserve these contracts:
   `short_description` and `description` in Czech from supplied facts when
   selecting or creating a person. See the [linking prompt contract](../docs/PROCESSING.md#external-linking-prompt-contract).
 
+All five response schemas include nullable `first_name`, `middle_names`,
+`surname`, `birth_date` and `death_date`. Use a space-separated string for
+middle names and full `YYYY-MM-DD` dates. The templates pass available
+`person_attributes` in the relevant evidence records and use null for
+unsupported facts. See [structured person attributes](../docs/PROCESSING.md#structured-person-attributes).
+
 All supplied keys are referenced by the compiled templates, including conditional
 face branches, so representative engine contexts render without missing/unused
 key warnings. Prompts do not enforce model behavior: Python retains its existing

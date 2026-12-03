@@ -371,7 +371,7 @@ def test_matching_candidates_preserve_identity(processing, count, caplog):
     engine.db_api_service = Mock()
     engine.db_api_service.search_entities.return_value = {"items": candidates}
     engine.db_api_service.get_entity_info.side_effect = lambda i: candidates[int(i)]
-    engine.db_api_service.create_entity.return_value = {"entity_id": "new"}
+    engine.db_api_service.create_person.return_value = {"entity_id": "new"}
     action = "create" if count == 0 else "select" if count == 1 else "unresolved"
     engine.llm_prompter = Mock(return_value=dict(
         action=action, source_is_person=True, item_id=0 if count == 1 else None,

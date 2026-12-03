@@ -7,6 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr, ValidationError, field_validator, model_validator
 
+from people_gator.engines.person_attributes import PersonAttributesResult
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
 from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityMention
 from people_gator.text import text_chunker_factory
@@ -35,7 +36,7 @@ class TextEntityMentionResult(BaseModel):
         return value
 
 
-class TextEntityResult(BaseModel):
+class TextEntityResult(PersonAttributesResult):
     """A person-like entity proposal with individually validated mention evidence."""
 
     name: str
@@ -252,7 +253,8 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                         continue
                     staged[spans] = (page, PeopleGatorTextEntityMention(
                         name=chunk.text[start:end], text=chunk.text[a:b], line=line, span=span,
-                        source_spans=spans, proposed_name=entity.name, description=entity.info))
+                        source_spans=spans, proposed_name=entity.name, description=entity.info,
+                        person_attributes=entity.person_attributes()))
             logger.debug('Text detection page=%d chunk=%d entities=%d rejected=%d',
                          chunk.page_index, chunk.index, len(result.entities), rejected)
         for page, mention in staged.values():

@@ -360,7 +360,7 @@ def test_cli_configuration_and_resume_outputs(tmp_path, monkeypatch, mode):
 
 @pytest.mark.parametrize('fmt', ['alto', 'page'])
 @pytest.mark.parametrize('state', ['created', 'uncertain'])
-def test_creation_receipt_preserves_post_descriptions_on_checkpoint_resume(tmp_path, monkeypatch, fmt, state):
+def test_creation_receipt_preserves_post_evidence_on_checkpoint_resume(tmp_path, monkeypatch, fmt, state):
     from test_entity_matching import document, decision
     from people_gator.core.db import DatabaseApiService
     from people_gator.core.document_parser import DocumentParser, engine_factory
@@ -376,6 +376,10 @@ def test_creation_receipt_preserves_post_descriptions_on_checkpoint_resume(tmp_p
     db.connector = Mock()
     db.connector.get.return_value = SimpleNamespace(status_code=200, json=lambda: {'items': []})
     doc = document(fmt)
+    attributes = {'surname': 'Čapek', 'birth_date': '1890-01-09'}
+    origin = doc.text_entity_clusters[0]
+    origin.person_attributes = attributes
+    origin.text_entities[0].person_attributes = attributes.copy()
     receipt_snapshots = []
 
     def post(url, *, json):
@@ -386,7 +390,7 @@ def test_creation_receipt_preserves_post_descriptions_on_checkpoint_resume(tmp_p
 
     db.connector.post.side_effect = post
     engine = engine_factory(config['ENGINE_LINK'], str(tmp_path), 'cpu', db)
-    engine.llm_prompter = Mock(return_value=decision('create'))
+    engine.llm_prompter = Mock(return_value=decision('create', **attributes))
     monkeypatch.setattr(document_parser, 'engine_factory', Mock(return_value=engine))
     parser = DocumentParser(config, 'cpu', str(tmp_path))
     parser.process_document(doc)
@@ -408,5 +412,12 @@ def test_creation_receipt_preserves_post_descriptions_on_checkpoint_resume(tmp_p
     assert receipt['source']['short_description'] == 'writer'
     assert receipt['description'] == payload['description']
     assert receipt['short_description'] == payload['short_description']
+    assert receipt['person_attributes'] == attributes
+    assert cluster.person_attributes == cluster.text_entities[0].person_attributes == attributes
+    assert {key: payload[key] for key in attributes} == attributes
+    assert payload['death_date'] is None
+    if state == 'created':
+        assert cluster.identity.person_attributes() == attributes
+        assert cluster.text_entities[0].page_identity.identity is cluster.identity
     assert (cluster.identity.peoplegator_id if cluster.identity is not None else None) == expected_id
     assert db.connector.post.call_count == 1

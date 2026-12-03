@@ -159,17 +159,26 @@ def test_reference_weight_formula_and_threshold_connectivity(engine):
 def test_cross_page_partition_evidence_and_reruns(engine):
     from people_gator.engines.text_entity_clustering import TextEntityClusteringResult
     a, b, c = mention('K. Čapek', 'Karel Čapek'), mention(), mention('Zeus')
+    a.person_attributes = {'surname': 'Čapek', 'birth_date': '1890-01-09'}
+    b.person_attributes = {'surname': 'Čapek', 'birth_date': '1890-02-09'}
+    c.person_attributes = {'first_name': 'Zeus'}
     doc, e = document([a], [], [b, c]), engine()
     e.llm_prompter = Mock(return_value=TextEntityClusteringResult.model_validate(
-        {'clusters': [cluster([2, 1], long_description='spisovatel a dramatik')]}))
+        {'clusters': [dict(cluster([2, 1], long_description='spisovatel a dramatik'),
+                           surname='Čapek', birth_date=None)]}))
     assert e.process_document(doc) is doc
     assert membership(doc) == [[a, b], [c]]
     result = doc.text_entity_clusters[0]
     assert result.identity is None and result.short_description == 'spisovatel'
     assert result.description == 'spisovatel a dramatik'
+    assert result.person_attributes == {'surname': 'Čapek'}
+    assert doc.text_entity_clusters[1].person_attributes == {'first_name': 'Zeus'}
+    assert a.person_attributes['birth_date'] == '1890-01-09'
+    assert b.person_attributes['birth_date'] == '1890-02-09'
     evidence = json.loads(e.llm_prompter.call_args.args[0]['entities'])
     assert evidence == [dict(index=i, name=m.proposed_name or m.name, aliases=[m.name],
-                            description=m.description, context=m.text) for i, m in enumerate([a, b], 1)]
+                            description=m.description, context=m.text, person_attributes=m.person_attributes)
+                        for i, m in enumerate([a, b], 1)]
     assert e.llm_prompter.call_args.kwargs['response_model'] is TextEntityClusteringResult
     previous = doc.text_entity_clusters[:]
     e.process_document(doc)
@@ -343,7 +352,10 @@ def test_typed_schema_external_template_and_warnings(engine, caplog):
     assert schema == TextEntityClusteringResult.model_json_schema()
     assert schema['required'] == ['clusters']
     model = schema['$defs']['TextEntityClusterResult']
-    assert set(model['required']) == {'name', 'short_description', 'long_description', 'entity_indices'}
+    assert set(model['required']) == {
+        'name', 'short_description', 'long_description', 'entity_indices',
+        'first_name', 'middle_names', 'surname', 'birth_date', 'death_date',
+    }
     assert model['properties']['entity_indices']['items']['type'] == 'integer'
     assert e.json_schema is None
     assert 'typo is missing' in caplog.text and 'entities is unused' in caplog.text

@@ -62,19 +62,61 @@ class Position:
 
 
 class PeopleGatorIdentity:
-    """A proposed person name, optional app ID, and external authority IDs."""
+    """A proposed person name and attributes, optional app ID, and external IDs."""
 
-    def __init__(self, name: str|None, peoplegator_id: str|None, other_ids: dict[str, str]|None = None):
+    # Missing optional fields in older Pickle checkpoints use these defaults.
+    first_name: str | None = None
+    middle_names: str | None = None
+    surname: str | None = None
+    birth_date: str | None = None
+    death_date: str | None = None
+
+    def __init__(self, name: str|None, peoplegator_id: str|None, other_ids: dict[str, str]|None = None,
+                 *, first_name: str | None = None, middle_names: str | None = None,
+                 surname: str | None = None, birth_date: str | None = None,
+                 death_date: str | None = None):
         """Store a proposed name and optional app/external identifiers.
 
         Args:
             name: Proposed person name, or None when unknown.
             peoplegator_id: App person identifier, or None when unresolved.
             other_ids: External authority-to-identifier mapping, or None.
+            first_name: Optional given name.
+            middle_names: Optional space-separated middle names.
+            surname: Optional family name.
+            birth_date: Optional full birth date in YYYY-MM-DD form.
+            death_date: Optional full death date in YYYY-MM-DD form.
         """
         self.name: str|None = name
         self.peoplegator_id: str|None = peoplegator_id
         self.other_ids: dict[str, str]|None = other_ids
+        self.set_person_attributes(first_name=first_name, middle_names=middle_names,
+                                   surname=surname, birth_date=birth_date, death_date=death_date)
+
+    def set_person_attributes(self, *, first_name=None, middle_names=None, surname=None,
+                              birth_date=None, death_date=None):
+        """Store the structured attributes of the current identity proposal.
+
+        Args:
+            first_name: Given name, or None if unknown.
+            middle_names: Space-separated middle names, or None if unknown.
+            surname: Family name, or None if unknown.
+            birth_date: Full birth date, or None if unknown.
+            death_date: Full death date, or None if unknown.
+        """
+        self.first_name = first_name
+        self.middle_names = middle_names
+        self.surname = surname
+        self.birth_date = birth_date
+        self.death_date = death_date
+
+    def person_attributes(self):
+        """Return the known structured attributes using their app field names."""
+        values = {
+            "first_name": self.first_name, "middle_names": self.middle_names, "surname": self.surname,
+            "birth_date": self.birth_date, "death_date": self.death_date,
+        }
+        return {key: value for key, value in values.items() if value is not None}
 
     def __repr__(self):
         """Return a diagnostic representation of the stored fields.
@@ -98,7 +140,8 @@ class PeopleGatorIdentity:
         return {
             "name": self.name,
             "peoplegator_id": self.peoplegator_id,
-            "other_ids": self.other_ids
+            "other_ids": self.other_ids,
+            **self.person_attributes(),
         }
 
     @classmethod
@@ -112,7 +155,10 @@ class PeopleGatorIdentity:
         peoplegator_id: str|None = data.get("peoplegator_id")
         other_ids: dict[str, str]|None = data.get("other_ids")
 
-        return cls(name=name, peoplegator_id=peoplegator_id, other_ids=other_ids)
+        return cls(name=name, peoplegator_id=peoplegator_id, other_ids=other_ids,
+                   first_name=data.get("first_name"), middle_names=data.get("middle_names"),
+                   surname=data.get("surname"), birth_date=data.get("birth_date"),
+                   death_date=data.get("death_date"))
     
     @staticmethod
     def _add_name_element(mods, mods_namespace, name: str|None, peoplegator_id: str|None, other_ids: dict[str, str]|None = None):
@@ -814,6 +860,8 @@ class PeopleGatorTextEntityMention:
     retain OCR spelling; proposed_name/description are separate model evidence.
     """
 
+    person_attributes: dict[str, str] | None = None
+
     def __init__(self,
                  name: str,
                  text: str,
@@ -822,7 +870,8 @@ class PeopleGatorTextEntityMention:
                  page_identity: PeopleGatorPageIdentity | None = None,
                  source_spans: tuple[SourceSpan, ...] = (),
                  proposed_name: str | None = None,
-                 description: str | None = None):
+                 description: str | None = None,
+                 person_attributes: dict[str, str] | None = None):
         """Initialize PeopleGatorTextEntityMention from the supplied settings and data.
 
         Args:
@@ -834,7 +883,9 @@ class PeopleGatorTextEntityMention:
             source_spans: Ordered original OCR addresses; empty for legacy mentions.
             proposed_name: Optional canonical detection name, separate from OCR.
             description: Optional detection context in the source language.
+            person_attributes: Optional structured person evidence from detection.
         """
+        self.person_attributes = person_attributes
         self.source_spans = tuple(source_spans)
         self.proposed_name = proposed_name
         self.description = description
@@ -902,9 +953,13 @@ class PeopleGatorTextEntityMention:
         record = dict(provenance=provenance, page_index=page_index, page_id=page.id,
                       name=self.name, context=self.text, proposed_name=self.proposed_name,
                       description=self.description, source_spans=[span.to_dict() for span, _ in sources])
+        if self.person_attributes:
+            record['person_attributes'] = self.person_attributes.copy()
         if cluster is not None:
             record['cluster'] = dict(name=cluster.name, short_description=cluster.short_description,
                                      description=cluster.description, provisional=True)
+            if cluster.person_attributes:
+                record['cluster']['person_attributes'] = cluster.person_attributes.copy()
         return record
 
     @property
@@ -1077,12 +1132,15 @@ class PeopleGatorPageLayout(AnnoPagePageLayout):
 class PeopleGatorTextEntityCluster:
     """Document-wide mention group with a proposed name and optional app identity."""
 
+    person_attributes: dict[str, str] | None = None
+
     def __init__(self,
                  text_entities: list[PeopleGatorTextEntityMention],
                  identity: PeopleGatorIdentity | None = None,
                  name: str|None = None,
                  description: str|None = None,
-                 short_description: str|None = None):
+                 short_description: str|None = None,
+                 person_attributes: dict[str, str] | None = None):
         """Initialize PeopleGatorTextEntityCluster from the supplied settings and data.
 
         Args:
@@ -1091,7 +1149,9 @@ class PeopleGatorTextEntityCluster:
             name: Proposed person name, or None when unknown.
             description: Optional long person or cluster description.
             short_description: Optional concise evidence-based description.
+            person_attributes: Optional consolidated person evidence from clustering.
         """
+        self.person_attributes = person_attributes
         self.text_entities: list[PeopleGatorTextEntityMention] = text_entities
         self.identity: PeopleGatorIdentity | None = identity
         self.name: str|None = name
@@ -1770,7 +1830,7 @@ def pagexml_validate_mention_identity(data):
     identity = data["identity"]
     if not isinstance(identity, dict):
         raise ValueError("Invalid PAGE mention nested identity")
-    for field in ("name", "peoplegator_id"):
+    for field in ("name", "peoplegator_id", "first_name", "middle_names", "surname", "birth_date", "death_date"):
         if not isinstance(identity.get(field), (str, type(None))):
             raise ValueError("Invalid PAGE mention nested identity field")
     other_ids = identity.get("other_ids")

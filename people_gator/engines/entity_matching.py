@@ -5,8 +5,9 @@ import logging
 import unicodedata
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
+from pydantic import ConfigDict, ValidationError, field_validator, model_validator
 
+from people_gator.engines.person_attributes import PersonAttributesResult
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
 from people_gator.engines.llm import LLMRequestError, LLMResponseError
 from people_gator.core.utils import assigned_caption, caption_mentions
@@ -55,7 +56,7 @@ class _MatchingValidationError(ValueError):
     """A locally authored reason safe to log without private response content."""
 
 
-class EntityMatchingResult(BaseModel):
+class EntityMatchingResult(PersonAttributesResult):
     """An explicit selection, justified creation or unresolved person decision."""
 
     action: Literal['select', 'create', 'unresolved']
@@ -174,12 +175,19 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 record = mention.to_evidence_record(page, index, mention.resolve_sources(page, index),
                                                     'text', membership.get(id(mention)))
                 sources.append(record)
+        face_evidence = []
+        for _, face in unit.faces:
+            identity = face.face_metadata.page_identity.identity
+            attributes = identity.person_attributes()
+            if attributes:
+                face_evidence.append({'name': identity.name, 'person_attributes': attributes})
         return {'name': names[0] if names else '', 'aliases': names[1:],
                 'short_description': next((_text(c.short_description) for c in unit.clusters
                                            if _text(c.short_description)), ''),
                 'description': next((_text(c.description) for c in unit.clusters if _text(c.description)),
                                     '\n'.join(_strings(m.description for c in unit.clusters for m in c.text_entities))),
                 'descriptions': descriptions, 'sources': sources,
+                'faces': face_evidence,
                 'captions': _strings(assigned_caption(f.source_region) for _, f in unit.faces)}
 
     def _units(self, document):
@@ -312,12 +320,13 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 continue
             completed = next((r for r in receipts if r['state'] == 'created'), None)
             if completed is not None:
-                self._apply(document, unit, completed['entity_id'])
+                self._apply(document, unit, completed['entity_id'], completed.get('person_attributes'))
                 known.append((source, completed['entity_id']))
                 linked += 1
                 continue
             operation = 'candidate retrieval'
             interactions = None
+            person_attributes = None
             try:
                 candidates = self._candidates(source, known, cache)
                 logger.debug('Entity unit %d: %d candidate entities', position, len(candidates))
@@ -331,15 +340,17 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 if decision.action == 'select':
                     entity = candidates[decision.item_id]
                 else:
+                    person_attributes = decision.person_attributes()
                     record = {
                         'state': 'uncertain', 'targets': tuple(targets), 'source': source, 'entity_id': None,
                         'description': decision.description, 'short_description': decision.short_description,
+                        'person_attributes': person_attributes,
                     }
                     pending.append(record)  # Journal before POST: its success may be unknowable.
                     operation = 'entity creation'
-                    created = self.db_api_service.create_entity(
+                    created = self.db_api_service.create_person(
                         name=name, aliases=source['aliases'], description=record['description'],
-                        short_description=record['short_description'])
+                        short_description=record['short_description'], **person_attributes)
                     if (not isinstance(created, dict) or not _text(created.get('entity_id'))
                             or created.get('entity_type', 'person') != 'person'
                             or created.get('name', name) != name):
@@ -378,7 +389,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             # Propagation is outside the recoverable request boundary: broken
             # document state must still fail fast. Successful create receipts can
             # replay on retry without repeating the POST.
-            self._apply(document, unit, entity['entity_id'])
+            self._apply(document, unit, entity['entity_id'], person_attributes)
             if decision.action == 'select':
                 self._update_descriptions(position, entity, decision)
             cache[entity['entity_id']] = entity
@@ -525,19 +536,23 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
         return result
 
     @staticmethod
-    def _apply(document, unit, entity_id):
+    def _apply(document, unit, entity_id, person_attributes=None):
         """Apply one successful app ID while retaining local objects and metadata.
 
         Args:
             document: Original document for page-local identity allocation.
             unit: Explicitly or contextually reconciled original references.
             entity_id: Successfully resolved/created app identifier.
+            person_attributes: Optional structured attributes from a successful creation.
         """
         for identity in unit.identities():
             if identity.peoplegator_id is None:
+                if person_attributes is not None:
+                    identity.set_person_attributes(**person_attributes)
                 identity.peoplegator_id = entity_id
         for cluster in unit.clusters:
             if cluster.identity is None:
                 cluster.identity = PeopleGatorIdentity(cluster.name or next(
-                    (m.proposed_name or m.name for m in cluster.text_entities), None), entity_id)
+                    (m.proposed_name or m.name for m in cluster.text_entities), None), entity_id,
+                    **(person_attributes or {}))
         document.distribute_text_entity_identities(clusters=unit.clusters)

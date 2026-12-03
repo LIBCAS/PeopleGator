@@ -203,7 +203,7 @@ def test_matching_multiple_faces_text_only_and_unrelated_units(tmp_path, monkeyp
     assert all('Ada Lovelace' not in r['prompt'] for r in b.face_metadata.prompts)
     assert unnamed.face_metadata.prompts == protected.face_metadata.prompts == []
     assert create.call_count == (3 if fail else 2)
-    db.create_entity.assert_not_called()
+    db.create_person.assert_not_called()
 
 
 @pytest.mark.parametrize('fmt', ['alto', 'page'])

@@ -8,13 +8,14 @@ import unicodedata
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from rapidfuzz.fuzz import partial_token_sort_ratio
 
+from people_gator.engines.person_attributes import PersonAttributesResult
 from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityCluster
 from people_gator.engines.base import DocumentProcessingEngine
 from people_gator.engines.llm import LLMBasedEngine, LLMResponseError
 from people_gator.text.chunking import is_valid_text
 
 
-class TextEntityClusterResult(BaseModel):
+class TextEntityClusterResult(PersonAttributesResult):
     """One resolved group with a supplied name and request-local member indices."""
 
     name: str
@@ -146,8 +147,10 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
             mention: Original mention object; never mutated.
         """
         identity = mention.page_identity.identity if mention.page_identity else None
+        attributes = mention.person_attributes
         return PeopleGatorTextEntityCluster([mention], identity, name=_names(mention)[0],
-                                            description=mention.description)
+                                            description=mention.description,
+                                            person_attributes=attributes.copy() if attributes is not None else None)
 
     @staticmethod
     def _protected(document):
@@ -180,7 +183,8 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
             RuntimeError: Transport or exhausted request; caller commits no clusters.
         """
         records = [{'index': index, 'name': _names(m)[0], 'aliases': [m.name],
-                    'description': m.description, 'context': m.text}
+                    'description': m.description, 'context': m.text,
+                    'person_attributes': m.person_attributes}
                    for index, m in enumerate(mentions, start=1)]
         try:
             result = self.llm_prompter({'entities': json.dumps(records, ensure_ascii=False)},
@@ -211,7 +215,8 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
                 clusters.append(PeopleGatorTextEntityCluster(
                     members, name=resolved.name,
                     description=resolved.long_description or resolved.short_description,
-                    short_description=resolved.short_description))
+                    short_description=resolved.short_description,
+                    person_attributes=resolved.person_attributes()))
             return clusters
         except (ValidationError, ValueError):
             self.logger.warning('Rejected text clustering partition; retaining %d singletons', len(mentions))
