@@ -551,13 +551,36 @@ The entity-merging utility, DocAPI client, and worker use their own
 `--logging-level` options. The worker also has its own format, date-format,
 and rotating log file options.
 
-Project loggers use module names and parameterized messages. Diagnostics omit
-credentials, proposed person names, OCR/caption text, API response bodies, and
-exception messages that may contain private payloads. Database and LLM failures
-report the operation, HTTP status or exception type, and retry number where
-applicable. JSON decoding failures still propagate to database callers after a
-safe diagnostic. Worker logs report job IDs, subprocess exit status, and stdout/
-stderr character counts; arbitrary child output is not copied into logs.
+Project loggers use module names and parameterized messages. When an operation
+fails, include its stage, a safe document, page, job or annotation identifier
+where available, and the next step. A lookup miss or an empty result is expected
+in some workflows and belongs at DEBUG. Import and export report skipped records
+and partial outcomes separately from confirmed transfers. Mention numbers in
+these logs are one-based positions on the page.
+
+Use exception categories and locally defined reasons. Keep credentials,
+authorization headers, names proposed for people, OCR/caption text, prompts,
+payloads, and raw exception content out of logs at every level. Use tracebacks
+only if the exception and call context are safe to disclose.
+
+- PeopleGatorApp failures include the operation, HTTP method and safe endpoint
+  template, with known record identifiers and expected/actual status where
+  applicable. For example, a face rejection can report `POST /api/v1/faces`,
+  `HTTP 422` and `field=body.entity_id type=uuid_parsing`. Log allowlisted field
+  paths and structured validation types from the server. An opaque, missing
+  or malformed error body yields a status-only diagnostic. Invalid JSON in
+  an otherwise successful response still propagates after a diagnostic.
+- LLM validation warnings identify the attempt and configured response model
+  or schema. For example, a warning can report
+  `schema=MatchingResponse, field=item_id, type=int_type` or
+  `field=<root>, rule=missing_consolidated_descriptions`. Only log schema-defined
+  field paths, numeric indices and known types or locally defined rules. Keep
+  validation inputs, arbitrary keys and messages out of logs. Malformed JSON,
+  incomplete responses and exhausted output allowances have separate diagnostics.
+  The opt-in face interaction files are a separate output with their own contract.
+- Worker logs report job IDs, launch or exit failures, and stdout/stderr
+  character counts. Keep arbitrary child output in the existing subprocess
+  capture path.
 
 The worker retains the subprocess failure propagation introduced by
 [PR #31](https://github.com/LIBCAS/PeopleGator/pull/31).

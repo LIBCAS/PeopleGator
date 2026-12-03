@@ -6,14 +6,14 @@ import numpy as np
 import multiprocessing
 
 from typing import Any
-from openai import OpenAI
+from openai import APIStatusError, OpenAI
 from jinja2 import Template, TemplateError, meta
 from functools import partial
-from jsonschema import validate, ValidationError
+from jsonschema import Draft202012Validator, validate, ValidationError
 from pydantic import ValidationError as PydanticValidationError
 
 from people_gator.engines import BaseEngine
-from people_gator.core.utils import compose_path
+from people_gator.core.utils import PYDANTIC_VALIDATION_TYPES, compose_path
 
 
 logger = logging.getLogger(__name__)
@@ -29,6 +29,101 @@ class LLMRequestError(RuntimeError):
 
 class LLMResponseError(ValueError):
     """A completed provider response contained unusable structured content."""
+
+
+class LLMValidationError(ValueError):
+    """A validation rule and explanation defined by the response model's owner."""
+
+    def __init__(self, rule: str, message: str):
+        """Keep the original validation message and record a safe rule identifier.
+
+        Args:
+            rule: Static rule identifier supplied by the owning response model.
+            message: Existing validation message.
+        """
+        super().__init__(message)
+        self.rule = rule
+
+
+def _known_response_path(schema, location):
+    """Follow declared properties and array elements, dropping dynamic keys.
+
+    Args:
+        schema: Configured JSON schema.
+        location: Path from structured validation metadata.
+    """
+    path = []
+    nodes = [schema]
+    for part in location:
+        children = []
+        pending = list(nodes)
+        visited = set()
+        while pending:
+            node = pending.pop()
+            if not isinstance(node, dict) or id(node) in visited:
+                continue
+            visited.add(id(node))
+            ref = node.get("$ref")
+            if isinstance(ref, str) and ref.startswith(("#/$defs/", "#/definitions/")):
+                _, definitions, name = ref.split("/", 2)
+                pending.append(schema.get(definitions, {}).get(name))
+            for keyword in ("anyOf", "allOf", "oneOf"):
+                pending.extend(node.get(keyword, ()))
+            if type(part) is str and part in node.get("properties", {}):
+                children.append(node["properties"][part])
+            elif type(part) is int:
+                items = node.get("items")
+                if isinstance(items, dict) or items is True:
+                    children.append(items)
+                else:
+                    prefix = node.get("prefixItems", items)
+                    if isinstance(prefix, list) and 0 <= part < len(prefix):
+                        children.append(prefix[part])
+        if not children:
+            return ".".join([*path, "<unknown>"])
+        path.append(str(part))
+        nodes = children
+    return ".".join(path) or "<root>"
+
+
+def _response_validation_details(exc, request_args, json_schema, response_model):
+    """Use only the configured schema and known validation metadata in logs.
+
+    Args:
+        exc: Pydantic or JSON Schema validation error.
+        request_args: Original provider request with its configured output schema.
+        json_schema: Schema used to validate raw JSON when no model is supplied.
+        response_model: Optional Pydantic model used to validate the response.
+    """
+    if isinstance(exc, PydanticValidationError):
+        schema = request_args.get("text", {}).get("format", {}).get("schema")
+        if schema is None and response_model is not None:
+            schema = response_model.model_json_schema()
+        details = []
+        for error in exc.errors(include_input=False, include_url=False)[:5]:
+            field = _known_response_path(schema, error["loc"])
+            error_type = error["type"]
+            local_error = error.get("ctx", {}).get("error")
+            if isinstance(local_error, LLMValidationError):
+                details.append(f"field={field}, rule={local_error.rule}")
+            else:
+                safe_type = error_type if error_type in PYDANTIC_VALIDATION_TYPES else "unknown"
+                details.append(f"field={field}, type={safe_type}")
+        return "; ".join(details)
+
+    location = list(exc.absolute_path)
+    if exc.validator == "required" and isinstance(exc.instance, dict):
+        missing = [key for key in exc.validator_value if key not in exc.instance]
+        if missing:
+            # Required keys come from the configured schema, even when it
+            # declares them without an explicit properties entry.
+            parent = _known_response_path(json_schema, location)
+            if "<unknown>" not in parent:
+                field = f"{parent}.{missing[0]}" if location else missing[0]
+                return f"field={field}, rule=required"
+    field = _known_response_path(json_schema, location)
+    rule = exc.validator if exc.validator in Draft202012Validator.VALIDATORS else "unknown"
+    return f"field={field}, rule={rule}"
 
 
 class LLMPrompter:
@@ -176,11 +271,16 @@ class LLMPrompter:
             Opt-in raise_on_failure raises LLMRequestError or LLMResponseError
             instead of returning stale content from an unsuccessful last attempt.
         """
-        logger.debug("Starting structured LLM request; maximum attempts=%d", max_attempts)
+        schema_id = response_model.__name__ if isinstance(response_model, type) else "response"
+        logger.debug("Starting LLM request (schema=%s); maximum attempts=%d", schema_id, max_attempts)
         result = None
         validated = False
         failure_type = LLMRequestError
-        client = OpenAI(base_url=api_url, api_key=api_key)
+        try:
+            client = OpenAI(base_url=api_url, api_key=api_key)
+        except Exception as exc:
+            logger.error("Could not initialize LLM provider client (%s)", type(exc).__name__)
+            raise
 
         prompt = "\n".join(
             f"[{message['role']}]\n" + "\n".join(
@@ -212,13 +312,15 @@ class LLMPrompter:
                         if raise_on_failure:
                             raise LLMRequestError('LLM output allowance exhausted')
                         return None
-                    logger.warning("LLM attempt %d/%d returned an incomplete response; retrying",
-                                   attempt + 1, max_attempts)
+                    next_step = "retrying" if attempt + 1 < max_attempts else "no attempts remain"
+                    logger.warning("LLM attempt %d/%d returned an incomplete response; %s",
+                                   attempt + 1, max_attempts, next_step)
                     continue
                 if status != "completed":
                     result = None
-                    logger.warning("LLM attempt %d/%d returned a non-completed response; retrying",
-                                   attempt + 1, max_attempts)
+                    next_step = "retrying" if attempt + 1 < max_attempts else "no attempts remain"
+                    logger.warning("LLM attempt %d/%d returned a non-completed response; %s",
+                                   attempt + 1, max_attempts, next_step)
                     continue
                 decode_stage = "model output decoding"
                 output_text = response.output_text or ""
@@ -247,11 +349,24 @@ class LLMPrompter:
 
             except (ValidationError, PydanticValidationError) as e:
                 failure_type = LLMResponseError
-                logger.warning("LLM attempt %d/%d: response schema validation failed (%s)", attempt + 1, max_attempts, type(e).__name__)
+                try:
+                    details = _response_validation_details(e, request_args, json_schema, response_model)
+                except Exception:
+                    # Optional diagnostic inspection must never change retries or outcomes.
+                    details = "no safe field details available"
+                logger.warning("LLM attempt %d/%d: response schema validation failed (schema=%s, %s)",
+                               attempt + 1, max_attempts, schema_id, details)
+                continue
+
+            except APIStatusError as e:
+                logger.warning("LLM attempt %d/%d: provider rejected the request (HTTP %s, %s)",
+                               attempt + 1, max_attempts, e.status_code, type(e).__name__)
                 continue
 
             except Exception as e:
-                logger.warning("LLM attempt %d/%d failed (%s)", attempt + 1, max_attempts, type(e).__name__)
+                stage = "provider request" if decode_stage == "HTTP response decoding" else "response processing"
+                logger.warning("LLM attempt %d/%d failed during %s (%s)",
+                               attempt + 1, max_attempts, stage, type(e).__name__)
                 continue
 
             validated = True

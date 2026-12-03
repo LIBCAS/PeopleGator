@@ -393,6 +393,7 @@ def main():
         logger.info("Writing ALTO XML output")
         document.to_altoxml(output_alto_path)
 
+    render_failures = 0
     if output_render_path:
         if not os.path.exists(output_render_path):
             os.makedirs(output_render_path)
@@ -400,24 +401,36 @@ def main():
         for page_image, page_layout in document.pages_iterator():
             rendered_image = render_to_image(page_image, page_layout)
             output_image_path = os.path.join(output_render_path, f"{page_layout.id}.jpg")
-            cv2.imwrite(output_image_path, rendered_image)
-            logger.debug("Rendered page %s", page_layout.id)
+            if cv2.imwrite(output_image_path, rendered_image):
+                logger.debug("Document %s page %s: wrote rendered image", document.id, page_layout.id)
+            else:
+                render_failures += 1
+                logger.warning("Document %s page %s: could not write rendered image; continuing output",
+                               document.id, page_layout.id)
 
     if output_face_prompts_path:
+        logger.info("Document %s: writing face interaction files", document.id)
         save_face_prompts(document, output_face_prompts_path)
 
     if output_embeddings_path:
+        logger.info("Document %s: writing per-page embedding files", document.id)
         directory = Path(output_embeddings_path)
         directory.mkdir(parents=True, exist_ok=True)
         extension = 'jsonl' if args.embeddings_jsonlines else 'json'
         for page in document.page_layouts:
             write_face_embeddings(page.faces, directory / f"{page.id}.{extension}", args.embeddings_jsonlines)
     elif output_embeddings_file:
+        logger.info("Document %s: writing document embedding file", document.id)
         output_file = Path(output_embeddings_file)
         output_file.parent.mkdir(parents=True, exist_ok=True)
         write_face_embeddings(document.faces, output_file, args.embeddings_jsonlines)
 
-    logger.info("Processing completed successfully.")
+    if render_failures:
+        logger.info("Processing finished with %d failed render writes", render_failures)
+    elif import_from_app or export_to_app:
+        logger.info("Processing finished; see app import/export diagnostics for transfer outcomes")
+    else:
+        logger.info("Processing completed successfully.")
 
     return 0
 

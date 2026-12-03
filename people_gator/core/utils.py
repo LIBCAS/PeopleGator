@@ -15,6 +15,19 @@ from shapely.geometry import Polygon
 logger = logging.getLogger(__name__)
 
 
+# Stable validation identifiers used by the response models. Other codes are
+# omitted from diagnostics because a custom validator can supply arbitrary text.
+PYDANTIC_VALIDATION_TYPES = frozenset("""
+    missing extra_forbidden literal_error enum value_error assertion_error
+    model_type model_attributes_type dict_type list_type tuple_type
+    string_type string_too_short string_too_long string_pattern_mismatch
+    int_type int_parsing int_from_float float_type float_parsing bool_type bool_parsing
+    uuid_type uuid_parsing uuid_version none_required
+    greater_than greater_than_equal less_than less_than_equal multiple_of
+    too_short too_long finite_number
+""".split())
+
+
 def compose_path(file_path, reference_path):
     """Resolve a relative file path against a reference directory.
 
@@ -48,7 +61,7 @@ def config_get_list(config, key, fallback=None, make_lowercase=False):
     try:
         value = json.loads(config[key])
     except json.decoder.JSONDecodeError as e:
-        logger.warning("Invalid JSON list in configuration key %s; using fallback", key)
+        logger.warning("Invalid JSON list in configuration key %s at character %d; using fallback", key, e.pos)
         return fallback
 
     if not isinstance(value, list):

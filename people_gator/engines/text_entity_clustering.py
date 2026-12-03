@@ -10,7 +10,7 @@ from rapidfuzz.fuzz import partial_token_sort_ratio
 
 from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityCluster
 from people_gator.engines.base import DocumentProcessingEngine
-from people_gator.engines.llm import LLMBasedEngine, LLMResponseError
+from people_gator.engines.llm import LLMBasedEngine, LLMResponseError, LLMValidationError
 from people_gator.text.chunking import is_valid_text
 
 
@@ -32,7 +32,7 @@ class TextEntityClusterResult(BaseModel):
             value: Name or nullable description.
         """
         if value is not None and not is_valid_text(value):
-            raise ValueError('Expected nonblank text without control characters')
+            raise LLMValidationError('blank_or_invalid_text', 'Expected nonblank text without control characters')
         return value
 
 
@@ -198,15 +198,18 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
             result = TextEntityClusteringResult.model_validate(result)
             indices = [i for c in result.clusters for i in c.entity_indices]
             if sorted(indices) != list(range(1, len(mentions) + 1)):
+                self.logger.debug('Rejected text clustering partition: partition must cover each record exactly once')
                 raise ValueError('Partition must cover each request record exactly once')
             clusters = []
             for resolved in result.clusters:
                 if not resolved.entity_indices:
+                    self.logger.debug('Rejected text clustering partition: response contains an empty cluster')
                     raise ValueError('Empty cluster')
                 members = [mentions[i - 1] for i in sorted(resolved.entity_indices)]
                 observed = {_normalized_name(n) for m in members for n in _names(m)}
                 name_key = _normalized_name(resolved.name)
                 if not name_key or name_key not in observed:
+                    self.logger.debug('Rejected text clustering partition: proposed cluster name has no evidence in its records')
                     raise ValueError('Unsupported cluster name')
                 clusters.append(PeopleGatorTextEntityCluster(
                     members, name=resolved.name,
@@ -242,7 +245,10 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
         groups = self._candidate_groups(candidates)
         self.logger.info('Text clustering: %d records, %d protected clusters, %d candidate groups',
                          len(mentions), len(staged), len(groups))
-        for group in groups:
+        for group_number, group in enumerate(groups, start=1):
+            if len(group) > 1:
+                self.logger.debug("Document %s: requesting text clustering for group %d of %d (%d records)",
+                                  document.id, group_number, len(groups), len(group))
             staged.extend(self._resolve(group) if len(group) > 1 else [self._singleton(group[0])])
         order = {id(m): i for i, m in enumerate(mentions)}
         staged.sort(key=lambda c: min(order[id(m)] for m in c.text_entities))

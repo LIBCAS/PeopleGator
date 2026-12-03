@@ -1534,7 +1534,7 @@ class PeopleGatorDocument:
                          if m.page_identity and m.page_identity.identity
                          and m.page_identity.identity.peoplegator_id is not None}
             if protected - {identity.peoplegator_id}:
-                logger.warning('Text cluster has conflicting protected IDs; distribution skipped')
+                logger.warning('Document %s: text cluster has conflicting protected IDs; distribution skipped', self.id)
                 continue
             for mention in cluster.text_entities:
                 if mention.page_identity is None:
@@ -1672,11 +1672,12 @@ def pagexml_load_text_entities(page_layout, page_tree):
             except json.JSONDecodeError:
                 custom = None
             if not isinstance(custom, dict):
-                logger.warning("PAGE line %s has malformed or non-object custom metadata", line.id)
+                logger.warning("PAGE %s line %s: skipping text mentions in malformed or non-object custom metadata",
+                               page_layout.id, line.id)
                 continue
             entries = custom.get("text_entities", [])
             if not isinstance(entries, list):
-                logger.warning("PAGE line %s has an invalid text_entities array", line.id)
+                logger.warning("PAGE %s line %s: skipping invalid text_entities array", page_layout.id, line.id)
                 continue
             source = SourceLine(0, page_layout.id, ri, region.id, li, line.id)
             for entry in entries:
@@ -1685,15 +1686,17 @@ def pagexml_load_text_entities(page_layout, page_tree):
                 except KeyError:
                     mention_id = None
                 if not isinstance(mention_id, str) or not mention_id:
-                    logger.warning("PAGE line %s has an invalid text mention identifier", line.id)
+                    logger.warning("PAGE %s line %s: skipped fragment with invalid text mention identifier",
+                                   page_layout.id, line.id)
                     continue
                 fragments_by_id.setdefault(mention_id, []).append((entry, source, line))
 
-    for mention_id, parts in fragments_by_id.items():
+    for mention_number, parts in enumerate(fragments_by_id.values(), start=1):
         try:
             page_layout.text_entities.append(pagexml_text_mention(parts))
         except (ValueError, KeyError):
-            logger.warning("PAGE %s: could not load complete text mention %s", page_layout.id, mention_id)
+            logger.warning("PAGE %s: skipping incomplete or invalid text mention #%d (%d fragments)",
+                           page_layout.id, mention_number, len(parts))
 
 
 def pagexml_text_mention(parts):

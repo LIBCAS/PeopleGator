@@ -143,7 +143,8 @@ class PeopleGatorWorker(DocWorkerWrapper):
             try:
                 with open(meta_file, encoding="utf-8") as stream:
                     metadata = json.load(stream)
-            except (json.JSONDecodeError, UnicodeDecodeError):
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                logger.debug("Job %s: delivered metadata decoding failed (%s)", job.id, type(exc).__name__)
                 raise ValueError("Delivered metadata must contain valid UTF-8 JSON.") from None
             if not isinstance(metadata, dict):
                 raise ValueError("Delivered metadata JSON must be an object.")
@@ -199,6 +200,7 @@ class PeopleGatorWorker(DocWorkerWrapper):
         config_path = os.path.join(engine_dir, "config.ini")
 
         if job.alto_required and job.page_required:
+            logger.error("Job %s: subprocess launch skipped; ALTO and PAGE inputs are mutually exclusive", job_id)
             raise ValueError("ALTO and PAGE XML inputs are mutually exclusive")
 
         try:
@@ -209,7 +211,8 @@ class PeopleGatorWorker(DocWorkerWrapper):
             else:
                 detail = str(exc)
             message = f"Cannot prepare metadata for job {job_id}. {detail}"
-            logger.error("%s", message)
+            logger.error("Job %s: failed to prepare metadata (%s); subprocess launch skipped",
+                         job_id, type(exc).__name__)
             return WorkerResponse.fail(message)
 
         engine_settings = job.engine_settings if job.engine_settings else {}
@@ -244,15 +247,26 @@ class PeopleGatorWorker(DocWorkerWrapper):
         if outputs_settings.get("renders", False):
             process_params += ["--output-render-path", os.path.join(result_dir, "renders")]
 
-        process = subprocess.Popen(
-            process_params,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=process_env,
-            text=True
-        )
+        logger.debug("Job %s: launching processing on %s; ALTO input=%s, PAGE input=%s",
+                     job_id, self.device, bool(job.alto_required and alto_dir), bool(job.page_required and page_xml_dir))
+        try:
+            process = subprocess.Popen(
+                process_params,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=process_env,
+                text=True
+            )
+        except OSError as exc:
+            logger.error("Job %s: could not launch peoplegator (%s, errno=%s)",
+                         job_id, type(exc).__name__, exc.errno)
+            raise
 
-        stdout, stderr = process.communicate()
+        try:
+            stdout, stderr = process.communicate()
+        except (OSError, UnicodeError) as exc:
+            logger.error("Job %s: could not collect processing subprocess output (%s)", job_id, type(exc).__name__)
+            raise
         # Child output can contain document text, credentials or service payloads.
         # Report its presence without forwarding arbitrary subprocess text.
         if process.returncode != 0:

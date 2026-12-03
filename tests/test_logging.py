@@ -593,7 +593,8 @@ def test_database_lookup_not_found_is_debug(processing, caplog):
     service.connector.get.return_value = SimpleNamespace(status_code=404)
     with caplog.at_level(logging.DEBUG):
         assert service.get_document_info("doc1", "library1") is None
-    assert "get_document_info failed (HTTP 404)" in caplog.text
+    assert "get_document_info: GET /api/v1/documents/lookup" in caplog.text
+    assert "no matching record (HTTP 404)" in caplog.text
     assert all(record.levelno == logging.DEBUG for record in caplog.records)
 
 
@@ -665,3 +666,115 @@ def test_entity_merge_progress_at_info(processing, monkeypatch, caplog, page_cou
         )
     for private in ("secret-key", "private-title", "private-name", "private-description", "page-0"):
         assert private not in caplog.text
+
+
+@pytest.fixture
+def diagnostic_db(processing):
+    from people_gator.core.db import DatabaseApiService
+
+    service = object.__new__(DatabaseApiService)
+    service.api_url = "https://private-url@example.invalid"
+    service.connector = Mock()
+    return service
+
+
+@pytest.mark.parametrize("operation, args, method, route, identifier, expected", [
+    ("create_document", ("doc-3", "private-title", "lib"), "POST", "/api/v1/documents", "doc-3", 201),
+    ("create_page", ("page-3", "doc-3", "lib"), "POST", "/api/v1/pages", "page-3", 201),
+    ("create_text_mention", ("private-name", None, "source-3", "private-ocr"),
+     "POST", "/api/v1/text-mentions", "source-3", 201),
+    ("put_page_layout", ({"text": "private-ocr"}, "source-3"), "PUT", "/api/v1/pages/{page_id}/page-layout",
+     "source-3", 200),
+    ("get_entity_info", ("00000000-0000-0000-0000-000000000003",), "GET", "/api/v1/entities/{entity_id}",
+     "00000000-0000-0000-0000-000000000003", 200),
+    ("delete_face", ("detection-3",), "DELETE", "/api/v1/faces/{detection_id}", "detection-3", 204),
+    ("merge_entities", ("00000000-0000-0000-0000-000000000003", ["entity-4"], "private-desc"),
+     "POST", "/api/v1/entities/{target_entity_id}:merge-batch", "00000000-0000-0000-0000-000000000003", 200),
+])
+def test_database_rejection_uses_known_fields_and_never_renders_the_body(
+        diagnostic_db, caplog, operation, args, method, route, identifier, expected):
+    response = Mock(status_code=422)
+    response.json.return_value = {"detail": [
+        {"loc": ["body", "entity_id"], "type": "uuid_parsing", "msg": "private-msg", "input": "private-input"},
+        {"loc": ["body", "private-key"], "type": "private-type", "ctx": {"value": "private-context"}},
+        {"loc": ["body", "embeddings", 0, "vector"], "type": "missing"},
+    ]}
+    send = getattr(diagnostic_db.connector, method.lower())
+    send.return_value = response
+    with caplog.at_level(logging.DEBUG):
+        result = getattr(diagnostic_db, operation)(*args)
+    assert result is (False if method == "DELETE" else None)
+    send.assert_called_once()
+    assert f"{operation}: {method} {route}" in caplog.text
+    assert identifier in caplog.text
+    assert f"HTTP 422 rejected (expected {expected})" in caplog.text
+    assert "field=body.entity_id type=uuid_parsing" in caplog.text
+    assert "field=body.embeddings.0.vector type=missing" in caplog.text
+    assert "private-" not in caplog.text
+
+
+@pytest.mark.parametrize("body", [None, "private-html", {"detail": "private-text"}, {"detail": ["private-value"]}])
+def test_database_rejection_without_safe_details_preserves_failure_result(diagnostic_db, caplog, body):
+    response = Mock(status_code=500)
+    response.json.return_value = body
+    if isinstance(body, str):
+        response.json.side_effect = ValueError(body)
+    diagnostic_db.connector.put.return_value = response
+    assert diagnostic_db.put_page_layout({}, "source-1") is None
+    assert "HTTP 500 rejected (expected 200); no safe server error details available" in caplog.text
+    assert "private-" not in caplog.text
+
+
+@pytest.mark.parametrize("failure", ["transport", "authentication", "serialize", "decode", "shape", "model"])
+def test_database_distinguishes_failure_stages(diagnostic_db, caplog, failure):
+    import requests
+    from people_gator.core.connector import AuthenticationError
+    from people_gator.core.db import FaceModelListResponse
+
+    response = Mock(status_code=200)
+    diagnostic_db.connector.get.return_value = response
+    error, stage = {
+        "transport": (requests.ConnectionError("private-url"), "HTTP transport failed"),
+        "authentication": (AuthenticationError("private-response"), "authentication failed"),
+        "serialize": (requests.exceptions.InvalidJSONError("private-value"), "request JSON serialization failed"),
+        "decode": (ValueError("private-invalid-json"), "invalid JSON response"),
+        "shape": (None, "invalid response shape/model"),
+        "model": (None, "field=items.0.embedding_dim type=missing"),
+    }[failure]
+    with caplog.at_level(logging.DEBUG):
+        if error is not None:
+            fail_at = response.json if failure == "decode" else diagnostic_db.connector.get
+            fail_at.side_effect = error
+            with pytest.raises(type(error)) as caught:
+                diagnostic_db.get_face_models(response_model=FaceModelListResponse)
+            assert caught.value is error
+        else:
+            response.json.return_value = [] if failure == "shape" else {"items": [{"model_stub": "private-value"}]}
+            assert diagnostic_db.get_face_models(response_model=FaceModelListResponse) is None
+    diagnostic_db.connector.get.assert_called_once_with("https://private-url@example.invalid/api/v1/face-models")
+    assert "get_face_models: GET /api/v1/face-models" in caplog.text
+    assert stage in caplog.text
+    assert "private-" not in caplog.text
+
+
+def test_import_summary_counts_skipped_pages_and_faces(processing, caplog, monkeypatch):
+    from people_gator.core.document_parser import import_document
+
+    pages = [processing.PeopleGatorPageLayout(id=key, page_size=(10, 10)) for key in ("missing", "page-2", "empty")]
+    document = processing.PeopleGatorDocument(id="doc-1", library="library", page_layouts=pages)
+    service = Mock()
+    service.get_page_info.side_effect = [None, {"source_id": "source-2"}, {"source_id": "source-3"}]
+    service.get_faces_for_page.side_effect = [
+        {"items": [{"entity_id": "entity-2"}, {"entity_id": None}]}, {"items": []},
+    ]
+    service.get_entity_info.return_value = None
+    face = processing.PeopleGatorFaceRegionLayout("face-2", None, None, None)
+    monkeypatch.setattr(processing.PeopleGatorFaceRegionLayout, "from_app_dict", Mock(return_value=face))
+
+    with caplog.at_level(logging.DEBUG):
+        assert import_document(document, service) is document
+    assert pages[1].regions == [face]
+    assert "page missing: app import skipped" in caplog.text
+    assert "page page-2: skipped app face #1" in caplog.text
+    assert "1 faces imported, 1 faces skipped, 1 pages skipped" in caplog.text
+    assert not any(record.levelno >= logging.WARNING and "empty" in record.message for record in caplog.records)

@@ -294,7 +294,8 @@ def test_app_status_is_reported_safely_at_the_database_boundary(caplog, operatio
     }[operation]
 
     assert request('private-query') is None
-    assert f'Database operation {operation} failed (HTTP 503)' in caplog.text
+    assert f'Database operation {operation}:' in caplog.text
+    assert 'HTTP 503 rejected' in caplog.text
     assert 'private' not in caplog.text
 
 

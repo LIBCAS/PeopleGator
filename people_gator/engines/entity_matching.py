@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
-from people_gator.engines.llm import LLMRequestError, LLMResponseError
+from people_gator.engines.llm import LLMRequestError, LLMResponseError, LLMValidationError
 from people_gator.core.utils import assigned_caption, caption_mentions
 from people_gator.text.chunking import is_valid_text
 from people_gator.core.layout import PeopleGatorDocument, PeopleGatorIdentity
@@ -76,7 +76,7 @@ class EntityMatchingResult(BaseModel):
             value: Model explanation based only on supplied evidence.
         """
         if not _text(value):
-            raise ValueError('A nonblank reason is required')
+            raise LLMValidationError('blank_reason', 'A nonblank reason is required')
         return value
 
     @field_validator('short_description', 'description')
@@ -89,7 +89,7 @@ class EntityMatchingResult(BaseModel):
         """
         value = value.strip()
         if value and not is_valid_text(value):
-            raise ValueError('Consolidated description contains invalid characters')
+            raise LLMValidationError('invalid_description_characters', 'Consolidated description contains invalid characters')
         return value
 
     @model_validator(mode='after')
@@ -97,13 +97,13 @@ class EntityMatchingResult(BaseModel):
         """Reject contradictory action fields, even without provider enforcement."""
         if self.action == 'unresolved':
             if self.item_id is not None or self.name is not None:
-                raise ValueError('Unresolved decisions must not specify a candidate')
+                raise LLMValidationError('unresolved_with_candidate', 'Unresolved decisions must not specify a candidate')
         elif not self.source_is_person or not _text(self.name):
-            raise ValueError('Linking requires a named person source')
+            raise LLMValidationError('link_requires_named_person', 'Linking requires a named person source')
         elif self.action == 'select' and (self.item_id is None or self.item_id < 0):
-            raise ValueError('Selection requires a nonnegative candidate index')
+            raise LLMValidationError('select_requires_candidate_index', 'Selection requires a nonnegative candidate index')
         elif self.action == 'create' and self.item_id is not None:
-            raise ValueError('Creation cannot select an existing candidate')
+            raise LLMValidationError('create_with_candidate', 'Creation cannot select an existing candidate')
         return self
 
 
@@ -320,7 +320,8 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             interactions = None
             try:
                 candidates = self._candidates(source, known, cache)
-                logger.debug('Entity unit %d: %d candidate entities', position, len(candidates))
+                logger.debug('Document %s, entity unit %d: %d candidate entities; requesting matching decision',
+                             document.id, position, len(candidates))
                 operation = 'LLM decision'
                 interactions = [] if unit.faces else None
                 decision = self.match_entity(name, source, candidates, interactions=interactions)
@@ -495,7 +496,9 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                     has_description = has_description or any(
                         _text(candidate.get(key)) for key in ('short_description', 'description'))
                 if has_description and not (self.short_description and self.description):
-                    raise ValueError('Both consolidated descriptions are required when descriptive evidence exists')
+                    raise LLMValidationError(
+                        'missing_consolidated_descriptions',
+                        'Both consolidated descriptions are required when descriptive evidence exists')
                 return self
 
         result = self.llm_prompter(data={'name': name, 'context': source, 'entities': entities},

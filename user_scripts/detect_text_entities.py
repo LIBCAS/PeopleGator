@@ -114,8 +114,9 @@ def load_document(directory, alto, metadata_path=None):
         return PeopleGatorDocument(alto_xmls_dir=str(directory) if alto else None,
                                    page_xmls_dir=None if alto else str(directory),
                                    metadata_path=metadata_path)
-    except PageOrderError as exc:
-        raise InputError(str(exc)) from None
+    except PageOrderError:
+        raise InputError('Invalid XML page order. Check that metadata page_order lists each source '
+                         'XML filename stem exactly once and that source stems are unique.') from None
 
 
 def detection_result(document):
@@ -214,7 +215,7 @@ def main(argv=None):
         else:
             sys.stdout.write(readable_result(result))
     except InputError as exc:
-        logger.error('Error: %s', exc)
+        logger.error('Error: %s stopped. %s', stage, exc)
         return 1
     except Exception as exc:
         # Exception messages from providers/XML/config parsing can expose private data.

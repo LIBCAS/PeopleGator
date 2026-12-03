@@ -5,13 +5,98 @@ from http import HTTPStatus
 from urllib.parse import urljoin
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+from requests.exceptions import InvalidJSONError, JSONDecodeError, RequestException
 
-from people_gator.core.connector import Connector
+from people_gator.core.connector import AuthenticationError, Connector
 from people_gator.core.layout import PeopleGatorFaceRegionLayout, PeopleGatorIdentity
+from people_gator.core.utils import PYDANTIC_VALIDATION_TYPES
 
 
 logger = logging.getLogger(__name__)
+
+
+# Static PeopleGatorApp request and response fields. Never render unknown keys
+# from server locations, even if they look like ordinary identifiers.
+_APP_FIELDS = frozenset("""
+    body path query file items limit query.text filter.source_id filter.library
+    filter.document_id source_id document_id library page_id page_number name
+    identifier bounding_box x y width height keypoints type confidence embeddings
+    model_identifier model_stub embedding_dim vector entity_id entity_type
+    entity_link_state description short_description aliases wikidata_id
+    nlcr_authority_id source_entity_ids context mention_id detection_id
+    page_size regions lines polygon
+""".split())
+_VALIDATION_TYPES = PYDANTIC_VALIDATION_TYPES | {
+    # Codes emitted by Pydantic v1 request validation.
+    "value_error.missing", "value_error.uuid", "type_error.integer",
+    "type_error.str", "type_error.list", "type_error.dict",
+}
+
+
+def _validation_details(errors, fields=_APP_FIELDS):
+    """Render a bounded set of known validation codes and field paths.
+
+    Args:
+        errors: Structured error items from the app or a Pydantic response model.
+        fields: Known endpoint and schema field names eligible for logging.
+    """
+    if not isinstance(errors, list):
+        return ""
+    details = []
+    for error in errors[:5]:
+        if not isinstance(error, dict):
+            continue
+        error_type = error.get("type")
+        location = error.get("loc")
+        path = []
+        if isinstance(location, (list, tuple)):
+            for part in location:
+                if type(part) is int or (type(part) is str and part in fields):
+                    path.append(str(part))
+                else:
+                    path.append("<unknown>")
+                    break
+        detail = []
+        if path and path != ["<unknown>"]:
+            detail.append("field=" + ".".join(path))
+        if type(error_type) is str and error_type in _VALIDATION_TYPES:
+            detail.append("type=" + error_type)
+        if detail:
+            details.append(" ".join(detail))
+    return "; ".join(details)
+
+
+def _server_error_details(response):
+    """Read optional structured validation details without risking the original failure.
+
+    Args:
+        response: Rejected HTTP response.
+    """
+    try:
+        body = response.json()
+        details = _validation_details(body.get("detail")) if isinstance(body, dict) else ""
+    except Exception:
+        details = ""
+    return details or "no safe server error details available"
+
+
+def _log_entity_id(value):
+    """Report entity UUIDs without logging arbitrary text passed as an identifier.
+
+    Args:
+        value: Entity identifier supplied by a caller.
+    """
+    if value is None or isinstance(value, UUID):
+        return value
+    if isinstance(value, str):
+        try:
+            UUID(value)
+        except ValueError:
+            pass
+        else:
+            return value
+    return "<invalid UUID>"
 
 
 class FaceModelResponse(BaseModel):
@@ -53,6 +138,94 @@ class DatabaseApiService:
                                            "people-gator:ingest",
                                            "people-gator:admin"])
 
+    def _request(self, operation, send, url, expected, *, lookup=False, **kwargs):
+        """Send a request and report its outcome using the endpoint's safe context.
+
+        Args:
+            operation: Safe operation label with method, route template and identifiers.
+            send: Connector method that performs the request.
+            url: Actual request URL, excluded from logging.
+            expected: Tuple of successful HTTP status codes.
+            lookup: Whether 404 represents an expected lookup miss.
+            **kwargs: Arguments forwarded to the connector.
+        """
+        logger.debug("%s: sending request", operation)
+        try:
+            response = send(url, **kwargs)
+        except AuthenticationError as exc:
+            logger.error("%s: authentication failed (%s)", operation, type(exc).__name__)
+            raise
+        except JSONDecodeError as exc:
+            logger.error("%s: invalid JSON in authentication response (%s)", operation, type(exc).__name__)
+            raise
+        except InvalidJSONError as exc:
+            logger.error("%s: request JSON serialization failed (%s)",
+                         operation, type(exc).__name__)
+            raise
+        except RequestException as exc:
+            logger.error("%s: HTTP transport failed (%s)", operation, type(exc).__name__)
+            raise
+        except Exception as exc:
+            logger.error("%s: could not send request (%s)", operation, type(exc).__name__)
+            raise
+
+        status = response.status_code
+        if status in expected:
+            logger.debug("%s: received HTTP %s", operation, status)
+            return response
+        if lookup and status == HTTPStatus.NOT_FOUND:
+            logger.debug("%s: no matching record (HTTP %s)", operation, status)
+        else:
+            logger.warning("%s: HTTP %s rejected (expected %s); %s", operation, status,
+                           " or ".join(str(int(code)) for code in expected), _server_error_details(response))
+        return None
+
+    @staticmethod
+    def _decode_json(operation, response):
+        """Decode success responses, preserving JSON error propagation.
+
+        Args:
+            operation: Safe endpoint context used in diagnostics.
+            response: Successful HTTP response.
+        """
+        try:
+            return response.json()
+        except ValueError as exc:
+            logger.error("%s: invalid JSON response (HTTP %s, %s)",
+                         operation, response.status_code, type(exc).__name__)
+            raise
+
+    @staticmethod
+    def _response_model(operation, response, result, response_model):
+        """Apply the optional response model, retaining the existing failure result.
+
+        Args:
+            operation: Safe endpoint context used in diagnostics.
+            response: HTTP response that supplied the result.
+            result: Decoded response JSON.
+            response_model: Optional model constructor.
+        """
+        if response_model:
+            try:
+                return response_model(**result)
+            except ValidationError as exc:
+                try:
+                    fields = _APP_FIELDS
+                    if isinstance(response_model, type) and issubclass(response_model, BaseModel):
+                        fields = fields | response_model.model_fields.keys()
+                    details = _validation_details(exc.errors(include_input=False, include_context=False,
+                                                             include_url=False), fields)
+                except Exception:
+                    details = ""
+                logger.error("%s: invalid response model (HTTP %s); %s", operation, response.status_code,
+                             details or "no safe field details available")
+                return None
+            except Exception as exc:
+                logger.error("%s: invalid response shape/model (HTTP %s, %s)",
+                             operation, response.status_code, type(exc).__name__)
+                return None
+        return result
+
     def compose_url(self, *args):
         """Join normalized route components to the configured API URL.
 
@@ -80,33 +253,24 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = "Database operation search_entities: GET /api/v1/search-entities"
         url = self.compose_url(route)
         if not isinstance(query, str):
             if not isinstance(query, (list, tuple)) or any(not isinstance(q, str) for q in query):
+                logger.error("%s: Search requires text or a sequence of text terms; request skipped", operation)
                 raise ValueError("Search requires text or a sequence of text terms")
             query = list(dict.fromkeys(q.strip() for q in query if q.strip()))
             if not query:
+                logger.error("%s: Search requires at least one nonblank term; request skipped", operation)
                 raise ValueError("Search requires at least one nonblank term")
         params = {"query.text": query}
-        response = self.connector.get(url, params=params)
-
-        if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation search_entities failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.get, url,
+                                 (HTTPStatus.OK,), params=params)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation search_entities: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def create_entity(self, name, route="/api/v1/entities", response_model=None, *,
                       aliases=None, description="", short_description=""):
@@ -126,6 +290,7 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = "Database operation create_entity: POST /api/v1/entities"
         url = self.compose_url(route)
         payload = {
             'entity_type': 'person',
@@ -137,25 +302,13 @@ class DatabaseApiService:
             'nlcr_authority_id': ''
         }
 
-        response = self.connector.post(url, json=payload)
-
-        if response.status_code != HTTPStatus.CREATED:
-            logger.warning("Database operation create_entity failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.post, url,
+                                 (HTTPStatus.CREATED,), json=payload)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation create_entity: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def create_document(self, document_id, document_name, library, route="/api/v1/documents", response_model=None):
         """Create document through the PeopleGatorApp API.
@@ -173,6 +326,7 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation create_document: POST /api/v1/documents library={library!r} document_id={document_id!r}"
         url = self.compose_url(route)
         payload = {
             "library": library,
@@ -180,25 +334,13 @@ class DatabaseApiService:
             "name": document_name,
         }
 
-        response = self.connector.post(url, json=payload)
-
-        if response.status_code != HTTPStatus.CREATED:
-            logger.warning("Database operation create_document failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.post, url,
+                                 (HTTPStatus.CREATED,), json=payload)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation create_document: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def create_page(self, page_id, document_id, library, route="/api/v1/pages", response_model=None,
                     *, page_number: int | None = None):
@@ -218,6 +360,7 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation create_page: POST /api/v1/pages library={library!r} document_id={document_id!r} page_id={page_id!r}"
         url = self.compose_url(route)
         payload = {
             "library": library,
@@ -228,25 +371,13 @@ class DatabaseApiService:
         if page_number is not None:
             payload["page_number"] = page_number
 
-        response = self.connector.post(url, json=payload)
-
-        if response.status_code != HTTPStatus.CREATED:
-            logger.warning("Database operation create_page failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.post, url,
+                                 (HTTPStatus.CREATED,), json=payload)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation create_page: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def create_face(self, face_region: PeopleGatorFaceRegionLayout, source_id, route="/api/v1/faces",
                     response_model=None, *, accepted_face_models: dict[str, int] | None = None):
@@ -266,99 +397,94 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation create_face: POST /api/v1/faces source_id={source_id!r} face={face_region.id!r}"
         url = self.compose_url(route)
 
-        face_x_min, face_y_min, face_x_max, face_y_max = face_region.get_polygon_bounding_box()
-        face_width = face_x_max - face_x_min
-        face_height = face_y_max - face_y_min
+        try:
+            face_x_min, face_y_min, face_x_max, face_y_max = face_region.get_polygon_bounding_box()
+            face_width = face_x_max - face_x_min
+            face_height = face_y_max - face_y_min
 
-        payload = {
-            "source_id": source_id,
+            payload = {
+                "source_id": source_id,
 
-            "identifier": face_region.id,
-            "bounding_box": {
-                "x": face_x_min,
-                "y": face_y_min,
-                "width": face_width,
-                "height": face_height,
-            },
-            "keypoints": [
-                {
-                  "type": "left_eye",
-                  "x": face_region.face_metadata.left_eye_position.x,
-                  "y": face_region.face_metadata.left_eye_position.y
+                "identifier": face_region.id,
+                "bounding_box": {
+                    "x": face_x_min,
+                    "y": face_y_min,
+                    "width": face_width,
+                    "height": face_height,
                 },
-                {
-                  "type": "right_eye",
-                  "x": face_region.face_metadata.right_eye_position.x,
-                  "y": face_region.face_metadata.right_eye_position.y
-                },
-                {
-                  "type": "nose",
-                  "x": face_region.face_metadata.nose_position.x,
-                  "y": face_region.face_metadata.nose_position.y
-                },
-                {
-                  "type": "left_mouth_corner",
-                  "x": face_region.face_metadata.left_mouth_corner_position.x,
-                  "y": face_region.face_metadata.left_mouth_corner_position.y
-                },
-                {
-                  "type": "right_mouth_corner",
-                  "x": face_region.face_metadata.right_mouth_corner_position.x,
-                  "y": face_region.face_metadata.right_mouth_corner_position.y
-                }
-              ],
-            "confidence": 1,
-        }
+                "keypoints": [
+                    {
+                      "type": "left_eye",
+                      "x": face_region.face_metadata.left_eye_position.x,
+                      "y": face_region.face_metadata.left_eye_position.y
+                    },
+                    {
+                      "type": "right_eye",
+                      "x": face_region.face_metadata.right_eye_position.x,
+                      "y": face_region.face_metadata.right_eye_position.y
+                    },
+                    {
+                      "type": "nose",
+                      "x": face_region.face_metadata.nose_position.x,
+                      "y": face_region.face_metadata.nose_position.y
+                    },
+                    {
+                      "type": "left_mouth_corner",
+                      "x": face_region.face_metadata.left_mouth_corner_position.x,
+                      "y": face_region.face_metadata.left_mouth_corner_position.y
+                    },
+                    {
+                      "type": "right_mouth_corner",
+                      "x": face_region.face_metadata.right_mouth_corner_position.x,
+                      "y": face_region.face_metadata.right_mouth_corner_position.y
+                    }
+                  ],
+                "confidence": 1,
+            }
 
-        if accepted_face_models is not None:
-            embeddings = []
-            emitted_models = set()
-            for embedding in face_region.embeddings:
-                model_identifier = embedding.processing_info.model
-                dimension = accepted_face_models.get(model_identifier)
-                if dimension is None:
-                    logger.warning("Face %s has an embedding from unsupported model %s",
-                                   face_region.id, model_identifier)
-                    continue
-                vector = embedding.embedding
-                if len(vector) != dimension:
-                    continue
-                if not any(vector):
-                    logger.warning("Face %s has an all-zero embedding for model %s", face_region.id, model_identifier)
-                    continue
-                if model_identifier in emitted_models:
-                    logger.warning("Face %s has a duplicate embedding for model %s", face_region.id, model_identifier)
-                    continue
-                embeddings.append({"model_identifier": model_identifier, "vector": vector})
-                emitted_models.add(model_identifier)
-            if embeddings:
-                payload["embeddings"] = embeddings
+            if accepted_face_models is not None:
+                embeddings = []
+                emitted_models = set()
+                for embedding in face_region.embeddings:
+                    model_identifier = embedding.processing_info.model
+                    dimension = accepted_face_models.get(model_identifier)
+                    if dimension is None:
+                        logger.warning("Face %s has an embedding from unsupported model %s",
+                                       face_region.id, model_identifier)
+                        continue
+                    vector = embedding.embedding
+                    if len(vector) != dimension:
+                        logger.debug("%s: omitted embedding with %d components; registry expects %d",
+                                     operation, len(vector), dimension)
+                        continue
+                    if not any(vector):
+                        logger.warning("Face %s has an all-zero embedding for model %s", face_region.id, model_identifier)
+                        continue
+                    if model_identifier in emitted_models:
+                        logger.warning("Face %s has a duplicate embedding for model %s", face_region.id, model_identifier)
+                        continue
+                    embeddings.append({"model_identifier": model_identifier, "vector": vector})
+                    emitted_models.add(model_identifier)
+                if embeddings:
+                    payload["embeddings"] = embeddings
 
-        if face_region.face_metadata.page_identity.identity.peoplegator_id is not None:
-            payload["entity_id"] = face_region.face_metadata.page_identity.identity.peoplegator_id
-            payload["entity_link_state"] = "automatic"
+            if face_region.face_metadata.page_identity.identity.peoplegator_id is not None:
+                payload["entity_id"] = face_region.face_metadata.page_identity.identity.peoplegator_id
+                payload["entity_link_state"] = "automatic"
+        except Exception as exc:
+            logger.error("%s: could not prepare face payload (%s); request skipped", operation, type(exc).__name__)
+            raise
 
-        response = self.connector.post(url, json=payload)
-
-        if response.status_code != HTTPStatus.CREATED:
-            logger.warning("Database operation create_face failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.post, url,
+                                 (HTTPStatus.CREATED,), json=payload)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation create_face: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def create_text_mention(self, name, entity_id, source_id, context=None, route="/api/v1/text-mentions", response_model=None):
         """Create one linked or unlinked OCR occurrence through the shared authenticated connector.
@@ -379,43 +505,40 @@ class DatabaseApiService:
             ValueError: If an otherwise successful response contains invalid JSON.
             Exception: If the connector request fails; callers isolate each occurrence.
         """
+        operation = f"Database operation create_text_mention: POST /api/v1/text-mentions source_id={source_id!r} entity_id={_log_entity_id(entity_id)!r}"
         payload = {
             'name': name, 'context': context, 'source_id': source_id,
         }
         if entity_id is not None:
             payload['entity_id'] = entity_id
             payload['entity_link_state'] = 'automatic'
-        response = self.connector.post(self.compose_url(route), json=payload)
-        if response.status_code != HTTPStatus.CREATED:
-            logger.warning('Database operation create_text_mention failed (HTTP %s)', response.status_code)
+        response = self._request(operation, self.connector.post, self.compose_url(route),
+                                 (HTTPStatus.CREATED,), json=payload)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error('Database returned invalid JSON (HTTP %s)', response.status_code)
-            raise
+        result = self._decode_json(operation, response)
         # A 201 error object/invalid shape is not a confirmed annotation create.
         try:
-            UUID(result['mention_id'])
-            returned_entity_id = result['entity_id']
+            field = 'mention_id'
+            UUID(result[field])
+            field = 'entity_id'
+            returned_entity_id = result[field]
             if entity_id is not None or returned_entity_id is not None:
                 UUID(returned_entity_id)
-            UUID(result['source_id'])
-            if not isinstance(result['name'], str) or not result['name'].strip():
+            field = 'source_id'
+            UUID(result[field])
+            field = 'name'
+            if not isinstance(result[field], str) or not result[field].strip():
                 raise ValueError('Missing recorded name')
-            if result['context'] is not None and not isinstance(result['context'], str):
+            field = 'context'
+            if result[field] is not None and not isinstance(result[field], str):
                 raise ValueError('Invalid context')
-        except (KeyError, TypeError, AttributeError, ValueError):
-            logger.error('Database operation create_text_mention: invalid create response')
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            logger.error('%s: invalid create response (HTTP %s, field=%s, %s)',
+                         operation, response.status_code, field, type(exc).__name__)
             return None
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as exc:
-                logger.error('Database operation create_text_mention: invalid response model (%s)', type(exc).__name__)
-                return None
-        return result
+        return self._response_model(operation, response, result, response_model)
 
     def put_page_image(self, page_image, page_id, route="/api/v1/pages/{page_id}/image", response_model=None):
         """Put page image through the PeopleGatorApp API.
@@ -432,33 +555,26 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation put_page_image: PUT /api/v1/pages/{{page_id}}/image page_id={page_id!r}"
         url = self.compose_url(route.format(page_id=page_id))
 
-        encoded_image = cv2.imencode('.jpg', page_image)[1].tobytes()
+        try:
+            encoded_image = cv2.imencode('.jpg', page_image)[1].tobytes()
+        except Exception as exc:
+            logger.error("%s: could not encode JPEG (%s); request skipped", operation, type(exc).__name__)
+            raise
 
         files = {
             "file": (f"{page_id}.jpg", encoded_image, "image/jpeg")
         }
 
-        response = self.connector.put(url, files=files)
-
-        if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation put_page_image failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.put, url,
+                                 (HTTPStatus.OK,), files=files)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation put_page_image: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def put_page_layout(self, page_layout_dict, page_id, route="/api/v1/pages/{page_id}/page-layout", response_model=None):
         """Put page layout through the PeopleGatorApp API.
@@ -475,27 +591,16 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation put_page_layout: PUT /api/v1/pages/{{page_id}}/page-layout page_id={page_id!r}"
         url = self.compose_url(route.format(page_id=page_id))
 
-        response = self.connector.put(url, json=page_layout_dict)
-
-        if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation put_page_layout failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.put, url,
+                                 (HTTPStatus.OK,), json=page_layout_dict)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation put_page_layout: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def get_document_info(self, document_id, library, route="/api/v1/documents/lookup", response_model=None):
         """Get document info through the PeopleGatorApp API.
@@ -512,32 +617,20 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation get_document_info: GET /api/v1/documents/lookup library={library!r} document_id={document_id!r}"
         url = self.compose_url(route)
         params = {
             "library": library,
             "document_id": str(document_id),
         }
 
-        response = self.connector.get(url, params=params)
-
-        if response.status_code != HTTPStatus.OK:
-            log = logger.debug if response.status_code == HTTPStatus.NOT_FOUND else logger.warning
-            log("Database operation get_document_info failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.get, url,
+                                 (HTTPStatus.OK,), lookup=True, params=params)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation get_document_info: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def get_page_info(self, document_id, page_id, library, route="/api/v1/pages/lookup", response_model=None):
         """Get page info through the PeopleGatorApp API.
@@ -555,6 +648,7 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation get_page_info: GET /api/v1/pages/lookup library={library!r} document_id={document_id!r} page_id={page_id!r}"
         url = self.compose_url(route)
         params = {
             "library": library,
@@ -562,26 +656,13 @@ class DatabaseApiService:
             "page_id": str(page_id),
         }
 
-        response = self.connector.get(url, params=params)
-
-        if response.status_code != HTTPStatus.OK:
-            log = logger.debug if response.status_code == HTTPStatus.NOT_FOUND else logger.warning
-            log("Database operation get_page_info failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.get, url,
+                                 (HTTPStatus.OK,), lookup=True, params=params)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation get_page_info: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def get_face_models(self, route="/api/v1/face-models", response_model=None):
         """List registered face embedding models through the PeopleGatorApp API.
@@ -596,26 +677,15 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = "Database operation get_face_models: GET /api/v1/face-models"
         url = self.compose_url(route)
-        response = self.connector.get(url)
-
-        if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_face_models failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.get, url,
+                                 (HTTPStatus.OK,))
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation get_face_models: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def get_faces_for_page(self, source_id, route="/api/v1/faces", response_model=None):
         """Get faces for page through the PeopleGatorApp API.
@@ -631,31 +701,20 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation get_faces_for_page: GET /api/v1/faces source_id={source_id!r}"
         url = self.compose_url(route)
         params = {
             "filter.source_id": str(source_id),
             "limit": 1_000_000,
         }
 
-        response = self.connector.get(url, params=params)
-
-        if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_faces_for_page failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.get, url,
+                                 (HTTPStatus.OK,), params=params)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation get_faces_for_page: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def get_text_mentions_for_page(self, source_id, route="/api/v1/text-mentions", response_model=None):
         """Get text mentions for page through the PeopleGatorApp API.
@@ -671,31 +730,20 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation get_text_mentions_for_page: GET /api/v1/text-mentions source_id={source_id!r}"
         url = self.compose_url(route)
         params = {
             "filter.source_id": str(source_id),
             "limit": 1_000_000,
         }
 
-        response = self.connector.get(url, params=params)
-
-        if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_text_mentions_for_page failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.get, url,
+                                 (HTTPStatus.OK,), params=params)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation get_text_mentions_for_page: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def get_entities_for_page(self, source_id, route="/api/v1/entities", response_model=None):
         """Get entities for page through the PeopleGatorApp API.
@@ -711,31 +759,20 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation get_entities_for_page: GET /api/v1/entities source_id={source_id!r}"
         url = self.compose_url(route)
         params = {
             "filter.source_id": str(source_id),
             "limit": 1_000_000,
         }
 
-        response = self.connector.get(url, params=params)
-
-        if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_entities_for_page failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.get, url,
+                                 (HTTPStatus.OK,), params=params)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation get_entities_for_page: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def get_text_mentions_for_document(self, source_id, route="/api/v1/text-mentions", response_model=None):
         """Get text mentions for document through the PeopleGatorApp API.
@@ -751,31 +788,20 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation get_text_mentions_for_document: GET /api/v1/text-mentions source_id={source_id!r}"
         url = self.compose_url(route)
         params = {
             "filter.document_source_id": str(source_id),
             "limit": 1_000_000,
         }
 
-        response = self.connector.get(url, params=params)
-
-        if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_text_mentions_for_document failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.get, url,
+                                 (HTTPStatus.OK,), params=params)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation get_text_mentions_for_document: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def get_faces_for_document(self, source_id, route="/api/v1/faces", response_model=None):
         """Get faces for document through the PeopleGatorApp API.
@@ -791,31 +817,20 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation get_faces_for_document: GET /api/v1/faces source_id={source_id!r}"
         url = self.compose_url(route)
         params = {
             "filter.document_source_id": str(source_id),
             "limit": 1_000_000,
         }
 
-        response = self.connector.get(url, params=params)
-
-        if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_faces_for_document failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.get, url,
+                                 (HTTPStatus.OK,), params=params)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation get_faces_for_document: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def get_entities_for_document(self, source_id, route="/api/v1/entities", response_model=None):
         """Get entities for document through the PeopleGatorApp API.
@@ -831,31 +846,20 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation get_entities_for_document: GET /api/v1/entities source_id={source_id!r}"
         url = self.compose_url(route)
         params = {
             "filter.document_source_id": str(source_id),
             "limit": 1_000_000,
         }
 
-        response = self.connector.get(url, params=params)
-
-        if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_entities_for_document failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.get, url,
+                                 (HTTPStatus.OK,), params=params)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation get_entities_for_document: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def put_person_entity(self, entity_id: str, identity: PeopleGatorIdentity):
         """Create or replace a person at a specified UUID through PeopleGatorApp.
@@ -870,6 +874,7 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation put_person_entity: PUT /api/v1/entities/{{entity_id}} entity_id={_log_entity_id(entity_id)!r}"
         url = self.compose_url("/api/v1/entities", entity_id)
         payload = {
             "entity_type": "person",
@@ -878,16 +883,12 @@ class DatabaseApiService:
         if identity.other_ids and identity.other_ids.get("wikidata"):
             payload["wikidata_id"] = identity.other_ids["wikidata"]
 
-        response = self.connector.put(url, json=payload)
-        if response.status_code not in (HTTPStatus.CREATED, HTTPStatus.OK):
-            logger.warning("Database operation put_person_entity failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.put, url,
+                                 (HTTPStatus.CREATED, HTTPStatus.OK), json=payload)
+        if response is None:
             return None
 
-        try:
-            return response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
+        return self._decode_json(operation, response)
 
     def update_entity_descriptions(self, entity_id, *, description=None, short_description=None):
         """Patch the supplied description fields of an existing app entity.
@@ -903,6 +904,7 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation update_entity_descriptions: PATCH /api/v1/entities/{{entity_id}} entity_id={_log_entity_id(entity_id)!r}"
         url = self.compose_url("/api/v1/entities", entity_id)
         payload = {}
         if description is not None:
@@ -910,20 +912,17 @@ class DatabaseApiService:
         if short_description is not None:
             payload["short_description"] = short_description
 
-        response = self.connector.patch(url, json=payload)
-        if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation update_entity_descriptions failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.patch, url,
+                                 (HTTPStatus.OK,), json=payload)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
+        result = self._decode_json(operation, response)
 
         if (not isinstance(result, dict) or result.get("entity_id") != entity_id
                 or any(result.get(key) != value for key, value in payload.items())):
-            logger.warning("Database operation update_entity_descriptions returned an invalid entity response")
+            logger.warning("%s: response did not confirm the requested entity update (HTTP %s)",
+                           operation, response.status_code)
             return None
         return result
 
@@ -941,27 +940,16 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation get_entity_info: GET /api/v1/entities/{{entity_id}} entity_id={_log_entity_id(entity_id)!r}"
         url = self.compose_url(route.format(entity_id=entity_id))
 
-        response = self.connector.get(url)
-
-        if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_entity_info failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.get, url,
+                                 (HTTPStatus.OK,))
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation get_entity_info: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def get_document_pages(self, document_id, library, route="/api/v1/pages", response_model=None):
         """Get document pages through the PeopleGatorApp API.
@@ -978,6 +966,7 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation get_document_pages: GET /api/v1/pages library={library!r} document_id={document_id!r}"
         url = self.compose_url(route)
         params = {
             "filter.library": library,
@@ -985,25 +974,13 @@ class DatabaseApiService:
             "limit": 1_000_000,
         }
 
-        response = self.connector.get(url, params=params)
-
-        if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_document_pages failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.get, url,
+                                 (HTTPStatus.OK,), params=params)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation get_document_pages: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)
 
     def delete_face(self, detection_id, route="/api/v1/faces/{detection_id}", response_model=None):
         """Delete face through the PeopleGatorApp API.
@@ -1016,12 +993,12 @@ class DatabaseApiService:
         Returns:
             True on success, False on failure.
         """
+        operation = f"Database operation delete_face: DELETE /api/v1/faces/{{detection_id}} detection_id={detection_id!r}"
         url = self.compose_url(route.format(detection_id=detection_id))
 
-        response = self.connector.delete(url)
-
-        if response.status_code != HTTPStatus.NO_CONTENT:
-            logger.warning("Database operation delete_face failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.delete, url,
+                                 (HTTPStatus.NO_CONTENT,))
+        if response is None:
             return False
 
         return True
@@ -1037,12 +1014,12 @@ class DatabaseApiService:
         Returns:
             True on success, False on failure.
         """
+        operation = f"Database operation delete_document: DELETE /api/v1/documents/{{source_id}} source_id={source_id!r}"
         url = self.compose_url(route.format(source_id=source_id))
 
-        response = self.connector.delete(url)
-
-        if response.status_code != HTTPStatus.NO_CONTENT:
-            logger.warning("Database operation delete_document failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.delete, url,
+                                 (HTTPStatus.NO_CONTENT,))
+        if response is None:
             return False
 
         return True
@@ -1058,12 +1035,12 @@ class DatabaseApiService:
         Returns:
             True on success, False on failure.
         """
+        operation = f"Database operation delete_page: DELETE /api/v1/pages/{{source_id}} source_id={source_id!r}"
         url = self.compose_url(route.format(source_id=source_id))
 
-        response = self.connector.delete(url)
-
-        if response.status_code != HTTPStatus.NO_CONTENT:
-            logger.warning("Database operation delete_page failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.delete, url,
+                                 (HTTPStatus.NO_CONTENT,))
+        if response is None:
             return False
 
         return True
@@ -1083,19 +1060,28 @@ class DatabaseApiService:
             logger.error('Failed to get pages for document_id %s in library %s. Cannot delete annotations.', document_id, library)
             return False
 
+        faces_deleted = failures = 0
         for db_page in db_document_pages["items"]:
             page_id = db_page["page_id"]
             source_id = db_page["source_id"]
 
             db_faces = self.get_faces_for_page(source_id)
             if db_faces is None:
-                logger.error('Failed to get faces for page %s in document %s. Cannot delete annotations.', page_id, document_id)
+                logger.warning("Document %s page %s: skipping annotation deletion; app face retrieval failed",
+                               document_id, page_id)
+                failures += 1
                 continue
 
             for db_face in db_faces["items"]:
                 detection_id = db_face["detection_id"]
-                self.delete_face(detection_id)
+                if self.delete_face(detection_id):
+                    faces_deleted += 1
+                else:
+                    failures += 1
 
+        log = logger.warning if failures else logger.debug
+        log("Document %s: annotation deletion traversed all pages; %d faces deleted, %d operations failed",
+            document_id, faces_deleted, failures)
         return True
 
     def merge_entities(self, target_entity_id, other_entity_ids, description=None, short_description=None, route="/api/v1/entities/{target_entity_id}:merge-batch", response_model=None):
@@ -1115,6 +1101,7 @@ class DatabaseApiService:
         Raises:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
+        operation = f"Database operation merge_entities: POST /api/v1/entities/{{target_entity_id}}:merge-batch target_entity_id={_log_entity_id(target_entity_id)!r}"
         url = self.compose_url(route.format(target_entity_id=target_entity_id))
 
         payload = {
@@ -1123,22 +1110,10 @@ class DatabaseApiService:
             "short_description": short_description
         }
 
-        response = self.connector.post(url, json=payload)
-
-        if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation merge_entities failed (HTTP %s)", response.status_code)
+        response = self._request(operation, self.connector.post, url,
+                                 (HTTPStatus.OK,), json=payload)
+        if response is None:
             return None
 
-        try:
-            result = response.json()
-        except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
-            raise
-        if response_model:
-            try:
-                result = response_model(**result)
-            except Exception as e:
-                logger.error("Database operation merge_entities: invalid response model (%s)", type(e).__name__)
-                return None
-
-        return result
+        result = self._decode_json(operation, response)
+        return self._response_model(operation, response, result, response_model)

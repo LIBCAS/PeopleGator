@@ -118,14 +118,18 @@ def main():
                                    polling_interval=args.polling_interval)
 
         logger.info("Submitting document job and waiting for results")
-        client.run_job_pipeline(
-            images_dir=args.images,
-            result_dir=args.output,
-            alto_dir=args.alto_xmls,
-            page_xml_dir=args.page_xmls,
-            meta_file=args.metadata,
-            engine_name=args.engine_name,
-        )
+        try:
+            client.run_job_pipeline(
+                images_dir=args.images,
+                result_dir=args.output,
+                alto_dir=args.alto_xmls,
+                page_xml_dir=args.page_xmls,
+                meta_file=args.metadata,
+                engine_name=args.engine_name,
+            )
+        except Exception as exc:
+            logger.error("DocAPI job pipeline failed for engine %s (%s)", args.engine_name, type(exc).__name__)
+            raise
 
     logger.debug("Client operation completed")
     return 0
