@@ -614,7 +614,7 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
                             break
 
                     if target_face_region is None:
-                        logger.warning('Face result %s has no matching region; skipping identity update', face_result.id)
+                        logger.warning('No matching face region found for face result %s with coordinates %s. Skipping update.', face_result.id, face_result.coordinates)
                         continue
 
                     if target_face_region.face_metadata is None:

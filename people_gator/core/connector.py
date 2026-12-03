@@ -31,14 +31,13 @@ def refresh_token(func):
         """
         try:
             response = func(self, *args, **kwargs)
-            if response.status_code == 401:
-                logger.debug("HTTP operation %s received 401; refreshing authentication before one retry",
-                             func.__name__)
-                self.refresh()
-                response = func(self, *args, **kwargs)
         except requests.RequestException as exc:
-            logger.debug("HTTP operation %s failed (%s)", func.__name__, type(exc).__name__)
+            logger.error("HTTP operation %s failed (%s)", func.__name__, type(exc).__name__)
             raise
+        if response.status_code == 401:
+            logger.info("Access token expired, refreshing token...")
+            self.refresh()
+            response = func(self, *args, **kwargs)
 
         return response
 
@@ -167,14 +166,13 @@ class Connector:
             "scope": " ".join(self.scopes)
         }
 
-        response = self._send_authentication_request("login", self.login_route, login_data)
+        response = self.session.post(self.login_route, data=login_data)
 
         if response.status_code != 200:
-            logger.error("Authentication login rejected: POST /token/login; HTTP %s (expected 200)",
-                         response.status_code)
+            logger.error("Authentication request failed (HTTP %s)", response.status_code)
             raise AuthenticationError(f"Login failed with status code {response.status_code}: {response.text}")
 
-        response_data = self._decode_authentication_response("login", response)
+        response_data = response.json()
         self.access_token = response_data.get("access_token")
         self.refresh_token = response_data.get("refresh_token")
 
@@ -194,52 +192,17 @@ class Connector:
             "refresh_token": self.refresh_token
         }
 
-        response = self._send_authentication_request("refresh", self.refresh_route, refresh_data)
+        response = self.session.post(self.refresh_route, data=refresh_data)
 
         if response.status_code != 200:
-            logger.error("Authentication refresh rejected: POST /token/refresh; HTTP %s (expected 200)",
-                         response.status_code)
+            logger.error("Authentication request failed (HTTP %s)", response.status_code)
             raise AuthenticationError(f"Token refresh failed with status code {response.status_code}: {response.text}")
 
-        response_data = self._decode_authentication_response("refresh", response)
+        response_data = response.json()
         self.access_token = response_data.get("access_token")
         self.refresh_token = response_data.get("refresh_token")
 
         self.update_session_headers()
-
-    def _send_authentication_request(self, operation, url, data):
-        """Report login and refresh transport failures without the URL or form.
-
-        Args:
-            operation: Login or refresh, used in diagnostics.
-            url: Authentication endpoint URL.
-            data: Private form fields.
-        """
-        try:
-            return self.session.post(url, data=data)
-        except requests.RequestException as exc:
-            logger.error("Authentication %s transport failed: POST /token/%s (%s)",
-                         operation, operation, type(exc).__name__)
-            raise
-
-    @staticmethod
-    def _decode_authentication_response(operation, response):
-        """Identify invalid authentication JSON or shape, preserving existing outcomes.
-
-        Args:
-            operation: Login or refresh, used in diagnostics.
-            response: Successful authentication HTTP response.
-        """
-        try:
-            data = response.json()
-        except ValueError as exc:
-            logger.error("Authentication %s: POST /token/%s returned invalid JSON (HTTP %s, %s)",
-                         operation, operation, response.status_code, type(exc).__name__)
-            raise
-        if not isinstance(data, dict):
-            logger.error("Authentication %s: POST /token/%s returned a non-object response (HTTP %s)",
-                         operation, operation, response.status_code)
-        return data
 
     def update_session_headers(self):
         """Apply authentication, accepted media type, and user-agent headers."""

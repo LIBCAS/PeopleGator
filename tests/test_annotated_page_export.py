@@ -234,5 +234,5 @@ def test_failed_put_skips_only_the_affected_face(run_cli, caplog):
     payloads = [c.kwargs['json'] for c in connector.post.call_args_list]
     assert [(p['identifier'], p.get('entity_id')) for p in payloads] == [
         ('linked', EXISTING_ID), ('unlinked', None), ('legacy', 'invalid-uuid')]
-    assert 'skipping export; could not resolve app entity' in caplog.text
+    assert 'Failed to resolve entity' in caplog.text
     assert 'Created face skipped' not in caplog.text

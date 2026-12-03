@@ -303,15 +303,3 @@ def test_command_unchanged(invoke_completion, worker_module, monkeypatch, caplog
         stdout=worker_module.subprocess.PIPE, stderr=worker_module.subprocess.PIPE,
         env=os.environ.copy(), text=True,
     )
-
-
-def test_launch_failure_logs_stage_and_propagates_original_error(invoke, caplog):
-    import errno
-
-    failure = FileNotFoundError(errno.ENOENT, "private-command")
-    invoke.popen.side_effect = failure
-    with caplog.at_level(logging.DEBUG), pytest.raises(FileNotFoundError) as caught:
-        invoke()
-    assert caught.value is failure
-    assert "Job unknown: could not launch peoplegator (FileNotFoundError, errno=2)" in caplog.text
-    assert "private-command" not in caplog.text

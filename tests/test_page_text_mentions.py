@@ -351,7 +351,7 @@ def test_invalid_import_fragment_does_not_restore_partial_mention(annotated_page
     with caplog.at_level(logging.WARNING):
         reloaded = parse_layout(output)
     assert len(reloaded.text_entities) == 2
-    assert 'skipping incomplete or invalid text mention' in caplog.text
+    assert 'could not load complete text mention' in caplog.text
 
 
 @pytest.mark.parametrize('bad_span', [(14,), (14, 23, 24), 14, (True, 11), ('14', 23)])
@@ -384,7 +384,7 @@ def test_missing_fragment_omits_entire_occurrence(annotated_page, part_count, mi
     with caplog.at_level(logging.WARNING):
         reloaded = parse_layout(output)
     assert [mention.span for mention in reloaded.text_entities] == [(2, 11), (14, 23)]
-    assert caplog.text.count('skipping incomplete or invalid text mention') == 1
+    assert caplog.text.count('could not load complete text mention') == 1
 
 
 @pytest.mark.parametrize('field, value', [
@@ -408,7 +408,7 @@ def test_invalid_multipart_fields_omit_entire_occurrence(annotated_page, field, 
     with caplog.at_level(logging.WARNING):
         reloaded = parse_layout(output)
     assert [mention.span for mention in reloaded.text_entities] == [(2, 11), (14, 23)]
-    assert caplog.text.count('skipping incomplete or invalid text mention') == 1
+    assert caplog.text.count('could not load complete text mention') == 1
 
 
 @pytest.mark.parametrize('field_path, value', [
@@ -436,7 +436,7 @@ def test_invalid_page_identity_is_skipped_during_document_load(annotated_page, f
     with caplog.at_level(logging.WARNING):
         document = PeopleGatorDocument(page_xmls_dir=str(tmp_path))
     assert [mention.span for mention in document.text_entities] == [(14, 23), None]
-    assert caplog.text.count('skipping incomplete or invalid text mention') == 1
+    assert caplog.text.count('could not load complete text mention') == 1
 
 
 @pytest.mark.parametrize('missing_field', ['mention_id', 'tag_id', 'mods_id', 'identity'])
@@ -450,7 +450,7 @@ def test_missing_required_mention_field_warns_without_interrupting_import(annota
         warning = 'invalid text mention identifier'
     else:
         del entry['page_identity'][missing_field]
-        warning = 'skipping incomplete or invalid text mention'
+        warning = 'could not load complete text mention'
     line.set('custom', json.dumps(custom))
 
     with caplog.at_level(logging.WARNING):

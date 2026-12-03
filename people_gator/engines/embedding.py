@@ -156,9 +156,9 @@ class FaceEmbeddingEngine(DocumentProcessingEngine):
                         aligned = self._align_opencv(page_image, points)
                     if aligned is not None:
                         return aligned
-                except (cv2.error, np.linalg.LinAlgError, OverflowError) as exc:
-                    self.logger.debug("Face %s: %s alignment failed (%s); using bounding box crop",
-                                      face.id, self.alignment_method, type(exc).__name__)
+                except (cv2.error, np.linalg.LinAlgError, OverflowError):
+                    # An alignment failure uses the same bounding box for both methods.
+                    pass
 
         x_min, y_min, x_max, y_max = bounds
         crop = page_image[max(0, y_min):max(0, y_max), max(0, x_min):max(0, x_max)]
@@ -177,13 +177,9 @@ class FaceEmbeddingEngine(DocumentProcessingEngine):
             if not faces:
                 continue
             page_image = document.get_page_image(page)
-            self.logger.debug("Document %s page %s: computing embeddings for %d faces",
-                              document.id, page.id, len(faces))
             for face in faces:
                 image = self._face_image(page_image, face)
                 if image is None:
-                    self.logger.debug("Document %s page %s face %s: skipped embedding; empty crop",
-                                      document.id, page.id, face.id)
                     continue
 
                 rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)

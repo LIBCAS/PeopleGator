@@ -47,7 +47,7 @@ def test_list_face_models_follows_get_response_conventions(service):
 
     service.connector.get.return_value = response(403)
     assert service.get_face_models() is None
-    service.connector.get.return_value.json.assert_called_once_with()
+    service.connector.get.return_value.json.assert_not_called()
 
     service.connector.get.return_value = response(200, {'items': [{'model_stub': MODEL_STUB}]})
     assert service.get_face_models(response_model=FaceModelListResponse) is None

@@ -8,7 +8,6 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, PrivateAttr, ValidationError, field_validator, model_validator
 
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
-from people_gator.engines.llm import LLMValidationError
 from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityMention
 from people_gator.text import text_chunker_factory
 from people_gator.text.chunking import normalize_ocr
@@ -32,7 +31,7 @@ class TextEntityMentionResult(BaseModel):
             value: Validated string from the LLM result.
         """
         if not value.strip():
-            raise LLMValidationError('blank_evidence', 'Evidence must contain non-whitespace characters')
+            raise ValueError('Evidence must contain non-whitespace characters')
         return value
 
 
@@ -55,7 +54,7 @@ class TextEntityResult(BaseModel):
             value: Validated proposed entity name.
         """
         if not value.strip():
-            raise LLMValidationError('blank_entity_name', 'Entity name must contain non-whitespace characters')
+            raise ValueError('Entity name must contain non-whitespace characters')
         return value
 
     @model_validator(mode='wrap')
@@ -223,8 +222,6 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
         for chunk in self.chunker.chunk_document(document).chunks:
             if not chunk.text.strip():
                 continue
-            logger.debug("Document %s: requesting text detection for page index %d chunk %d",
-                         document.id, chunk.page_index, chunk.index)
             try:
                 result = self.llm_prompter({'text': chunk.text},
                                            response_model=TextEntityDetectionResult)

@@ -188,10 +188,9 @@ def test_metadata_order_groups_original_sources_and_empty_pages(format, option, 
         assert span['page_index'] == page['page_index']
         assert (span['start'], span['end']) == (offset, offset + 5)
 
-    metadata.write_text('{"page_order": ["2", "private-metadata"]}')
+    metadata.write_text('{"page_order": ["2", "1"]}')
     assert cli.main(args) == 1
-    assert 'Invalid XML page order' in caplog.text
-    assert 'private-metadata' not in caplog.text
+    assert 'Missing stems' in caplog.text
     assert prompter.call_count == 3
     assert json.loads(target.read_text(encoding='utf-8')) == payload
 

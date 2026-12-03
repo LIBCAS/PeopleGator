@@ -1014,28 +1014,3 @@ def test_selection_without_search_hits_fails_without_creation(engine):
     assert engine.process_document(doc) is doc
     assert doc.text_entity_clusters[0].identity is None
     engine.db_api_service.create_entity.assert_not_called()
-
-
-@pytest.mark.parametrize('changes, rule', [
-    ({'action': 'create', 'item_id': 0}, 'create_with_candidate'),
-    ({'description': '', 'short_description': ''}, 'missing_consolidated_descriptions'),
-])
-def test_matching_model_logs_specific_rule_and_preserves_retry(engine, monkeypatch, caplog, changes, rule):
-    from people_gator.engines import llm
-
-    private_name = 'Private Name'
-    payload = decision('select', 0, name=private_name)
-    create = Mock(side_effect=[
-        responses_result(status='completed', output_text=json.dumps(dict(payload, **changes))),
-        responses_result(status='completed', output_text=json.dumps(payload)),
-    ])
-    monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
-    engine.llm_prompter = llm.LLMPrompter('https://example.invalid', 'private-token', 'mock',
-                                       prompt_template_user='{{ name }} {{ context }} {{ entities }}')
-    result = engine.match_entity(private_name, {'description': 'private-evidence'}, [candidate(name=private_name)])
-
-    assert result.action == 'select'
-    assert create.call_count == 2
-    assert create.call_args_list[0] == create.call_args_list[1]
-    assert f'schema=MatchingResponse, field=<root>, rule={rule}' in caplog.text
-    assert all(value not in caplog.text for value in (private_name, 'private-token', 'private-evidence'))

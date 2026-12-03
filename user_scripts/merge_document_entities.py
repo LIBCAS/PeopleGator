@@ -237,26 +237,15 @@ def main():
     library = metadata["document"]["library"]
 
     db_pages = db_api_service.get_document_pages(document_id, library)
-    if db_pages is None:
-        logger.error("Document %s: could not retrieve app pages for entity merging", document_id)
     page_count = len(db_pages["items"])
     progress_interval = max(1, (page_count + 9) // 10)
     logger.info("Document %s: merging entities across %d pages", document_id, page_count)
-    merged = failed = 0
     for page_index, db_page in enumerate(db_pages["items"], start=1):
         db_page_source_id = db_page["source_id"]
         logger.debug("Merging entities on page %s of document %s", db_page_source_id, document_id)
 
         db_page_entities = db_api_service.get_entities_for_page(db_page_source_id)
-        try:
-            result = evaluate_page_entities(llm_prompter, db_page_entities)
-        except Exception as exc:
-            logger.error("Document %s page source %s: could not prepare or evaluate consolidation (%s); merging stopped",
-                         document_id, db_page_source_id, type(exc).__name__)
-            raise
-        if result is None:
-            logger.error("Document %s page source %s: consolidation returned no decision; merging stopped",
-                         document_id, db_page_source_id)
+        result = evaluate_page_entities(llm_prompter, db_page_entities)
         for group in result.groups:
             entities = [db_page_entities["items"][i] for i in group.entity_ids]
             target_entity_id = entities[0]["entity_id"]
@@ -264,21 +253,12 @@ def main():
 
             logger.debug("Merging %d entities on page %s", len(other_entity_ids), db_page_source_id)
 
-            updated = db_api_service.merge_entities(
-                target_entity_id, other_entity_ids, description=group.long_description,
-                short_description=group.short_description)
-            if updated is None:
-                failed += 1
-                logger.warning("Document %s page source %s: merge into entity %s failed; continuing",
-                               document_id, db_page_source_id, target_entity_id)
-            else:
-                merged += 1
+            db_api_service.merge_entities(target_entity_id, other_entity_ids, description=group.long_description, short_description=group.short_description)
 
         if page_index % progress_interval == 0 or page_index == page_count:
             logger.info("Document %s: processed %d/%d pages", document_id, page_index, page_count)
 
-    logger.info("Document %s entity merging completed (%d pages): %d groups merged, %d failed",
-                document_id, page_count, merged, failed)
+    logger.info("Document %s entity merging completed (%d pages)", document_id, page_count)
     return 0
 
 
