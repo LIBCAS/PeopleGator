@@ -167,6 +167,7 @@ def test_cli_rejects_conflicting_embedding_destinations(tmp_path, monkeypatch, c
 
 @pytest.mark.parametrize('metadata_option', ['cli', 'ini'])
 def test_single_file_embedding_and_prompt_order_follow_resolved_pages(tmp_path, monkeypatch, document, metadata_option):
+    from people_gator.core.document_parser import DocumentParser
     from people_gator.core.layout import PeopleGatorPageLayout
     from user_scripts import parse_folder
 
@@ -193,14 +194,14 @@ def test_single_file_embedding_and_prompt_order_follow_resolved_pages(tmp_path, 
     # Simulate the embeddings and prompts attached by processing, while loading
     # the actual source XML, metadata and page order through the CLI.
     faces_by_page = {p.id: p.faces for p in document.page_layouts}
-    original_process_document = parse_folder.DocumentParser.process_document
+    original_process_document = DocumentParser.process_document
 
     def process_document(parser, loaded, **options):
         for page in loaded.page_layouts:
             page.regions.extend(faces_by_page[page.id])
         return original_process_document(parser, loaded, **options)
 
-    monkeypatch.setattr(parse_folder.DocumentParser, 'process_document', process_document)
+    monkeypatch.setattr(DocumentParser, 'process_document', process_document)
     first, second = [faces_by_page[page_id][0] for page_id in order]
     first.face_metadata.prompts = [{'prompt': 'first page'}]
     second.face_metadata.prompts = [{'prompt': 'second page'}]

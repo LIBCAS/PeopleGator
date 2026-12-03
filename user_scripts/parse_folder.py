@@ -1,5 +1,6 @@
 import os
 import json
+import sys
 from pathlib import Path
 from urllib.parse import quote
 import cv2
@@ -11,7 +12,10 @@ import configparser
 from safe_gpu import safe_gpu
 
 from people_gator.core.layout import PeopleGatorDocument, PeopleGatorFaceRegionLayout, render_to_image
-from people_gator.core.document_parser import DocumentParser
+
+
+logger = logging.getLogger(__name__)
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 
 def parse_arguments():
@@ -47,32 +51,67 @@ def parse_arguments():
     parser.add_argument("--device", choices=["gpu", "cpu"], default="cpu", help="Device to use for processing (default: cpu).")
     parser.add_argument("--gpu-id", type=int, default=None, help="GPU index to use (if device is gpu).")
 
-    parser.add_argument("--logging-level", choices=["DEBUG", "INFO", "WARNING", "ERROR"], default="INFO", help="Logging level (default: INFO).")
+    parser.add_argument("--console-logging-level", choices=LOG_LEVELS, help="Minimum stderr log level (default: WARNING).")
+    parser.add_argument("--file-logging-level", choices=LOG_LEVELS, help="Minimum file log level (default: DEBUG).")
+    parser.add_argument("--log-file-path", help="Append processing logs to this UTF-8 file.")
 
     args = parser.parse_args()
     return args
 
 
-def setup_logging(logging_level):
-    """Set the root logging level and format, adding handlers only when needed.
+def processing_log_filter(record):
+    """Keep full PeopleGator diagnostics and third-party warnings or higher.
 
     Args:
-        logging_level: Root logging level name accepted by the CLI.
+        record: Log record submitted to a processing log handler.
     """
-    level = logging.getLevelName(logging_level)
+    return (
+        record.levelno >= logging.WARNING
+        or record.name.partition(".")[0] in {"people_gator", "user_scripts", "processing_api", "__main__"}
+    )
 
-    log_formatter = logging.Formatter('[%(levelname)s|%(asctime)s|%(filename)s:%(name)s]: %(message)s', datefmt="%Y-%m-%d_%H-%M-%S")
 
+def setup_logging(console_logging_level="WARNING", file_logging_level="DEBUG", log_file_path=None):
+    """Configure the processing CLI's stderr and optional file destinations.
+
+    Args:
+        console_logging_level: Minimum severity for stderr.
+        file_logging_level: Minimum severity for the file.
+        log_file_path: Optional path to append to, creating parents as needed.
+
+    Raises:
+        OSError: A configured log file or its parent directories cannot be opened or created.
+    """
+    console_handler = logging.StreamHandler()
+    console_handler.setLevel(console_logging_level)
+    handlers = [("peoplegator-processing-console", console_handler)]
+    if log_file_path is not None:
+        path = Path(log_file_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = logging.FileHandler(path, mode="a", encoding="utf-8")
+        file_handler.setLevel(file_logging_level)
+        handlers.append(("peoplegator-processing-file", file_handler))
+
+    formatter = logging.Formatter('[%(levelname)s|%(asctime)s|%(filename)s:%(name)s]: %(message)s', datefmt="%Y-%m-%d_%H-%M-%S")
     root_logger = logging.getLogger()
-    root_logger.setLevel(level)
+    for handler in root_logger.handlers[:]:
+        if handler.name in {"peoplegator-processing-console", "peoplegator-processing-file"} or (
+            type(handler) is logging.StreamHandler and handler.stream is sys.stderr
+        ):
+            root_logger.removeHandler(handler)
+            handler.close()
 
-    if not root_logger.handlers:
-        root_logger.addHandler(logging.StreamHandler())
+    for name, handler in handlers:
+        handler.set_name(name)
+        handler.setFormatter(formatter)
+        handler.addFilter(processing_log_filter)
+        root_logger.addHandler(handler)
+    root_logger.setLevel(min(handler.level for _, handler in handlers))
 
-    root_handler = root_logger.handlers[0]
-    root_handler.setFormatter(log_formatter)
+    # Ultralytics has its own handler, including during its import by the parser.
+    logging.getLogger("ultralytics").addFilter(processing_log_filter)
 
-    root_logger.info("Logging initialized")
+    logger.info("Logging initialized")
 
 
 def get_device(device, gpu_index=None, logger=None):
@@ -123,7 +162,6 @@ def load_config(config_path):
     Args:
         config_path: Path to the INI configuration file to read.
     """
-    logging.getLogger(__name__).debug("Loading processing configuration")
     config = configparser.ConfigParser()
     config.read(config_path)
     return config
@@ -140,6 +178,8 @@ def create_document_parser(config, device, config_path):
     Returns:
         A parser with engines in configuration section order.
     """
+    from people_gator.core.document_parser import DocumentParser
+
     document_parser = DocumentParser(config, device, config_path)
     return document_parser
 
@@ -208,16 +248,30 @@ def main():
     args = parse_arguments()
     config_path = args.config
 
-    setup_logging(args.logging_level)
-    logger = logging.getLogger(__name__)
+    config_exists = os.path.isfile(config_path)
+    config = load_config(config_path) if config_exists else configparser.ConfigParser()
+    console_level = args.console_logging_level or config.get('PARSE_FOLDER', 'CONSOLE_LOGGING_LEVEL', fallback='WARNING')
+    file_level = args.file_logging_level or config.get('PARSE_FOLDER', 'FILE_LOGGING_LEVEL', fallback='DEBUG')
+    log_file_path = args.log_file_path
+    if log_file_path is None:
+        log_file_path = config.get('PARSE_FOLDER', 'LOG_FILE_PATH', fallback=None)
+
+    for key, level in (('CONSOLE_LOGGING_LEVEL', console_level), ('FILE_LOGGING_LEVEL', file_level)):
+        if level not in LOG_LEVELS:
+            raise SystemExit(f"Invalid {key}. Expected one of: {', '.join(LOG_LEVELS)}.")
+
+    try:
+        setup_logging(console_level, file_level, log_file_path)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"Cannot open processing log {log_file_path!r}: {exc}") from exc
 
     logger.debug("Processing CLI initialized on device %s", args.device)
 
-    if not os.path.isfile(config_path):
+    if not config_exists:
         logger.error("Config file does not exist: '%s'.", config_path)
         exit(-1)
 
-    config = load_config(args.config)
+    logger.debug("Processing configuration loaded")
 
     if 'PARSE_FOLDER' not in config:
         config.add_section('PARSE_FOLDER')
@@ -270,7 +324,7 @@ def main():
         logger.error("Choose only one embedding destination (OUTPUT_EMBEDDINGS_PATH or OUTPUT_EMBEDDINGS_FILE).")
         return 2
 
-    device = get_device(args.device, args.gpu_id, logger)
+    device = get_device(args.device, args.gpu_id, logging.getLogger("safe_gpu"))
 
     config_dir = os.path.dirname(config_path)
 

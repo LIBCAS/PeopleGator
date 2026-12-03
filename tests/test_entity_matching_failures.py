@@ -241,7 +241,7 @@ METHOD = ENTITY_MATCHING
 PROMPT_TEMPLATE_PATH = {prompt}
 API_KEY = private-api-key
 ''')
-    monkeypatch.setattr(sys, 'argv', ['peoplegator', '--config', str(config), '--device', 'cpu', '--logging-level', 'DEBUG'])
+    monkeypatch.setattr(sys, 'argv', ['peoplegator', '--config', str(config), '--device', 'cpu', '--console-logging-level', 'DEBUG'])
     monkeypatch.setattr(parse_folder, 'load_document', Mock(return_value=doc))
     with caplog.at_level(logging.DEBUG):
         assert parse_folder.main() == 0

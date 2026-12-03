@@ -131,6 +131,9 @@ peoplegator \
 ~~~
 
 For PAGE XML use `--input-xml-path` and `--output-xml-path`. `--output-render-path` adds visual annotations.
+Processing logs default to `WARNING` on stderr. Use `--log-file-path` to append
+to a file and set each destination's threshold independently. See the [logging
+options](docs/PROCESSING.md#logging).
 `--output-face-prompts-path ./output/face-prompts` optionally saves one rendered
 LLM prompt/raw-response JSON list per face, including failed attempts; see
 [face diagnostics](docs/OUTPUT_FORMATS.md#face-llm-diagnostics). App import/export requires separate `[DB_API]` configuration and appropriate document metadata; see [Processing](docs/PROCESSING.md). The example illustrates the current CLI arguments; adapt the paths and model configuration for your local data.
