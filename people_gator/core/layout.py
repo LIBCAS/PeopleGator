@@ -64,13 +64,6 @@ class Position:
 class PeopleGatorIdentity:
     """A proposed person name and attributes, optional app ID, and external IDs."""
 
-    # Missing optional fields in older Pickle checkpoints use these defaults.
-    first_name: str | None = None
-    middle_names: str | None = None
-    surname: str | None = None
-    birth_date: str | None = None
-    death_date: str | None = None
-
     def __init__(self, name: str|None, peoplegator_id: str|None, other_ids: dict[str, str]|None = None,
                  *, first_name: str | None = None, middle_names: str | None = None,
                  surname: str | None = None, birth_date: str | None = None,
@@ -90,8 +83,11 @@ class PeopleGatorIdentity:
         self.name: str|None = name
         self.peoplegator_id: str|None = peoplegator_id
         self.other_ids: dict[str, str]|None = other_ids
-        self.set_person_attributes(first_name=first_name, middle_names=middle_names,
-                                   surname=surname, birth_date=birth_date, death_date=death_date)
+        self.first_name: str | None = first_name
+        self.middle_names: str | None = middle_names
+        self.surname: str | None = surname
+        self.birth_date: str | None = birth_date
+        self.death_date: str | None = death_date
 
     def set_person_attributes(self, *, first_name=None, middle_names=None, surname=None,
                               birth_date=None, death_date=None):
@@ -860,8 +856,6 @@ class PeopleGatorTextEntityMention:
     retain OCR spelling; proposed_name/description are separate model evidence.
     """
 
-    person_attributes: dict[str, str] | None = None
-
     def __init__(self,
                  name: str,
                  text: str,
@@ -885,7 +879,7 @@ class PeopleGatorTextEntityMention:
             description: Optional detection context in the source language.
             person_attributes: Optional structured person evidence from detection.
         """
-        self.person_attributes = person_attributes
+        self.person_attributes: dict[str, str] | None = person_attributes
         self.source_spans = tuple(source_spans)
         self.proposed_name = proposed_name
         self.description = description
@@ -1132,8 +1126,6 @@ class PeopleGatorPageLayout(AnnoPagePageLayout):
 class PeopleGatorTextEntityCluster:
     """Document-wide mention group with a proposed name and optional app identity."""
 
-    person_attributes: dict[str, str] | None = None
-
     def __init__(self,
                  text_entities: list[PeopleGatorTextEntityMention],
                  identity: PeopleGatorIdentity | None = None,
@@ -1151,7 +1143,7 @@ class PeopleGatorTextEntityCluster:
             short_description: Optional concise evidence-based description.
             person_attributes: Optional consolidated person evidence from clustering.
         """
-        self.person_attributes = person_attributes
+        self.person_attributes: dict[str, str] | None = person_attributes
         self.text_entities: list[PeopleGatorTextEntityMention] = text_entities
         self.identity: PeopleGatorIdentity | None = identity
         self.name: str|None = name

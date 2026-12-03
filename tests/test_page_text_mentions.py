@@ -585,3 +585,24 @@ def test_page_round_trip_keeps_structured_identity_in_faces_and_mention_fragment
     assert restored.text_entities[1].page_identity is None
     assert restored.text_entities[2].page_identity.identity.person_attributes() == attributes
     assert restored.faces[0].face_metadata.page_identity.identity.person_attributes() == attributes
+
+
+def test_person_models_initialize_structured_instance_attributes():
+    from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorTextEntityCluster, PeopleGatorTextEntityMention
+
+    unknown = dict(first_name=None, middle_names=None, surname=None, birth_date=None, death_date=None)
+    identity = PeopleGatorIdentity('Jan Novák', None)
+    assert unknown.items() <= vars(identity).items()
+    attributes = dict(unknown, first_name='Jan', middle_names='Josef Matěj', surname='Novák', birth_date='1875-03-12')
+    identity = PeopleGatorIdentity('Jan Novák', None, **attributes)
+    assert attributes.items() <= vars(identity).items()
+    assert attributes.items() <= vars(PeopleGatorIdentity.from_dict(identity.to_dict())).items()
+
+    mention = PeopleGatorTextEntityMention('Jan Novák', 'Jan Novák')
+    cluster = PeopleGatorTextEntityCluster([mention])
+    assert vars(mention)['person_attributes'] is None
+    assert vars(cluster)['person_attributes'] is None
+    evidence = {'birth_date': '1875-03-12'}
+    mention = PeopleGatorTextEntityMention('Jan Novák', 'Jan Novák', person_attributes=evidence)
+    cluster = PeopleGatorTextEntityCluster([mention], person_attributes=evidence.copy())
+    assert vars(mention)['person_attributes'] == vars(cluster)['person_attributes'] == evidence
