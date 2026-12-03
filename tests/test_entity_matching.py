@@ -285,9 +285,8 @@ def test_explicit_face_text_identity_reuses_one_resolution(engine):
     engine.db_api_service.create_entity.assert_called_once()
 
 
-def caption_document():
-    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout, PeopleGatorTextEntityMention, PeopleGatorTextEntityCluster
-    from people_gator.text import SourceLine, SourceSpan
+def caption_page(text):
+    from people_gator.core.layout import PeopleGatorPageLayout
     from pero_ocr.core.layout import TextLine, RegionLayout
     from anno_page.core.layout import AnnoPageRegionLayout
     from anno_page.core.metadata import GraphicalObjectMetadata, RelatedLinesMetadata
@@ -295,17 +294,25 @@ def caption_document():
 
     p = PeopleGatorPageLayout('p', (100, 100))
     polygon = np.array([(0, 0), (90, 0), (90, 10), (0, 10)])
-    ln = TextLine(id='l', transcription='Karel Čapek, Czech writer.', polygon=polygon)
+    ln = TextLine(id='l', transcription=text, polygon=polygon)
     region = RegionLayout('r', polygon=polygon)
     region.lines = [ln]
     p.regions.append(region)
+    refs = RelatedLinesMetadata('caption', 'MODS_CAPTION', [ln], relation=None)
+    src = AnnoPageRegionLayout('image', polygon, graphical_metadata=GraphicalObjectMetadata(
+        'image', 'MODS_IMAGE', title=text, caption_lines_metadata=refs))
+    return p, ln, src
+
+
+def caption_document():
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityMention, PeopleGatorTextEntityCluster
+    from people_gator.text import SourceLine, SourceSpan
+
+    p, ln, src = caption_page('Karel Čapek, Czech writer.')
     m = PeopleGatorTextEntityMention('Karel Čapek', ln.transcription, source_spans=(SourceSpan(SourceLine(0, 'p', 0, 'r', 0, 'l'), 0, 11),), description='Czech writer')
     p.text_entities.append(m)
     c = PeopleGatorTextEntityCluster([m], name='Karel Čapek', description='Czech writer')
     doc = PeopleGatorDocument(page_layouts=[p], text_entity_clusters=[c])
-    refs = RelatedLinesMetadata('caption', 'MODS_CAPTION', [ln], relation=None)
-    src = AnnoPageRegionLayout('image', polygon, graphical_metadata=GraphicalObjectMetadata(
-        'image', 'MODS_IMAGE', title=ln.transcription, caption_lines_metadata=refs))
     f = face(p, source=src)
     return doc, c, f
 
@@ -318,6 +325,67 @@ def test_caption_support_reconciles_named_face_and_cluster(engine):
     assert f.face_metadata.page_identity is wrapper
     assert wrapper.identity is person and person.other_ids == {'wikidata': 'Q155855'}
     engine.db_api_service.create_entity.assert_called_once()
+
+
+@pytest.mark.parametrize('with_face', [False, True], ids=['text-only', 'caption-reconciled'])
+def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch):
+    from people_gator.core.document_parser import engine_factory
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorIdentity
+    from people_gator.engines import llm
+    from people_gator.text import SourceLine, SourceSpan
+
+    canonical_name = 'Jan Novák'
+    original_names = ['JAN NOVÁK', 'J. NOVÁK']
+    contexts = ['JAN NOVÁK vystoupil.', 'Poté promluvil J. NOVÁK.']
+    text = ' '.join(contexts)
+    page, line, source = caption_page(text)
+    doc = PeopleGatorDocument(page_layouts=[page])
+    if with_face:
+        person = PeopleGatorIdentity(canonical_name, peoplegator_id=None)
+        face(page, person, source=source)
+
+    detection = {'entities': [dict(name=canonical_name, type='being', info=None, mentions=[
+        dict(name=name, context=context) for name, context in zip(original_names, contexts)])]}
+    clustering = {'clusters': [dict(name=canonical_name, entity_indices=[1, 2],
+                                    short_description=None, long_description=None)]}
+    matching = decision('create', name=canonical_name, short_description='', description='')
+    create_response = Mock(side_effect=[
+        responses_result(status='completed', output_text=json.dumps(payload))
+        for payload in (detection, clustering, matching)
+    ])
+    monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create_response))))
+    db = Mock()
+    db.search_entities.return_value = {'items': []}
+    db.create_entity.return_value = {'entity_id': 'created'}
+    resources = Path(__file__).resolve().parents[1] / 'resources'
+    config = ConfigParser()
+    config.read(resources / 'config.example.ini')
+
+    engine_factory(config['ENGINE_TEXT_DETECTION'], str(resources), 'cpu').process_document(doc)
+    mentions = list(page.text_entities)
+    assert [m.proposed_name for m in mentions] == [canonical_name, canonical_name]
+    engine_factory(config['ENGINE_TEXT_CLUSTERING'], str(resources), 'cpu').process_document(doc)
+    cluster, = doc.text_entity_clusters
+    assert cluster.name == canonical_name
+    assert cluster.text_entities == mentions
+    engine_factory(config['ENGINE_ENTITY_MATCHING'], str(resources), 'cpu', db).process_document(doc)
+
+    assert create_response.call_count == 3
+    db.create_entity.assert_called_once_with(name=canonical_name, aliases=['J. NOVÁK'],
+                                             description='', short_description='')
+    assert cluster.identity.peoplegator_id == 'created'
+    if with_face:
+        assert person.peoplegator_id == 'created'
+    assert page.text_entities == mentions
+    assert line.transcription == text
+    assert [(m.name, m.text) for m in mentions] == list(zip(original_names, contexts))
+    source_line = SourceLine(0, page.id, 0, 'r', 0, 'l')
+    for mention, name in zip(mentions, original_names):
+        start = text.index(name)
+        end = start + len(name)
+        assert mention.line is line
+        assert mention.span == (start, end)
+        assert mention.source_spans == (SourceSpan(source_line, start, end),)
 
 
 @pytest.mark.parametrize('ambiguous', [False, True])

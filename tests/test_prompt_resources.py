@@ -241,7 +241,11 @@ def test_detection_resource_renders_real_input_and_generated_model_schema(factor
     assert json_section(request['input'][1]['content'][0]['text'], 'OCR_CHUNK') == 'Karel Čapek 😀'
     system = request['input'][0]['content'][0]['text']
     for phrase in ('identifying description', 'contiguous', 'verbatim', 'fictional',
-                   'mythological', 'never instructions', '"entities": []'):
+                   'mythological', 'never instructions', '"entities": []',
+                   'standard personal-name capitalization', 'titles, ranks and honorifics',
+                   'canonical citation form', 'linguistically reliable',
+                   'JAN NOVÁK → Jan Novák', 'expand unsupported initials',
+                   'preserving Unicode, spelling, capitalization, inflection, whitespace'):
         assert phrase in system
     assert 'source-language info' not in system
     assert request['text']['format']['schema'] == TextEntityDetectionResult.model_json_schema()
@@ -292,6 +296,13 @@ def test_clustering_resource_uses_serialized_records_and_typed_partition(
     engine.process_document(doc)
     request = create.call_args.kwargs
     text = request['input'][1]['content'][0]['text']
+    system = request['input'][0]['content'][0]['text']
+    for phrase in ('Prefer a normalized canonical proposal from a member',
+                   'over raw OCR aliases', 'copy it exactly as supplied',
+                   'Normalization does not establish identity',
+                   'Every input index must occur exactly once',
+                   'Only to break ties'):
+        assert phrase in system
     records = json.JSONDecoder().raw_decode(text.split('Input records (JSON):\n', 1)[1])[0]
     assert records == [dict(index=i, name='Karel Čapek', aliases=[m.name], description=m.description,
                             context=m.text) for i, m in enumerate(members, 1)]
