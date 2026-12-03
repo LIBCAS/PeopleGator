@@ -552,8 +552,9 @@ The entity-merging utility, DocAPI client, and worker use their own
 and rotating log file options.
 
 Project loggers use module names and parameterized messages. Diagnostics omit
-credentials, proposed person names, OCR/caption text, API response bodies, and
-exception messages that may contain private payloads. Include the operation and
+credentials, proposed person names, OCR/caption text, and private exception
+payloads, subject to the PeopleGatorApp failure-response exception below.
+Include the operation and
 safe document, page or annotation context available at the log site. Match each
 message to the existing outcome, such as a skipped face or a failed image upload
 followed by a layout upload. A completed processing command can include partial
@@ -563,8 +564,17 @@ Database failures identify the HTTP method, logical endpoint, actual and
 expected status, and safe local identifiers where available. For example,
 `create_face failed (HTTP 422); expected 201 [POST faces endpoint] for face face_1`.
 Logical endpoint labels omit request URLs and route overrides, which can carry
-private values. Error paths use the HTTP status and existing validation branches.
-JSON decoding errors still propagate after the diagnostic.
+private values. PeopleGatorApp failure warnings and errors in the database
+service include the complete response body when available, including for JSON
+decoding, response shape and response-model errors. Model errors include the
+exception type and, for Pydantic validation failures, the error count. JSON
+decoding errors still propagate after the diagnostic. Successful responses and
+expected lookup misses do not include bodies.
+
+Failure response bodies can contain personal information or other sensitive
+server-provided data. Restrict access to processing log files and captured
+console logs, and review them before sharing. Request credentials, passwords,
+authorization headers and authentication tokens are never logged independently.
 
 LLM validation warnings identify the attempt and the schema name from the
 prepared request, when present. DEBUG logs from matching validators identify

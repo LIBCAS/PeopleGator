@@ -33,7 +33,7 @@ def service(monkeypatch):
     return db.DatabaseApiService(config['DB_API'])
 
 
-def test_list_face_models_follows_get_response_conventions(service):
+def test_list_face_models_follows_get_response_conventions(service, caplog):
     from people_gator.core.db import FaceModelListResponse
 
     payload = {'items': [{'model_stub': MODEL_STUB, 'embedding_dim': 512}]}
@@ -49,8 +49,12 @@ def test_list_face_models_follows_get_response_conventions(service):
     assert service.get_face_models() is None
     service.connector.get.return_value.json.assert_not_called()
 
-    service.connector.get.return_value = response(200, {'items': [{'model_stub': MODEL_STUB}]})
+    invalid = {'items': [{'model_stub': MODEL_STUB}]}
+    service.connector.get.return_value = response(200, invalid)
+    service.connector.get.return_value.text = json.dumps(invalid)
     assert service.get_face_models(response_model=FaceModelListResponse) is None
+    assert 'invalid response model (ValidationError, HTTP 200)' in caplog.text
+    assert 'validation error count: 1; API response: ' + json.dumps(invalid) in caplog.text
     service.connector.get.return_value.json.side_effect = ValueError('invalid JSON')
     with pytest.raises(ValueError, match='invalid JSON'):
         service.get_face_models(response_model=FaceModelListResponse)

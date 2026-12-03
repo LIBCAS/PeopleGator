@@ -295,27 +295,34 @@ def test_no_eligible_detection_regions(processing, caplog):
 
 
 @pytest.mark.parametrize("failure", ["http", "model", "json"])
-def test_database_failures_are_safe(processing, caplog, failure):
+def test_database_failures_log_complete_response_without_request_data(processing, caplog, failure):
     from people_gator.core.db import DatabaseApiService
 
-    secret = "secret-token-personal-payload"
+    secret = "private-request-query"
+    body = "PeopleGatorApp returned the following detail:\n" + "é" * 4096 + "\nend of response"
     service = object.__new__(DatabaseApiService)
     service.api_url = "https://example.invalid"
-    response = Mock(status_code=503 if failure == "http" else 200, text=secret)
-    response.json.return_value = {"private": secret}
+    response = Mock(status_code=503 if failure == "http" else 200, text=body)
+    response.json.return_value = {"items": []}
     service.connector = Mock()
     service.connector.get.return_value = response
-    model = Mock(side_effect=ValueError(secret)) if failure == "model" else None
+    exception = ValueError("private-exception-detail")
+    model = Mock(side_effect=exception) if failure == "model" else None
     with caplog.at_level(logging.DEBUG):
         if failure == "json":
-            response.json.side_effect = ValueError(secret)
-            with pytest.raises(ValueError, match=secret):
+            response.json.side_effect = exception
+            with pytest.raises(ValueError) as caught:
                 service.search_entities(secret)
+            assert caught.value is exception
         else:
             assert service.search_entities(secret, response_model=model) is None
+    service.connector.get.assert_called_once_with(
+        "https://example.invalid/api/v1/search-entities", params={"query.text": secret})
     assert secret not in caplog.text
-    assert "Database" in caplog.text
-    assert any(r.levelno >= logging.WARNING for r in caplog.records)
+    assert "private-exception-detail" not in caplog.text
+    record, = (r for r in caplog.records if r.levelno >= logging.WARNING)
+    assert record.getMessage().endswith("; API response: " + body)
+    assert response.json.call_count == (0 if failure == "http" else 1)
 
 
 @pytest.mark.parametrize("failure", ["network", "json", "schema"])
@@ -585,17 +592,31 @@ def test_batch_assignment_page_requests(processing, parallel, caplog, tmp_path):
     assert "after" not in caplog.text
 
 
-def test_database_lookup_not_found_is_debug(processing, caplog):
+@pytest.mark.parametrize("status", [200, 404, 503])
+def test_database_lookup_only_logs_failure_response_text(processing, caplog, status):
     from people_gator.core.db import DatabaseApiService
 
     service = object.__new__(DatabaseApiService)
     service.api_url = "https://example.invalid"
     service.connector = Mock()
-    service.connector.get.return_value = SimpleNamespace(status_code=404)
+    body = "private-lookup-response"
+    response = Mock(status_code=status, text=body)
+    response.json.return_value = {"items": []}
+    service.connector.get.return_value = response
     with caplog.at_level(logging.DEBUG):
-        assert service.get_document_info("doc1", "library1") is None
-    assert "get_document_info lookup returned no usable record (HTTP 404" in caplog.text
-    assert all(record.levelno == logging.DEBUG for record in caplog.records)
+        assert service.get_document_info("doc1", "library1") == ({"items": []} if status == 200 else None)
+    if status == 503:
+        record, = caplog.records
+        assert record.levelno == logging.WARNING
+        assert record.getMessage().endswith("; API response: " + body)
+    elif status == 404:
+        record, = caplog.records
+        assert record.levelno == logging.DEBUG
+        assert "lookup returned no usable record (HTTP 404" in record.getMessage()
+        assert body not in record.getMessage()
+    else:
+        assert not caplog.records
+    assert response.json.call_count == (1 if status == 200 else 0)
 
 
 def test_http_transport_failure_propagates_without_payload(processing, caplog):
@@ -668,7 +689,7 @@ def test_entity_merge_progress_at_info(processing, monkeypatch, caplog, page_cou
         assert private not in caplog.text
 
 
-def test_database_rejection_context_omits_route_override_and_body(processing, caplog):
+def test_database_rejection_context_omits_route_override(processing, caplog):
     from people_gator.core.db import DatabaseApiService
 
     service = object.__new__(DatabaseApiService)
@@ -686,7 +707,8 @@ def test_database_rejection_context_omits_route_override_and_body(processing, ca
     assert "create_document failed (HTTP 422); expected 201 [POST documents endpoint]" in caplog.text
     assert "for document doc-1 in library archive" in caplog.text
     assert "/api/v1/documents" not in caplog.text
-    assert "private-" not in caplog.text
+    assert "API response: private-server-body" in caplog.text
+    assert all(value not in caplog.text for value in ("private-url", "private-path", "private-token", "private-title"))
 
 
 def test_database_invalid_json_logs_operation_and_preserves_exception(processing, caplog):
@@ -695,8 +717,8 @@ def test_database_invalid_json_logs_operation_and_preserves_exception(processing
     service = object.__new__(DatabaseApiService)
     service.api_url = "https://example.invalid"
     service.connector = Mock()
-    failure = ValueError("private-response")
-    response = Mock(status_code=200)
+    failure = ValueError("private-exception")
+    response = Mock(status_code=200, text="private-invalid-response-body")
     response.json.side_effect = failure
     service.connector.get.return_value = response
     with caplog.at_level(logging.DEBUG), pytest.raises(ValueError) as caught:
@@ -705,4 +727,5 @@ def test_database_invalid_json_logs_operation_and_preserves_exception(processing
     assert service.connector.get.call_count == 1
     assert "get_page_info: invalid JSON response (HTTP 200) [GET pages endpoint]" in caplog.text
     assert "for page page-2 of document doc-1" in caplog.text
-    assert "private-response" not in caplog.text
+    assert "API response: private-invalid-response-body" in caplog.text
+    assert "private-exception" not in caplog.text

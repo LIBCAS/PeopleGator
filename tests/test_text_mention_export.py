@@ -341,6 +341,7 @@ def test_only_http_201_is_success(api, status):
 def test_service_failure_conventions(api, caplog, failure):
     import requests
     response = api.connector.post.return_value
+    response.text = "synthetic text-mention failure response"
     options = {}
     raises = None
     if failure == 'http':
@@ -367,6 +368,7 @@ def test_service_failure_conventions(api, caplog, failure):
         else:
             assert api.create_text_mention(' K. Čapek ', ENTITY, SOURCES[0], **options) is None
     assert PRIVATE not in caplog.text
+    assert ("API response: " + response.text in caplog.text) == (failure != "connector")
     if failure == 'http':
         response.json.assert_not_called()
 
