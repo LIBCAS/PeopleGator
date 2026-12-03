@@ -364,8 +364,8 @@ with original mention references, proposed names/descriptions and optional
 `short_description`. `identity=None` represents a group before app linking; no
 app ID or page identity is fabricated or propagated. This is an in-memory
 contract for clustering: this stage adds no ALTO/PAGE text-cluster serialization
-or app persistence. Member occurrences can later be written to PAGE XML, and
-resolved occurrences can use app export below. See
+or app persistence. Member occurrences can later be written to PAGE XML or sent
+through app export below. See
 [clustering configuration and safety](PROCESSING.md#document-text-entity-clustering-text_entity_clustering).
 
 
@@ -380,8 +380,8 @@ receive no fabricated wrapper or app ID. Distribution skips conflicting protecte
 IDs and never rebuilds document clusters by database ID.
 
 This is the handoff for step 7 of #33. The PAGE writer can persist member
-occurrences, their spans and page identities. The app exporter handles
-resolved occurrences through its separate export path. Face output can use
+occurrences, their spans and page identities. The app exporter handles linked and
+unlinked occurrences through its separate export path. Face output can use
 resolved IDs through its existing fields. Recoverable
 entity-matching unit failures return the document with that unit unresolved, so
 configured final XML/render/face-prompt outputs can still be written. Failed
@@ -406,7 +406,7 @@ with named faces, plus text-only generation in both formats.
 
 ## PeopleGatorApp text-mention export
 
-Normal `export_document()` / `export_to_app` sends one request per linked page
+Normal `export_document()` / `export_to_app` sends one request per eligible page
 occurrence, independently of document clusters or unique names. The app's
 [`TextMentionCreateRequest`](https://github.com/DCGM/PeopleGatorApp/blob/main/people-gator-api/src/people_gator_api/schemas/mentions.py)
 accepts these exported fields:
@@ -415,18 +415,23 @@ accepts these exported fields:
 | --- | --- |
 | `name` | Exact recorded `mention.name`, preserving spelling and whitespace |
 | `context` | Existing `mention.text`, or null when absent/empty |
-| `entity_id` | Resolved `mention.page_identity.identity.peoplegator_id` UUID |
+| `entity_id` | Resolved `mention.page_identity.identity.peoplegator_id` UUID for linked occurrences |
 | `source_id` | Registered app page `source_id`, not the archive/layout ID |
-| `entity_link_state` | `automatic`, consistent with face export; never manually verified |
+| `entity_link_state` | `automatic` for linked occurrences |
 
-Unresolved/invalid IDs and unusable recorded names are skipped with diagnostic
-counts, without creating entities or changing mention data. Each failed create
-is logged independently and remaining annotations and page artifacts continue.
+When the page identity is absent or has no resolved app ID, the create request
+omits both `entity_id` and `entity_link_state`. The app returns null for both
+fields, and the mention can be assigned manually in PeopleGatorApp.
+
+Malformed non-null IDs and unusable recorded names are skipped with diagnostic
+counts. Export preserves mention data and identity associations without creating
+placeholder entities. Each failed create is logged independently, and export
+continues with the remaining annotations and page artifacts.
 
 The app payload cannot store `source_spans`, OCR character offsets, local XML tags
 or external mention identifiers. These remain available in memory. PAGE XML
-persistence is described above. Database import, cluster persistence and unlinked
-mention creation are outside the app export contract.
+persistence is described above. Database import and cluster persistence are outside
+the app export contract.
 
 Identical names at separate positions are intentionally sent separately.
 Repeated export can append duplicates; strict per-occurrence idempotency is
@@ -434,7 +439,7 @@ unavailable with the current API. `drop_existing_annotations` still removes only
 faces and does **not** delete or replace text mentions. There is no automatic
 deduplication, deletion or retry of uncertain mention writes. Reconcile app state
 before repeating an export after a partial/uncertain write. See
-[processing behavior](PROCESSING.md#linked-text-mention-export).
+[processing behavior](PROCESSING.md#text-mention-export).
 
 
 ## Face embeddings

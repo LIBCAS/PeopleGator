@@ -110,20 +110,16 @@ def test_distinct_mentions_in_one_page_keep_their_own_names_and_links(document, 
     service.create_entity.assert_not_called()
 
 
-@pytest.mark.parametrize('bad', ['wrapper', 'identity', None, '', ' ', 'not-a-uuid', 123, True])
-def test_unresolved_and_invalid_ids_are_skipped(document, service, caplog, bad):
+@pytest.mark.parametrize('bad', ['', ' ', 'not-a-uuid', 123, True])
+def test_invalid_non_null_ids_are_skipped(document, service, caplog, bad):
     from people_gator.core.document_parser import export_document
     item = mention(entity_id=bad)
-    if bad == 'wrapper':
-        item.page_identity = None
-    elif bad == 'identity':
-        item.page_identity.identity = None
     document.page_layouts[0].text_entities = [item]
     with caplog.at_level(logging.DEBUG):
         export_document(document, service)
     service.create_text_mention.assert_not_called()
     service.create_entity.assert_not_called()
-    assert 'skipped 1 unresolved/invalid text mentions' in caplog.text
+    assert 'skipped 1 invalid text mentions' in caplog.text
     assert PRIVATE not in caplog.text
     assert service.put_page_layout.call_count == 2
 
@@ -137,7 +133,7 @@ def test_unusable_names_are_skipped(document, service, caplog, name):
     service.create_text_mention.assert_not_called()
     service.create_entity.assert_not_called()
     assert item.name == name
-    assert 'skipped 1 unresolved/invalid text mentions' in caplog.text
+    assert 'skipped 1 invalid text mentions' in caplog.text
 
 
 @pytest.mark.parametrize('with_text', [True, False])
@@ -219,27 +215,65 @@ def test_create_page_payload_and_existing_positional_arguments(api, page_number)
 
 def test_parser_entry_point_and_reexport_keeps_every_occurrence(document, service, monkeypatch):
     from people_gator.core import document_parser
-    document.page_layouts[0].text_entities = [mention(), mention()]
+    document.page_layouts[0].text_entities = [mention(), mention(entity_id=None)]
     monkeypatch.setattr(document_parser, 'DatabaseApiService', Mock(return_value=service))
     config = ConfigParser()
     config.read_dict({'DB_API': {}})
     parser = document_parser.DocumentParser(config, 'cpu', '.')
     for _ in range(2):
         assert parser.process_document(document, export_to_app=True, drop_existing_annotations=True) is document
-    assert service.create_text_mention.call_count == 4
+    assert [entry.kwargs['entity_id'] for entry in service.create_text_mention.call_args_list] == [
+        ENTITY, None, ENTITY, None,
+    ]
     assert service.delete_document_annotations.call_args_list == [call(document.id, library=document.library)] * 2
     service.get_text_mentions_for_page.assert_not_called()
     service.get_text_mentions_for_document.assert_not_called()
 
 
 @pytest.mark.parametrize('context', [None, ''])
-def test_absent_context_and_skips_do_not_block_valid_occurrence(document, service, context):
+def test_linked_and_unlinked_occurrences_export_independently(document, service, caplog, context):
     from people_gator.core.document_parser import export_document
-    document.page_layouts[0].text_entities = [mention(entity_id=None), mention(name=' '), mention(context=context)]
+    linked = mention()
+    without_page_identity = mention(context='Včera K. Čapek četl.')
+    without_page_identity.page_identity = None
+    without_app_id = mention(entity_id=None, context=context)
+    wrapper = without_app_id.page_identity
+    identity = wrapper.identity
+    document.page_layouts[1].text_entities = [
+        linked, without_page_identity, mention(name=' '), without_app_id,
+    ]
+
+    with caplog.at_level(logging.INFO):
+        export_document(document, service)
+
+    assert service.create_text_mention.call_args_list == [
+        call(name=' K. Čapek ', context='K. Čapek\npíše.', entity_id=ENTITY, source_id=SOURCES[1]),
+        call(name=' K. Čapek ', context='Včera K. Čapek četl.', entity_id=None, source_id=SOURCES[1]),
+        call(name=' K. Čapek ', context=None, entity_id=None, source_id=SOURCES[1]),
+    ]
+    assert without_page_identity.page_identity is None
+    assert without_app_id.page_identity is wrapper
+    assert wrapper.identity is identity
+    assert identity.peoplegator_id is None
+    assert without_app_id.text == context
+    service.create_entity.assert_not_called()
+    service.put_person_entity.assert_not_called()
+    assert 'archive-page-1: exported 3 text mentions; 0 failed; 1 skipped' in caplog.text
+
+
+def test_missing_identity_inside_page_wrapper_exports_unlinked(document, service):
+    from people_gator.core.document_parser import export_document
+    item = mention()
+    wrapper = item.page_identity
+    wrapper.identity = None
+    document.page_layouts[0].text_entities = [item]
+
     export_document(document, service)
-    service.create_text_mention.assert_called_once_with(name=' K. Čapek ', context=None,
-                                                       entity_id=ENTITY, source_id=SOURCES[0])
-    assert document.page_layouts[0].text_entities[-1].text == context
+
+    service.create_text_mention.assert_called_once_with(
+        name=item.name, context=item.text, entity_id=None, source_id=SOURCES[0])
+    assert item.page_identity is wrapper
+    assert wrapper.identity is None
 
 
 def test_empty_document_preserves_existing_flow(document, service):
@@ -273,6 +307,26 @@ def test_sending_payload_and_optional_model(api):
         'name': ' K. Čapek ', 'entity_id': ENTITY, 'source_id': SOURCES[0],
         'context': 'K. Čapek\npíše.', 'entity_link_state': 'automatic'})
     assert isinstance(api.create_text_mention(' K. Čapek ', ENTITY, SOURCES[0], response_model=Response), Response)
+
+
+def test_unlinked_payload_omits_entity_fields_and_accepts_null_response_id(api):
+    response = response_payload(entity_id=None, entity_link_state=None, context=None)
+    api.connector.post.return_value.json.return_value = response
+
+    assert api.create_text_mention(' K. Čapek ', None, SOURCES[0]) == response
+    api.connector.post.assert_called_once_with('https://example.invalid/api/v1/text-mentions', json={
+        'name': ' K. Čapek ', 'context': None, 'source_id': SOURCES[0],
+    })
+
+
+@pytest.mark.parametrize('entity_id', ['malformed', 'missing'])
+def test_unlinked_response_still_requires_a_valid_entity_id_field(api, entity_id):
+    response = response_payload(entity_id='invalid-uuid')
+    if entity_id == 'missing':
+        del response['entity_id']
+    api.connector.post.return_value.json.return_value = response
+
+    assert api.create_text_mention(' K. Čapek ', None, SOURCES[0]) is None
 
 
 @pytest.mark.parametrize('status', [200, 400, 401, 422, 500, 503])
@@ -328,15 +382,16 @@ def test_failed_mention_does_not_stop_other_mentions_faces_or_uploads(document, 
     if failure == 'json':
         first.json.side_effect = ValueError(PRIVATE)
     second = api.connector.post.return_value
+    second.json.return_value = response_payload(entity_id=None, entity_link_state=None)
     api.connector.post.side_effect = [requests.ConnectionError(PRIVATE) if failure == 'connector' else first, second]
     service.create_text_mention.side_effect = api.create_text_mention
-    document.page_layouts[0].text_entities = [mention(), mention()]
+    document.page_layouts[0].text_entities = [mention(), mention(name=' '), mention(entity_id=None)]
     face = PeopleGatorFaceRegionLayout('face', np.array([(0, 0), (10, 0), (10, 10)]), None, None)
     document.page_layouts[1].regions.append(face)
     with caplog.at_level(logging.DEBUG):
         export_document(document, service)
     assert api.connector.post.call_count == 2
-    assert 'exported 1 text mentions; 1 failed' in caplog.text
+    assert 'exported 1 text mentions; 1 failed; 1 skipped' in caplog.text
     assert PRIVATE not in caplog.text
     service.create_face.assert_called_once_with(face, SOURCES[1], accepted_face_models=None)
     assert service.put_page_image.call_count == service.put_page_layout.call_count == 2

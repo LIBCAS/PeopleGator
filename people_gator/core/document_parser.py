@@ -218,9 +218,10 @@ def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
 
     The app registry is read once before page export to determine accepted embeddings.
     Each face with a valid recorded UUID is looked up before export.
-    Text occurrences require a recorded name and resolved entity UUID. Failures
-    are isolated per mention. Re-export can append duplicate text rows: the app
-    create contract has no external occurrence ID or OCR offsets.
+    Text occurrences require a usable recorded name and are exported unlinked
+    when no entity UUID is resolved. Failures are isolated per mention. Re-export
+    can append duplicate text rows because the app create contract has no external
+    occurrence ID or OCR offsets.
 
     Args:
         document: Document to process or transfer; updated in place.
@@ -305,16 +306,21 @@ def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
 
         exported_mentions = skipped_mentions = failed_mentions = 0
         for mention in page_layout.text_entities:
-            identity = mention.page_identity.identity if mention.page_identity else None
-            entity_id = identity.peoplegator_id if identity else None
-            if not isinstance(mention.name, str) or not mention.name.strip() or not isinstance(entity_id, str):
+            page_identity = mention.page_identity
+            identity = page_identity.identity if page_identity is not None else None
+            entity_id = identity.peoplegator_id if identity is not None else None
+            if not isinstance(mention.name, str) or not mention.name.strip():
                 skipped_mentions += 1
                 continue
-            try:
-                UUID(entity_id)
-            except ValueError:
-                skipped_mentions += 1
-                continue
+            if entity_id is not None:
+                if not isinstance(entity_id, str):
+                    skipped_mentions += 1
+                    continue
+                try:
+                    UUID(entity_id)
+                except ValueError:
+                    skipped_mentions += 1
+                    continue
 
             try:
                 db_mention = db_api_service.create_text_mention(
@@ -330,7 +336,7 @@ def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
             else:
                 exported_mentions += 1
         if skipped_mentions:
-            logger.warning('Page %s: skipped %d unresolved/invalid text mentions', page_layout.id, skipped_mentions)
+            logger.warning('Page %s: skipped %d invalid text mentions', page_layout.id, skipped_mentions)
         if page_layout.text_entities:
             logger.info('Page %s: exported %d text mentions; %d failed; %d skipped',
                         page_layout.id, exported_mentions, failed_mentions, skipped_mentions)
