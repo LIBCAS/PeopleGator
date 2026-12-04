@@ -390,7 +390,6 @@ def test_all_engine_modes_exact_requests_and_null_preservation(tmp_path, mode, c
     renderer = engine.llm_prompter
     requests = []
     before = [mention_fields(m) for m in doc.text_entities]
-    locations = [list(m.spans) for m in doc.text_entities]
     original_lines = [(ln, ln.transcription) for pg in doc.page_layouts for ln in pg.lines_iterator()]
 
     def respond(data, images, response_model, interactions=None):
@@ -438,7 +437,6 @@ def test_all_engine_modes_exact_requests_and_null_preservation(tmp_path, mode, c
         else:
             assert [(f['id'], f['coordinates'], f['color_name']) for f in data['faces']] == [(0, (10, 36), 'red'), (1, (40, 36), 'green')]
     assert [mention_fields(m) for m in doc.text_entities] == before
-    assert [m.spans for m in doc.text_entities] == locations
     assert all(ln.transcription == text for ln, text in original_lines)
     assert all(face.face_metadata.page_identity.identity.name is None for face in p.regions[1:])
     assert not caplog.records

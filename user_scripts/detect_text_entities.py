@@ -134,9 +134,8 @@ def detection_result(document):
     pages = []
     for page_index, page in enumerate(document.page_layouts):
         mentions = []
-        line_addresses = page.line_addresses(page_index)
         for mention in page.text_entities:
-            sources = mention.resolve_sources(page, page_index, line_addresses=line_addresses)
+            sources = mention.resolve_sources(page, page_index)
             mentions.append({'name': mention.name, 'proposed_name': mention.proposed_name,
                              'description': mention.description, 'context': mention.context,
                              'source_spans': [span.to_dict() for span, _ in sources]})

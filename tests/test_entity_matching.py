@@ -128,13 +128,13 @@ def test_text_only_cross_page_aliases_rerun_and_xml(engine, fmt, tmp_path):
     doc = document(fmt)
     cluster = doc.text_entity_clusters[0]
     members = list(cluster.text_entities)
-    before = [(m.name, m.context, m.spans) for m in members]
+    before = [(m.name, m.context, tuple(m.spans)) for m in members]
     cluster_list = doc.text_entity_clusters
     assert engine.process_document(doc) is doc
     assert doc.text_entity_clusters is cluster_list
     assert cluster.identity.peoplegator_id == 'created'
     assert all(m.page_identity.identity is cluster.identity for m in members)
-    assert [(m.name, m.context, m.spans) for m in members] == before
+    assert [(m.name, m.context, tuple(m.spans)) for m in members] == before
     assert all(m.page_identity.tag_id and m.page_identity.mods_id for m in members)
     assert len(doc.entity_linking_journal) == 1
     engine.db_api_service.search_entities.assert_called_once_with(query=['Karel Čapek', 'K. Čapek', 'writer', 'Czech writer'])
@@ -915,7 +915,7 @@ def test_mixed_linking_preserves_ocr_and_face_xml_contract(engine, fmt, tmp_path
     f = face(doc.page_layouts[0], shared)
     original_metadata = deepcopy(f.face_metadata.to_dict())
     original_ocr = [[ln.transcription for r in p.regions for ln in r.lines] for p in doc.page_layouts]
-    original_spans = [m.spans for m in doc.text_entities]
+    original_spans = [tuple(m.spans) for m in doc.text_entities]
     source_strings = None
     if fmt == 'alto':
         # Normal ALTO processing enriches the original namespaced source tree.
@@ -947,7 +947,7 @@ def test_mixed_linking_preserves_ocr_and_face_xml_contract(engine, fmt, tmp_path
         assert payload['identity']['peoplegator_id'] == 'created'
         assert payload['tag_id'] == original_metadata['page_identity']['tag_id']
     assert [[ln.transcription for r in p.regions for ln in r.lines] for p in doc.page_layouts] == original_ocr
-    assert [m.spans for m in doc.text_entities] == original_spans
+    assert [tuple(m.spans) for m in doc.text_entities] == original_spans
     expected = deepcopy(original_metadata)
     expected['page_identity']['identity']['peoplegator_id'] = 'created'
     assert f.face_metadata.to_dict() == expected

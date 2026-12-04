@@ -212,11 +212,16 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
             RuntimeError: Request failure or invalid top-level extraction response.
         """
         staged = {}
-        existing_spans = {
-            id(page): {tuple((id(line), start, end) for line, start, end in mention.spans)
-                       for mention in page.text_entities}
-            for page in document.page_layouts
-        }
+        existing_spans = {}
+        for page in document.page_layouts:
+            occurrences = set()
+            for mention in page.text_entities:
+                try:
+                    occurrences.add(tuple((id(line), start, end) for line, start, end in mention.spans))
+                except (TypeError, ValueError):
+                    # Keep malformed annotations outside the deduplication index.
+                    continue
+            existing_spans[id(page)] = occurrences
         for chunk in self.chunker.chunk_document(document).chunks:
             if not chunk.text.strip():
                 continue

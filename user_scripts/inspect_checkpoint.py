@@ -90,10 +90,9 @@ def inspect_checkpoint(path, details=('ocr', 'regions', 'entities')):
                     'source_region_id': face.source_region.id if face.source_region is not None else None})
         if 'entities' in details:
             record['mentions'] = []
-            line_addresses = page.line_addresses(page_index)
             for mention in page.text_entities:
                 identity = mention.page_identity.identity if mention.page_identity is not None else None
-                sources = mention.resolve_sources(page, page_index, line_addresses=line_addresses)
+                sources = mention.resolve_sources(page, page_index)
                 record['mentions'].append({'index': mentions[id(mention)], 'name': mention.name, 'text': mention.context,
                     'proposed_name': mention.proposed_name, 'description': mention.description,
                     'source_spans': [asdict(span) for span, _ in sources],

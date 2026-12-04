@@ -85,6 +85,27 @@ def test_manual_deduplication_uses_line_objects_with_repeated_ids():
     assert manual.spans == [(second, 0, 5)] and manual.context == 'manual'
 
 
+@pytest.mark.parametrize('offsets', [(0,), ([], 5)], ids=['missing-end', 'unhashable-start'])
+def test_malformed_existing_offsets_do_not_interrupt_detection(offsets):
+    from people_gator.core.layout import PeopleGatorTextEntityMention
+
+    doc = document('Karel came')
+    page = doc.page_layouts[0]
+    line = page.regions[0].lines[0]
+    malformed = PeopleGatorTextEntityMention('Manual', 'existing context', [(line, *offsets)])
+    page.text_entities.append(malformed)
+    detector = engine()
+    detector.llm_prompter = Mock(return_value={'entities': [entity()]})
+
+    detector.process_document(doc)
+    detector.process_document(doc)
+
+    existing, detected = page.text_entities
+    assert existing is malformed
+    assert existing.spans == [(line, *offsets)]
+    assert detected.spans == [(line, 0, 5)]
+
+
 @pytest.mark.parametrize('text,name,context,expected', [
     ('Karel came; Karel left', 'Karel', 'Karel left', (12, 17)),
     ('Karel came; Karel left', 'Karel', 'Karel', None),

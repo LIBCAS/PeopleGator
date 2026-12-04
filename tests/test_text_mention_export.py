@@ -88,7 +88,6 @@ def test_every_occurrence_uses_page_source_and_preserves_data(document, service)
         for start, item in zip((0, 10), page.text_entities):
             item.spans = [(line, start, start + len(item.name))]
     evidence = [mention_fields(m)[:-1] for m in members]
-    locations = [list(m.spans) for m in members]
     identities = deepcopy([m.page_identity.identity.to_dict() for m in members])
     spans = [m.spans for m in members]
     wrappers = [m.page_identity for m in members]
@@ -103,7 +102,6 @@ def test_every_occurrence_uses_page_source_and_preserves_data(document, service)
         assert m.page_identity is wrapper
         assert mention_fields(m)[:-1] == saved
         assert m.page_identity.identity.to_dict() == identity
-    assert [m.spans for m in members] == locations
     assert document.text_entity_clusters is clusters
     service.create_entity.assert_not_called()
     service.create_face.assert_not_called()

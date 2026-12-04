@@ -832,27 +832,27 @@ class PeopleGatorTextEntityMention:
         self.proposed_name = proposed_name
         self.description = description
 
-    def resolve_sources(self, page, page_index, *, line_addresses=None):
+    def resolve_sources(self, page, page_index):
         """Derive source addresses for this occurrence's original OCR lines.
 
         Args:
             page: Original page containing this mention.
             page_index: Current document position, or None for unknown provenance.
-            line_addresses: Optional addresses already derived for this page.
 
         Returns:
             Ordered span/line pairs, or an empty list for an invalid occurrence.
         """
-        if not self.spans:
-            return []
-        if line_addresses is None:
-            line_addresses = page.line_addresses(page_index)
         resolved = []
         for part in self.spans:
             if not isinstance(part, (tuple, list)) or len(part) != 3:
                 return []
             line, start, end = part
-            source = line_addresses.get(id(line))
+            source = next((
+                SourceLine(page_index, page.id, region_index, region.id, line_index, line.id)
+                for region_index, region in enumerate(page.regions)
+                for line_index, candidate in enumerate(region.lines)
+                if candidate is line
+            ), None)
             if (source is None or not isinstance(line.transcription, str)
                     or type(start) is not int or type(end) is not int
                     or not 0 <= start < end <= len(line.transcription)):
@@ -973,22 +973,6 @@ class PeopleGatorPageLayout(AnnoPagePageLayout):
         """Return the face regions in layout order."""
         return [region for region in self.regions if isinstance(region, PeopleGatorFaceRegionLayout)]
 
-    def line_addresses(self, page_index):
-        """Derive OCR addresses from the current layout order.
-
-        Args:
-            page_index: Current document position, or None for unknown provenance.
-
-        Returns:
-            Source addresses keyed by original line object identity.
-        """
-        addresses = {}
-        for region_index, region in enumerate(self.regions):
-            for line_index, line in enumerate(region.lines):
-                addresses.setdefault(id(line), SourceLine(
-                    page_index, self.id, region_index, region.id, line_index, line.id))
-        return addresses
-
     def resolve_text_entities(self, page_index=None):
         """Resolve each unique original occurrence on the page.
 
@@ -999,8 +983,7 @@ class PeopleGatorPageLayout(AnnoPagePageLayout):
             The page index and ordered mention/source-pair lists.
         """
         mentions = {id(mention): mention for mention in self.text_entities}
-        line_addresses = self.line_addresses(page_index)
-        occurrences = [(mention, mention.resolve_sources(self, page_index, line_addresses=line_addresses))
+        occurrences = [(mention, mention.resolve_sources(self, page_index))
                        for mention in mentions.values()]
         return page_index, occurrences
 

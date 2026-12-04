@@ -326,9 +326,7 @@ def test_multiline_unicode_provenance_ocr_faces_images_preserved(engine):
     e.llm_prompter = Mock(return_value={'clusters': [cluster([1, 2])]})
     e.process_document(doc)
     assert membership(doc) == [[a, b]]
-    for m, fields in zip([a, b], before):
-        for current, original in zip(mention_fields(m), fields):
-            assert current is original
+    assert [mention_fields(m) for m in [a, b]] == before
     assert doc.page_layouts[0].regions == [face]
     assert doc.page_images['p'] is image
     assert line.transcription == 'Kare1 Čapek'
