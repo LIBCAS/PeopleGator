@@ -7,9 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr, ValidationError, field_validator, model_validator
 
-from people_gator.globals import PERSON_ATTRIBUTE_FIELDS
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
-from people_gator.core.utils import without_unusable_life_dates
+from people_gator.core.utils import usable_life_dates
 from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityMention
 from people_gator.text import text_chunker_factory
 from people_gator.text.chunking import normalize_ocr
@@ -240,8 +239,11 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                                    'check LLM service and response format') from None
             rejected = result._rejected_candidates
             for entity in result.entities:
-                attributes = without_unusable_life_dates(
-                    entity.model_dump(include=PERSON_ATTRIBUTE_FIELDS, exclude_none=True))
+                birth_date, death_date = usable_life_dates(entity.birth_date, entity.death_date)
+                attributes = {key: field for key, field in {
+                    'first_name': entity.first_name, 'middle_names': entity.middle_names,
+                    'surname': entity.surname, 'birth_date': birth_date, 'death_date': death_date,
+                }.items() if field is not None}
                 for mention in entity.mentions:
                     match = match_mention(chunk.text, mention.name, mention.context, self.match_cutoff)
                     if match is None:

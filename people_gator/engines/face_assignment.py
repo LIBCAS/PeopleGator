@@ -8,9 +8,8 @@ from copy import deepcopy
 
 from shapely.geometry import Polygon, box
 
-from people_gator.globals import PERSON_ATTRIBUTE_FIELDS
 from people_gator.core.utils import (find_text_in_bounding_box, assigned_caption,
-                                     caption_mentions, without_unusable_life_dates)
+                                     caption_mentions, usable_life_dates)
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
 from people_gator.enums import ProcessingMode
 
@@ -221,7 +220,7 @@ class FaceAssignmentResult(BaseModel):
     birth_date: str | None
     death_date: str | None
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(json_schema_extra={"additionalProperties": False})
 
     def __repr__(self):
         """Return a diagnostic representation of the stored fields.
@@ -357,8 +356,12 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
                     identity = face_region.face_metadata.page_identity.identity
                     identity.name = name
                     if identity.peoplegator_id is None:
-                        attributes = face_item.result.model_dump(include=PERSON_ATTRIBUTE_FIELDS, exclude_none=True)
-                        identity.set_person_attributes(**without_unusable_life_dates(attributes))
+                        result = face_item.result
+                        identity.first_name = result.first_name
+                        identity.middle_names = result.middle_names
+                        identity.surname = result.surname
+                        identity.birth_date, identity.death_date = usable_life_dates(
+                            result.birth_date, result.death_date)
 
         return page_layout
 
@@ -382,7 +385,7 @@ class BatchFaceAssignmentResult(BaseModel):
     """Structured predictions for the faces in one source-region batch."""
     faces: list[BatchFaceAssignmentResultItem]
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(json_schema_extra={"additionalProperties": False})
 
 
 class BatchFaceAssignmentData:
@@ -647,5 +650,8 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
                         identity = target_face_region.face_metadata.page_identity.identity
                         identity.name = name
                         if identity.peoplegator_id is None:
-                            attributes = face_result.model_dump(include=PERSON_ATTRIBUTE_FIELDS, exclude_none=True)
-                            identity.set_person_attributes(**without_unusable_life_dates(attributes))
+                            identity.first_name = face_result.first_name
+                            identity.middle_names = face_result.middle_names
+                            identity.surname = face_result.surname
+                            identity.birth_date, identity.death_date = usable_life_dates(
+                                face_result.birth_date, face_result.death_date)

@@ -132,7 +132,7 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
     else:
         engine.db_api_service.create_person.assert_called_once_with(
             name=later.name, aliases=[], description='Byl francouzským malířem.',
-            short_description='Francouzský malíř.')
+            short_description='Francouzský malíř.', **person_fields())
 
 
 @pytest.mark.parametrize('failure', ['status', 'invalid-json', 'invalid-entity', 'transport'])

@@ -89,31 +89,6 @@ class PeopleGatorIdentity:
         self.birth_date: str | None = birth_date
         self.death_date: str | None = death_date
 
-    def set_person_attributes(self, *, first_name=None, middle_names=None, surname=None,
-                              birth_date=None, death_date=None):
-        """Store the structured attributes of the current identity proposal.
-
-        Args:
-            first_name: Given name, or None if unknown.
-            middle_names: Space-separated middle names, or None if unknown.
-            surname: Family name, or None if unknown.
-            birth_date: Full birth date, or None if unknown.
-            death_date: Full death date, or None if unknown.
-        """
-        self.first_name = first_name
-        self.middle_names = middle_names
-        self.surname = surname
-        self.birth_date = birth_date
-        self.death_date = death_date
-
-    def person_attributes(self):
-        """Return the known structured attributes using their app field names."""
-        values = {
-            "first_name": self.first_name, "middle_names": self.middle_names, "surname": self.surname,
-            "birth_date": self.birth_date, "death_date": self.death_date,
-        }
-        return {key: value for key, value in values.items() if value is not None}
-
     def __repr__(self):
         """Return a diagnostic representation of the stored fields.
 
@@ -133,11 +108,15 @@ class PeopleGatorIdentity:
 
     def to_dict(self):
         """Return a serializable mapping of the stored fields."""
+        attributes = {
+            "first_name": self.first_name, "middle_names": self.middle_names, "surname": self.surname,
+            "birth_date": self.birth_date, "death_date": self.death_date,
+        }
         return {
             "name": self.name,
             "peoplegator_id": self.peoplegator_id,
             "other_ids": self.other_ids,
-            **self.person_attributes(),
+            **{key: value for key, value in attributes.items() if value is not None},
         }
 
     @classmethod

@@ -132,7 +132,7 @@ def test_assignment_modes_attach_exact_attempts_to_only_participating_faces(tmp_
         if count == 2:
             raise OSError('private transport error')
         payload = dict(name_normalized=None, name_in_text=None, **person_fields()) if mode == 'single' else {'faces': []}
-        raw = json.dumps(payload)
+        raw = json.dumps(dict(payload, prompt=prompt))
         return responses_result(status='completed', output_text=raw)
 
     llm = install_provider(monkeypatch, create)
@@ -148,7 +148,7 @@ def test_assignment_modes_attach_exact_attempts_to_only_participating_faces(tmp_
             assert records[0]['response'] == 'malformed Čapek'
             assert records[1]['response'] is None
             expected = dict(name_normalized=None, name_in_text=None, **person_fields()) if mode == 'single' else {'faces': []}
-            assert json.loads(records[2]['response']) == expected
+            assert json.loads(records[2]['response']) == dict(expected, prompt=records[2]['prompt'])
             assert any(records[2]['prompt'] == rendered(request) for request in requests)
             assert records[0]['prompt'] == records[1]['prompt'] == records[2]['prompt']
             assert 'data:image' not in json.dumps(records)

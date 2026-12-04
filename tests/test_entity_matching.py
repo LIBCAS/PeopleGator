@@ -140,7 +140,7 @@ def test_text_only_cross_page_aliases_rerun_and_xml(engine, fmt, tmp_path):
     engine.db_api_service.search_entities.assert_called_once_with(query=['Karel Čapek', 'K. Čapek', 'writer', 'Czech writer'])
     engine.db_api_service.create_person.assert_called_once_with(name='Karel Čapek', aliases=['K. Čapek'],
                                                                description='Karel Čapek byl český spisovatel.',
-                                                               short_description='Český spisovatel.')
+                                                               short_description='Český spisovatel.', **person_fields())
     data = engine.llm_prompter.call_args.kwargs['data']
     assert len(data['context']['sources']) == 2
     assert [s['source_spans'][0]['page_index'] for s in data['context']['sources']] == [0, 1]
@@ -375,10 +375,10 @@ def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch
 
     assert create_response.call_count == 3
     db.create_person.assert_called_once_with(name=canonical_name, aliases=['J. NOVÁK'],
-                                             description='', short_description='', **attributes)
+                                             description='', short_description='', **person_fields(**attributes))
     db.create_entity.assert_not_called()
     assert cluster.identity.peoplegator_id == 'created'
-    assert cluster.identity.person_attributes() == attributes
+    assert attributes.items() <= cluster.identity.to_dict().items()
     request = create_response.call_args.kwargs
     text_prompt = request['input'][1]['content'][0]['text']
     evidence = json.JSONDecoder().raw_decode(text_prompt.split('SOURCE EVIDENCE: ', 1)[1])[0]
@@ -388,7 +388,7 @@ def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch
         [{'name': canonical_name, 'person_attributes': {'surname': 'Novák'}}] if with_face else [])
     if with_face:
         assert person.peoplegator_id == 'created'
-        assert person.person_attributes() == attributes
+        assert attributes.items() <= person.to_dict().items()
     assert page.text_entities == mentions
     assert line.transcription == text
     assert [(m.name, m.text) for m in mentions] == list(zip(original_names, contexts))
@@ -423,7 +423,7 @@ def test_page_text_identity_attributes_reach_person_creation(monkeypatch):
     wrapper = mention.page_identity
     person = wrapper.identity
     assert not page.faces and person.peoplegator_id is None
-    assert person.person_attributes() == attributes
+    assert attributes.items() <= person.to_dict().items()
     assert mention.person_attributes is None
     cluster = PeopleGatorTextEntityCluster([mention], name=name)
     doc = PeopleGatorDocument(page_layouts=[page], text_entity_clusters=[cluster])
@@ -454,7 +454,8 @@ def test_page_text_identity_attributes_reach_person_creation(monkeypatch):
     })
     assert mention.page_identity is wrapper and wrapper.identity is person
     assert person.peoplegator_id == cluster.identity.peoplegator_id == 'created'
-    assert person.person_attributes() == cluster.identity.person_attributes() == attributes
+    assert attributes.items() <= person.to_dict().items()
+    assert attributes.items() <= cluster.identity.to_dict().items()
 
 
 @pytest.mark.parametrize('ambiguous', [False, True])
@@ -589,7 +590,7 @@ def test_receipt_replays_after_in_memory_propagation_failure(engine, monkeypatch
     monkeypatch.setattr(engine, '_apply', apply)
     engine.process_document(doc)
     assert doc.text_entity_clusters[0].identity.peoplegator_id == 'created'
-    assert doc.text_entity_clusters[0].identity.person_attributes() == attributes
+    assert attributes.items() <= doc.text_entity_clusters[0].identity.to_dict().items()
     engine.db_api_service.create_person.assert_called_once()
 
 
@@ -712,7 +713,7 @@ def test_created_descriptions_are_sent_in_post_and_offered_during_search_lag(eng
     engine.process_document(doc)
 
     assert doc.text_entity_clusters[0].identity.peoplegator_id == later.identity.peoplegator_id == 'created'
-    assert doc.text_entity_clusters[0].identity.person_attributes() == attributes
+    assert attributes.items() <= doc.text_entity_clusters[0].identity.to_dict().items()
     service.connector.post.assert_called_once_with('https://example.invalid/api/v1/people', json={
         **attributes,
         'entity_type': 'person', 'name': 'Karel Čapek', 'aliases': ['K. Čapek'], 'wikidata_id': '',

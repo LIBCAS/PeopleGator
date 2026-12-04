@@ -16,31 +16,27 @@ from shapely.geometry import Polygon
 logger = logging.getLogger(__name__)
 
 
-def without_unusable_life_dates(attributes: dict[str, str]) -> dict[str, str]:
-    """Copy known person attributes, omitting unusable or contradictory life dates.
+def usable_life_dates(birth_date: str | None, death_date: str | None) -> tuple[str | None, str | None]:
+    """Return full calendar dates, treating unusable or contradictory values as unknown.
 
     Args:
-        attributes: Structured person attributes with unknown values already omitted.
+        birth_date: Proposed birth date or None.
+        death_date: Proposed death date or None.
     """
-    supported = attributes.copy()
-    for field in ('birth_date', 'death_date'):
-        value = supported.get(field)
-        if value is None:
-            continue
-        try:
-            canonical = date.fromisoformat(value).isoformat()
-        except ValueError:
-            del supported[field]
-            continue
-        if canonical != value:
-            del supported[field]
+    dates = []
+    for value in (birth_date, death_date):
+        if value is not None:
+            try:
+                if date.fromisoformat(value).isoformat() != value:
+                    value = None
+            except ValueError:
+                value = None
+        dates.append(value)
 
-    birth_date = supported.get('birth_date')
-    death_date = supported.get('death_date')
+    birth_date, death_date = dates
     if birth_date is not None and death_date is not None and death_date < birth_date:
-        del supported['birth_date']
-        del supported['death_date']
-    return supported
+        return None, None
+    return birth_date, death_date
 
 
 def compose_path(file_path, reference_path):

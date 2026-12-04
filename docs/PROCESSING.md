@@ -1295,7 +1295,7 @@ skip protected resolutions.
 `PeopleGatorDocument.entity_linking_journal` is an **in-memory** list of creation
 receipts. Each new receipt records `state`, original object `targets`, original
 `source` evidence, `entity_id`, the consolidated `short_description` and
-`description` strings, and the known `person_attributes` supplied in the POST.
+`description` strings, and the `created_person` identity with the structured attributes supplied in the POST.
 The engine records these values and marks the receipt `uncertain` before sending
 the request. On an exception or an unusable
 response, the receipt stays `uncertain` with no app ID. The failed unit logs that

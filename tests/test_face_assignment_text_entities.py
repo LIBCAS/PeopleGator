@@ -471,7 +471,7 @@ def test_result_correspondence_images_and_partial_predictions(tmp_path, mode):
     p = doc.page_layouts[0]
     protected = p.faces[-1].face_metadata.page_identity.identity
     protected.peoplegator_id = 'verified'
-    protected.set_person_attributes(surname='Verified')
+    protected.surname = 'Verified'
     p.text_entities[0].person_attributes = {'surname': 'A', 'birth_date': '1875-03-12'}
     p.text_entities[1].person_attributes = {'surname': 'B'}
     image = next(doc.pages_iterator())[0]
@@ -499,8 +499,9 @@ def test_result_correspondence_images_and_partial_predictions(tmp_path, mode):
     engine.llm_prompter.process_parallel.side_effect = lambda data_list, images_list, response_model, interactions=None: [respond(d, i, response_model) for d, i in zip(data_list, images_list)]
     engine.process_document(doc)
     assert [f.face_metadata.page_identity.identity.name for f in p.regions[1:]] == [None, 'Caption A', None, 'Caption B']
-    assert [face.face_metadata.page_identity.identity.person_attributes() for face in p.faces] == [
-        {}, {'surname': 'A', 'birth_date': '1875-03-12'}, {}, {'surname': 'Verified'},
+    identities = [face.face_metadata.page_identity.identity for face in p.faces]
+    assert [(identity.surname, identity.birth_date) for identity in identities] == [
+        (None, None), ('A', '1875-03-12'), (None, None), ('Verified', None),
     ]
     assert protected.peoplegator_id == 'verified'
     assert np.count_nonzero(image) == 0  # Markers only modify copied crops.
@@ -1074,7 +1075,8 @@ def test_unusable_optional_date_does_not_discard_face_assignments(tmp_path, mode
     engine.process_document(doc)
 
     first_identity, second_identity = [face.face_metadata.page_identity.identity for face in faces]
-    assert (first_identity.name, first_identity.person_attributes()) == ('Jan Novák', {'surname': 'Novák'})
+    assert (first_identity.name, first_identity.surname) == ('Jan Novák', 'Novák')
+    assert first_identity.birth_date is first_identity.death_date is None
     assert (second_identity.name, second_identity.surname, second_identity.birth_date) == (
         'Anna Nováková', 'Nováková', '1876-06-03',
     )

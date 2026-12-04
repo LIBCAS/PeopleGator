@@ -412,12 +412,12 @@ def test_creation_receipt_preserves_post_evidence_on_checkpoint_resume(tmp_path,
     assert receipt['source']['short_description'] == 'writer'
     assert receipt['description'] == payload['description']
     assert receipt['short_description'] == payload['short_description']
-    assert receipt['person_attributes'] == attributes
+    assert attributes.items() <= receipt['created_person'].to_dict().items()
     assert cluster.person_attributes == cluster.text_entities[0].person_attributes == attributes
     assert {key: payload[key] for key in attributes} == attributes
     assert payload['death_date'] is None
     if state == 'created':
-        assert cluster.identity.person_attributes() == attributes
+        assert attributes.items() <= cluster.identity.to_dict().items()
         assert cluster.text_entities[0].page_identity.identity is cluster.identity
     assert (cluster.identity.peoplegator_id if cluster.identity is not None else None) == expected_id
     assert db.connector.post.call_count == 1

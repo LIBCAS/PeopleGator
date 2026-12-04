@@ -574,17 +574,22 @@ def test_checkpoint_resume_keeps_page_order_and_loaded_sources(annotated_page, t
 def test_page_round_trip_keeps_structured_identity_in_faces_and_mention_fragments(annotated_page):
     attributes = dict(first_name='Jan', middle_names='Josef Matěj', surname='Novák',
                       birth_date='1875-03-12', death_date='1945-06-14')
-    annotated_page.text_entities[0].page_identity.identity.set_person_attributes(**attributes)
-    annotated_page.faces[0].face_metadata.page_identity.identity.set_person_attributes(**attributes)
+    for identity in (annotated_page.text_entities[0].page_identity.identity,
+                     annotated_page.faces[0].face_metadata.page_identity.identity):
+        identity.first_name = 'Jan'
+        identity.middle_names = 'Josef Matěj'
+        identity.surname = 'Novák'
+        identity.birth_date = '1875-03-12'
+        identity.death_date = '1945-06-14'
     output = serialized_page(annotated_page)
     for custom in line_customs(output)[1:3]:
         identity = custom['text_entities'][0]['page_identity']['identity']
         assert identity == dict(IDENTITY['identity'], **attributes)
     restored = parse_layout(output)
-    assert restored.text_entities[0].page_identity.identity.person_attributes() == attributes
+    assert restored.text_entities[0].page_identity.identity.to_dict() == dict(IDENTITY["identity"], **attributes)
     assert restored.text_entities[1].page_identity is None
-    assert restored.text_entities[2].page_identity.identity.person_attributes() == attributes
-    assert restored.faces[0].face_metadata.page_identity.identity.person_attributes() == attributes
+    assert restored.text_entities[2].page_identity.identity.to_dict() == dict(IDENTITY["identity"], **attributes)
+    assert restored.faces[0].face_metadata.page_identity.identity.to_dict() == dict(IDENTITY["identity"], **attributes)
 
 
 def test_person_models_initialize_structured_instance_attributes():

@@ -8,8 +8,7 @@ import unicodedata
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from rapidfuzz.fuzz import partial_token_sort_ratio
 
-from people_gator.globals import PERSON_ATTRIBUTE_FIELDS
-from people_gator.core.utils import without_unusable_life_dates
+from people_gator.core.utils import usable_life_dates
 from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityCluster
 from people_gator.engines.base import DocumentProcessingEngine
 from people_gator.engines.llm import LLMBasedEngine, LLMResponseError
@@ -218,8 +217,11 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
                 name_key = _normalized_name(resolved.name)
                 if not name_key or name_key not in observed:
                     raise ValueError('Unsupported cluster name')
-                attributes = without_unusable_life_dates(
-                    resolved.model_dump(include=PERSON_ATTRIBUTE_FIELDS, exclude_none=True))
+                birth_date, death_date = usable_life_dates(resolved.birth_date, resolved.death_date)
+                attributes = {key: field for key, field in {
+                    'first_name': resolved.first_name, 'middle_names': resolved.middle_names,
+                    'surname': resolved.surname, 'birth_date': birth_date, 'death_date': death_date,
+                }.items() if field is not None}
                 clusters.append(PeopleGatorTextEntityCluster(
                     members, name=resolved.name,
                     description=resolved.long_description or resolved.short_description,
