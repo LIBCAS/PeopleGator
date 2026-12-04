@@ -135,17 +135,10 @@ def detection_result(document):
     for page_index, page in enumerate(document.page_layouts):
         mentions = []
         for mention in page.text_entities:
-            spans = []
-            for span in mention.source_spans:
-                source = span.source
-                spans.append({
-                    'page_id': source.page_id, 'region_id': source.region_id, 'line_id': source.line_id,
-                    'page_index': source.page_index, 'region_index': source.region_index,
-                    'line_index': source.line_index, 'start': span.start, 'end': span.end,
-                })
+            sources = mention.resolve_sources(page, page_index)
             mentions.append({'name': mention.name, 'proposed_name': mention.proposed_name,
-                             'description': mention.description, 'context': mention.text,
-                             'source_spans': spans})
+                             'description': mention.description, 'context': mention.context,
+                             'source_spans': [span.to_dict() for span, _ in sources]})
         pages.append({'page_id': page.id, 'page_index': page_index, 'mentions': mentions})
     return {'document_id': document.id, 'pages': pages}
 

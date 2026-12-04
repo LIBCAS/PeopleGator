@@ -338,7 +338,7 @@ def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
 
             try:
                 db_mention = db_api_service.create_text_mention(
-                    name=mention.name, context=mention.text or None,
+                    name=mention.name, context=mention.context or None,
                     entity_id=entity_id, source_id=db_page['source_id'])
             except Exception as exc:
                 failed_mentions += 1

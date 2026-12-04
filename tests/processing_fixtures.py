@@ -12,8 +12,8 @@ def responses_result(status, output_text='', *, incomplete_details=None, usage=N
 
 
 def mention_fields(mention):
-    """Capture source evidence and the original objects referenced by a mention."""
+    """Snapshot source evidence while retaining the original line and identity references."""
     return (
-        mention.name, mention.text, mention.line, mention.span, mention.source_spans,
+        mention.name, mention.context, tuple(mention.spans),
         mention.proposed_name, mention.description, mention.page_identity,
     )

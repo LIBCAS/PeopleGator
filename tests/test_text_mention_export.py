@@ -32,12 +32,10 @@ def document():
         page_layouts=pages, page_images={p.id: np.zeros((30, 30, 3), dtype=np.uint8) for p in pages})
 
 
-def mention(name=' K. Čapek ', context='K. Čapek\npíše.', entity_id=ENTITY, index=0):
+def mention(name=' K. Čapek ', context='K. Čapek\npíše.', entity_id=ENTITY):
     from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorPageIdentity, PeopleGatorTextEntityMention
-    from people_gator.text import SourceLine, SourceSpan
     identity = PeopleGatorPageIdentity('person', 'MODS_PERSON', PeopleGatorIdentity('Canonical name', entity_id))
     return PeopleGatorTextEntityMention(name, context, page_identity=identity,
-        source_spans=(SourceSpan(SourceLine('page', 'region', 'line', index, 0, 0), 2, 12),),
         proposed_name='Normalized name', description=PRIVATE)
 
 
@@ -69,25 +67,38 @@ def api():
 
 
 def test_every_occurrence_uses_page_source_and_preserves_data(document, service):
+    import numpy as np
+
     from people_gator.core.document_parser import export_document
     from people_gator.core.layout import PeopleGatorTextEntityCluster
-    first, second, third = mention(), mention(), mention(context=None, index=1)
+    from pero_ocr.core.layout import RegionLayout, TextLine
+
+    first, second, third = mention(), mention(), mention(context=None)
     document.page_layouts[0].text_entities = [first, second]
     document.page_layouts[1].text_entities = [third]
     document.text_entity_clusters = [PeopleGatorTextEntityCluster([first, second, third], name='Canonical name')]
     members = [first, second, third]
-    evidence = deepcopy([mention_fields(m)[:-1] for m in members])
+    for page in document.page_layouts:
+        polygon = np.array([(1, 1), (29, 1), (29, 10), (1, 10)])
+        region = RegionLayout('r', polygon)
+        line = TextLine(id='l', transcription=' K. Čapek  K. Čapek ', polygon=polygon,
+                        baseline=np.array([(1, 8), (29, 8)]), heights=np.array([7, 2]))
+        region.lines.append(line)
+        page.regions.append(region)
+        for start, item in zip((0, 10), page.text_entities):
+            item.spans = [(line, start, start + len(item.name))]
+    evidence = [mention_fields(m)[:-1] for m in members]
     identities = deepcopy([m.page_identity.identity.to_dict() for m in members])
-    spans = [m.source_spans for m in members]
+    spans = [m.spans for m in members]
     wrappers = [m.page_identity for m in members]
     clusters = document.text_entity_clusters
 
     assert export_document(document, service) is None
     assert service.create_text_mention.call_args_list == [
-        call(name=m.name, context=m.text, entity_id=ENTITY, source_id=source)
+        call(name=m.name, context=m.context, entity_id=ENTITY, source_id=source)
         for m, source in zip(members, [SOURCES[0], SOURCES[0], SOURCES[1]])]
     for m, saved, identity, span, wrapper in zip(members, evidence, identities, spans, wrappers):
-        assert m.source_spans is span
+        assert m.spans is span
         assert m.page_identity is wrapper
         assert mention_fields(m)[:-1] == saved
         assert m.page_identity.identity.to_dict() == identity
@@ -105,7 +116,7 @@ def test_distinct_mentions_in_one_page_keep_their_own_names_and_links(document, 
     document.page_layouts[0].text_entities = items
     export_document(document, service)
     assert service.create_text_mention.call_args_list == [
-        call(name=m.name, context=m.text, entity_id=m.page_identity.identity.peoplegator_id,
+        call(name=m.name, context=m.context, entity_id=m.page_identity.identity.peoplegator_id,
              source_id=SOURCES[0]) for m in items]
     service.create_entity.assert_not_called()
 
@@ -255,7 +266,7 @@ def test_linked_and_unlinked_occurrences_export_independently(document, service,
     assert without_app_id.page_identity is wrapper
     assert wrapper.identity is identity
     assert identity.peoplegator_id is None
-    assert without_app_id.text == context
+    assert without_app_id.context == context
     service.create_entity.assert_not_called()
     service.put_person_entity.assert_not_called()
     assert 'archive-page-1: exported 3 text mentions; 0 failed; 1 skipped' in caplog.text
@@ -271,7 +282,7 @@ def test_missing_identity_inside_page_wrapper_exports_unlinked(document, service
     export_document(document, service)
 
     service.create_text_mention.assert_called_once_with(
-        name=item.name, context=item.text, entity_id=None, source_id=SOURCES[0])
+        name=item.name, context=item.context, entity_id=None, source_id=SOURCES[0])
     assert item.page_identity is wrapper
     assert wrapper.identity is None
 

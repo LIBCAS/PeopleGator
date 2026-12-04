@@ -84,9 +84,9 @@ def document(fmt='alto', names=('Karel Čapek', 'K. Čapek'), linked=None):
     members = []
     for page, chunk, name in zip(doc.page_layouts, chunks, names):
         first = next(m for m in chunk.mappings if m.source is not None)
-        spans = chunk.source_spans(first.start, first.start + len(name))
+        line = page.regions[first.source.region_index].lines[first.source.line_index]
         m = PeopleGatorTextEntityMention(name, chunk.text[first.start:first.end],
-                source_spans=spans, proposed_name='Karel Čapek', description='Czech writer')
+                [(line, 0, len(name))], proposed_name='Karel Čapek', description='Czech writer')
         page.text_entities.append(m)
         members.append(m)
     cluster = PeopleGatorTextEntityCluster(members, linked, name='Karel Čapek',
@@ -128,13 +128,13 @@ def test_text_only_cross_page_aliases_rerun_and_xml(engine, fmt, tmp_path):
     doc = document(fmt)
     cluster = doc.text_entity_clusters[0]
     members = list(cluster.text_entities)
-    before = [(m.name, m.text, m.source_spans, m.line, m.span) for m in members]
+    before = [(m.name, m.context, tuple(m.spans)) for m in members]
     cluster_list = doc.text_entity_clusters
     assert engine.process_document(doc) is doc
     assert doc.text_entity_clusters is cluster_list
     assert cluster.identity.peoplegator_id == 'created'
     assert all(m.page_identity.identity is cluster.identity for m in members)
-    assert [(m.name, m.text, m.source_spans, m.line, m.span) for m in members] == before
+    assert [(m.name, m.context, tuple(m.spans)) for m in members] == before
     assert all(m.page_identity.tag_id and m.page_identity.mods_id for m in members)
     assert len(doc.entity_linking_journal) == 1
     engine.db_api_service.search_entities.assert_called_once_with(query=['Karel Čapek', 'K. Čapek', 'writer', 'Czech writer'])
@@ -306,10 +306,9 @@ def caption_page(text):
 
 def caption_document():
     from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityMention, PeopleGatorTextEntityCluster
-    from people_gator.text import SourceLine, SourceSpan
 
     p, ln, src = caption_page('Karel Čapek, Czech writer.')
-    m = PeopleGatorTextEntityMention('Karel Čapek', ln.transcription, source_spans=(SourceSpan(SourceLine(0, 'p', 0, 'r', 0, 'l'), 0, 11),), description='Czech writer')
+    m = PeopleGatorTextEntityMention('Karel Čapek', ln.transcription, [(ln, 0, 11)], description='Czech writer')
     p.text_entities.append(m)
     c = PeopleGatorTextEntityCluster([m], name='Karel Čapek', description='Czech writer')
     doc = PeopleGatorDocument(page_layouts=[p], text_entity_clusters=[c])
@@ -332,7 +331,6 @@ def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch
     from people_gator.core.document_parser import engine_factory
     from people_gator.core.layout import PeopleGatorDocument, PeopleGatorIdentity
     from people_gator.engines import llm
-    from people_gator.text import SourceLine, SourceSpan
 
     canonical_name = 'Jan Novák'
     original_names = ['JAN NOVÁK', 'J. NOVÁK']
@@ -378,14 +376,11 @@ def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch
         assert person.peoplegator_id == 'created'
     assert page.text_entities == mentions
     assert line.transcription == text
-    assert [(m.name, m.text) for m in mentions] == list(zip(original_names, contexts))
-    source_line = SourceLine(0, page.id, 0, 'r', 0, 'l')
+    assert [(m.name, m.context) for m in mentions] == list(zip(original_names, contexts))
     for mention, name in zip(mentions, original_names):
         start = text.index(name)
         end = start + len(name)
-        assert mention.line is line
-        assert mention.span == (start, end)
-        assert mention.source_spans == (SourceSpan(source_line, start, end),)
+        assert mention.spans == [(line, start, end)]
 
 
 @pytest.mark.parametrize('ambiguous', [False, True])
@@ -394,8 +389,8 @@ def test_same_name_on_page_or_ambiguous_caption_does_not_reconcile(engine, ambig
     if ambiguous:
         add_cluster(doc)
         # A second caption occurrence from another cluster shares the exact source.
-        doc.text_entity_clusters[-1].text_entities[0].source_spans = cluster.text_entities[0].source_spans
-        doc.text_entity_clusters[-1].text_entities[0].text = cluster.text_entities[0].text
+        doc.text_entity_clusters[-1].text_entities[0].spans = cluster.text_entities[0].spans
+        doc.text_entity_clusters[-1].text_entities[0].context = cluster.text_entities[0].context
     else:
         f.source_region.graphical_metadata.title = None
     engine.llm_prompter.side_effect = [decision('create'), *[decision() for _ in range(2 if ambiguous else 1)]]
@@ -763,26 +758,23 @@ def test_local_text_ids_avoid_existing_region_and_face_identity_metadata(engine)
     assert f.face_metadata.page_identity.identity.peoplegator_id is None
 
 
-def test_multiline_and_legacy_mentions_keep_provenance_and_original_objects(engine):
+def test_multiline_and_single_line_mentions_keep_provenance_and_original_objects(engine):
     from people_gator.core.layout import PeopleGatorTextEntityMention
-    from people_gator.text import SourceLine, SourceSpan
     doc = document()
     c = doc.text_entity_clusters[0]
     page = doc.page_layouts[0]
     region = next(r for r in page.regions if len(r.lines) > 1)
-    ri = page.regions.index(region)
     a, b = region.lines[:2]
     a.transcription, b.transcription = 'Karel', 'Čapek'
-    spans = (SourceSpan(SourceLine(0, page.id, ri, region.id, 0, a.id), 0, 5),
-             SourceSpan(SourceLine(0, page.id, ri, region.id, 1, b.id), 0, 5))
-    multiline = PeopleGatorTextEntityMention('Karel\nČapek', 'Karel\nČapek', source_spans=spans)
-    legacy = PeopleGatorTextEntityMention('Karel', 'Karel', a, (0, 5))
-    page.text_entities.extend([multiline, legacy])
-    c.text_entities.extend([multiline, legacy])
+    spans = [(a, 0, 5), (b, 0, 5)]
+    multiline = PeopleGatorTextEntityMention('Karel\nČapek', 'Karel\nČapek', spans)
+    single = PeopleGatorTextEntityMention('Karel', 'Karel', [(a, 0, 5)])
+    page.text_entities.extend([multiline, single])
+    c.text_entities.extend([multiline, single])
     engine.process_document(doc)
-    assert multiline.source_spans == spans and multiline.line is multiline.span is None
-    assert legacy.line is a and legacy.span == (0, 5)
-    assert multiline.name == 'Karel\nČapek' and legacy.name == 'Karel'
+    assert multiline.spans == spans
+    assert single.spans == [(a, 0, 5)]
+    assert multiline.name == 'Karel\nČapek' and single.name == 'Karel'
     assert all(m.page_identity.identity.peoplegator_id == 'created' for m in c.text_entities)
 
 
@@ -923,7 +915,7 @@ def test_mixed_linking_preserves_ocr_and_face_xml_contract(engine, fmt, tmp_path
     f = face(doc.page_layouts[0], shared)
     original_metadata = deepcopy(f.face_metadata.to_dict())
     original_ocr = [[ln.transcription for r in p.regions for ln in r.lines] for p in doc.page_layouts]
-    original_spans = [m.source_spans for m in doc.text_entities]
+    original_spans = [tuple(m.spans) for m in doc.text_entities]
     source_strings = None
     if fmt == 'alto':
         # Normal ALTO processing enriches the original namespaced source tree.
@@ -932,8 +924,7 @@ def test_mixed_linking_preserves_ocr_and_face_xml_contract(engine, fmt, tmp_path
         fixture = Path(__file__).parent / 'resources' / 'text_chunking' / 'input.alto.xml'
         for page in doc.page_layouts:
             source_tree = etree.parse(str(fixture))
-            span = page.text_entities[0].source_spans[0]
-            line = page.regions[span.source.region_index].lines[span.source.line_index]
+            line = page.text_entities[0].spans[0][0]
             source_tree.xpath('//*[local-name()="TextLine" and @ID="' + line.id + '"]/*[local-name()="String"]')[0].set('CONTENT', line.transcription)
             source_tree.write(str(source_dir / (page.id + '.xml')), encoding='utf-8')
         doc.alto_xmls_dir = str(source_dir)
@@ -956,7 +947,7 @@ def test_mixed_linking_preserves_ocr_and_face_xml_contract(engine, fmt, tmp_path
         assert payload['identity']['peoplegator_id'] == 'created'
         assert payload['tag_id'] == original_metadata['page_identity']['tag_id']
     assert [[ln.transcription for r in p.regions for ln in r.lines] for p in doc.page_layouts] == original_ocr
-    assert [m.source_spans for m in doc.text_entities] == original_spans
+    assert [tuple(m.spans) for m in doc.text_entities] == original_spans
     expected = deepcopy(original_metadata)
     expected['page_identity']['identity']['peoplegator_id'] = 'created'
     assert f.face_metadata.to_dict() == expected
@@ -984,7 +975,7 @@ def test_llm_decision_controls_linking_without_description_comparisons(engine, d
     assert data['entities'][0]['description'] == description
     assert data['entities'][0]['aliases'] == ['K. Čapek']
     assert data['context']['description'] == 'Czech writer'
-    assert data['context']['sources'][0]['context'] == doc.text_entities[0].text
+    assert data['context']['sources'][0]['context'] == doc.text_entities[0].context
     if action == 'create':
         engine.db_api_service.create_entity.assert_called_once()
     else:

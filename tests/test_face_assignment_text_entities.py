@@ -35,17 +35,14 @@ def page(*lines):
     return result
 
 
-def mention(page, pi, li=0, name=None, context=None, legacy=False, spans=None):
+def mention(page, li=0, name=None, context=None):
     from people_gator.core.layout import PeopleGatorTextEntityMention
-    from people_gator.text import SourceLine, SourceSpan
     ln = page.regions[0].lines[li]
     name = name or ln.transcription
     start = ln.transcription.index(name)
-    source = SourceLine(pi, page.id, 0, page.regions[0].id, li, ln.id)
     m = PeopleGatorTextEntityMention(name, context or ln.transcription,
-                                   ln if legacy else None, (start, start + len(name)) if legacy else None,
-                                   source_spans=spans if spans is not None else (() if legacy else (SourceSpan(source, start, start + len(name)),)),
-                                   proposed_name='Proposed ' + name, description='source description')
+                                    [(ln, start, start + len(name))],
+                                    proposed_name='Proposed ' + name, description='source description')
     page.text_entities.append(m)
     return m
 
@@ -91,7 +88,7 @@ def test_missing_graphical_metadata_has_no_assigned_caption(kind):
         'image_without_metadata': AnnoPageRegionLayout('image', bounds),
     }[kind]
     p = page(line('Alice Smith'))
-    original = mention(p, 0)
+    original = mention(p)
     _, occurrences = p.resolve_text_entities(0)
     assert assigned_caption(region) is None
     assert caption_mentions(p, region, None, occurrences) == []
@@ -101,12 +98,13 @@ def test_missing_graphical_metadata_has_no_assigned_caption(kind):
 def test_caption_association_returns_original_objects_and_resolved_spans():
     from people_gator.core.utils import caption_mentions
     p = page(line('Straße'))
-    original = mention(p, 0)
+    original = mention(p)
     _, occurrences = p.resolve_text_entities(0)
     associated = caption_mentions(p, source(), 'Straße', occurrences)
     assert associated[0][1] is occurrences[0][1]
     assert associated[0][0] is original
-    assert associated[0][1][0][0] is original.source_spans[0]
+    source_span, source_line = associated[0][1][0]
+    assert (source_line, source_span.start, source_span.end) == original.spans[0]
     assert associated[0][1][0][1] is p.regions[0].lines[0]
     assert caption_mentions(p, source(), 'STRASSE', occurrences) == []
     from people_gator.engines.text_entity_detection import match_mention
@@ -118,7 +116,7 @@ def test_fallback_resolves_each_original_occurrence_once(monkeypatch, standalone
     from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityCluster
     from people_gator.engines.face_assignment import select_entity_context
     p, q, r = page(line('Local')), page(line('Alias'), line('Homonym')), page(line('Other alias'))
-    a, b, c, d = mention(p, 4 if standalone else 0), mention(q, 1), mention(q, 1, 1), mention(r, 2)
+    a, b, c, d = mention(p), mention(q), mention(q, 1), mention(r)
     cluster = PeopleGatorTextEntityCluster([b, d], name='Person')
     doc = None if standalone else PeopleGatorDocument(page_layouts=[p, q, r], text_entity_clusters=[cluster])
     spies = []
@@ -137,16 +135,16 @@ def test_fallback_resolves_each_original_occurrence_once(monkeypatch, standalone
 def test_caption_source_objects_override_same_names_and_titles():
     from people_gator.core.layout import PeopleGatorTextEntityCluster
     p = page(line('Karel Čapek'), line('Karel Čapek', y=80), line('Ada Lovelace', y=100))
-    a, b, c = [mention(p, 0, i) for i in range(3)]
+    a, b, c = [mention(p, i) for i in range(3)]
     off = page(line('Off page'))
-    mention(off, 1)
+    mention(off)
     cluster = PeopleGatorTextEntityCluster([a], name='Karel', short_description='writer')
     result = select([p, off], source('Karel Čapek', [p.regions[0].lines[0]]), [cluster])
     assert names(result['caption_entities']) == ['Karel Čapek']
     record = result['caption_entities'][0]
     assert record == {
         'provenance': 'caption', 'page_index': 0, 'page_id': p.id,
-        'name': a.name, 'context': a.text, 'proposed_name': a.proposed_name, 'description': a.description,
+        'name': a.name, 'context': a.context, 'proposed_name': a.proposed_name, 'description': a.description,
         'source_spans': [{'page_index': 0, 'page_id': p.id, 'region_index': 0,
                           'region_id': 'repeated-region', 'line_index': 0, 'line_id': 'repeated-line', 'start': 0, 'end': 11}],
         'cluster': {'name': 'Karel', 'short_description': 'writer', 'description': None, 'provisional': True}}
@@ -159,9 +157,9 @@ def test_caption_source_objects_override_same_names_and_titles():
 @pytest.mark.parametrize('title', [None, '', 'An unnamed photograph'])
 def test_fallback_keeps_surrounding_whole_page_and_off_page_separate(title):
     p = page(line('Local'), line('Other on page', y=80))
-    local, other = mention(p, 0), mention(p, 0, 1, legacy=True)
+    local, other = mention(p), mention(p, 1)
     off = page(line('Off page'))
-    background = mention(off, 1)
+    background = mention(off)
     result = select([p, off], source(title))
     assert result['caption_entities'] == []
     assert names(result['surrounding_entities']) == [local.name]
@@ -176,33 +174,32 @@ def test_fallback_keeps_surrounding_whole_page_and_off_page_separate(title):
 
 def test_text_only_caption_uses_complete_context_not_proposed_names():
     p = page(line('Left: Karel Čapek.'), line('Elsewhere Karel Čapek.', y=80), line('Ann', y=100))
-    mention(p, 0, name='Karel Čapek')
-    mention(p, 0, 1, name='Karel Čapek')
-    mention(p, 0, 2)
+    mention(p, name='Karel Čapek')
+    mention(p, 1, name='Karel Čapek')
+    mention(p, 2)
     result = select([p], source('Left: Karel Čapek.'))
     assert names(result['caption_entities']) == ['Karel Čapek']
     assert result['caption_entities'][0]['source_spans'][0]['line_index'] == 0
     for title in ['Proposed Karel Čapek', 'JoAnn', 'Karel Čapek']:
         assert select([p], source(title))['caption_entities'] == []
     p.regions[0].lines.append(line('Left: Karel Čapek.', y=120))
-    mention(p, 0, 3, name='Karel Čapek')
+    mention(p, 3, name='Karel Čapek')
     assert select([p], source('Left: Karel Čapek.'))['caption_entities'] == []
 
 
 def test_multiline_unicode_hyphenation_and_repeated_ids():
-    from people_gator.text import SourceLine, SourceSpan
-    p = page(line('Karel Ča-'), line('pek 😀', y=10))
-    spans = (SourceSpan(SourceLine(0, p.id, 0, 'repeated-region', 0, 'repeated-line'), 0, 9),
-             SourceSpan(SourceLine(0, p.id, 0, 'repeated-region', 1, 'repeated-line'), 0, 3))
     from people_gator.core.layout import PeopleGatorTextEntityMention
-    m = PeopleGatorTextEntityMention('Karel Ča-\npek', 'Karel Ča-\npek 😀', source_spans=spans)
+
+    first, second = line('Karel Ča-'), line('pek 😀', y=10)
+    p = page(first, second)
+    m = PeopleGatorTextEntityMention('Karel Ča-\npek', 'Karel Ča-\npek 😀', [(first, 0, 9), (second, 0, 3)])
     p.text_entities = [m]
     result = select([p], source('Karel Čapek 😀'))
     assert names(result['caption_entities']) == [m.name]
     assert result['caption_entities'][0]['source_spans'][1]['line_index'] == 1
     assert names(select([p], bbox=(0, 12, 20, 17))['surrounding_entities']) == [m.name]
-    # Wrong page indices are never resolved by matching reused IDs.
-    m.source_spans = (SourceSpan(SourceLine(1, p.id, 0, 'repeated-region', 0, 'repeated-line'), 0, 5),)
+    # A foreign line's reused XML ID does not make it local.
+    m.spans = [(line(first.transcription), 0, 5)]
     assert select([p])['surrounding_entities'] == []
     assert select([p], source('Karel Čapek 😀'))['caption_entities'] == []
 
@@ -210,9 +207,9 @@ def test_multiline_unicode_hyphenation_and_repeated_ids():
 def test_cluster_filtering_membership_deduplication_and_unclustered_homonyms():
     from people_gator.core.layout import PeopleGatorTextEntityCluster
     p, q, r = page(line('Local')), page(line('Alias'), line('Off'), line('Off')), page(line('Other alias'))
-    a = mention(p, 0)
-    b, c, d = [mention(q, 1, i) for i in range(3)]
-    e = mention(r, 2)
+    a = mention(p)
+    b, c, d = [mention(q, i) for i in range(3)]
+    e = mention(r)
     on_page = PeopleGatorTextEntityCluster([a, b], name='Person')
     off_page = PeopleGatorTextEntityCluster([c, e], name='Person', short_description='provisional')
     q.text_entities.append(c)  # Repeated object reference is not another occurrence.
@@ -230,9 +227,9 @@ def test_cluster_filtering_membership_deduplication_and_unclustered_homonyms():
 def test_empty_locality_and_absent_stages(case):
     p, q = page(line('Page', y=90)), page(line('Background'))
     if case == 'page':
-        mention(p, 0)
+        mention(p)
     if case == 'document':
-        mention(q, 1)
+        mention(q)
     if case == 'missing':
         del p.text_entities
         with pytest.raises(AttributeError, match='text_entities'):
@@ -270,8 +267,8 @@ def engine_document():
     p = page(line('Caption A'), line('Caption B', x=70), line('Article', y=90))
     q = page(line('Background'))
     for i in range(3):
-        mention(p, 0, i)
-    mention(q, 1)
+        mention(p, i)
+    mention(q)
     regions = []
     for index, title in enumerate(['Caption A', 'Caption B']):
         region = source(title, bounds=(index * 60, 0, index * 60 + 50, 70))
@@ -344,38 +341,38 @@ def test_multi_selection_keeps_crop_specific_surrounding_evidence(monkeypatch):
     assert captions.call_count == 1
 
 
-@pytest.mark.parametrize('legacy', [False, True])
-def test_caption_mapping_uses_known_or_unknown_provenance_without_artificial_chunk(monkeypatch, legacy):
+@pytest.mark.parametrize('page_index', [7, None])
+def test_caption_mapping_uses_known_or_unknown_provenance_without_artificial_chunk(monkeypatch, page_index):
     from people_gator.core import utils
     p = page(line('Alice'))
-    original = mention(p, 7, legacy=legacy)
-    index, occurrences = p.resolve_text_entities()
+    original = mention(p)
+    index, occurrences = p.resolve_text_entities(page_index)
     builder = Mock(wraps=utils.page_text)
     monkeypatch.setattr(utils, 'page_text', builder)
     monkeypatch.setattr(utils, 'TextChunk', Mock(side_effect=AssertionError('artificial chunk')), raising=False)
     result = utils.caption_mentions(p, source(), 'Alice', occurrences)
     assert result[0][0] is original
-    assert builder.call_args.args[1] == index == (None if legacy else 7)
+    assert builder.call_args.args[1] == index == page_index
 
 
 @pytest.mark.parametrize('with_cluster', [False, True])
 def test_mention_evidence_serialization_is_shared_and_independent(with_cluster):
     from people_gator.core.layout import PeopleGatorTextEntityCluster
     p = page(line('Alice'))
-    original = mention(p, 7)
+    original = mention(p)
     sources = original.resolve_sources(p, 7)
     cluster = PeopleGatorTextEntityCluster([original], name='Alice', short_description='writer') if with_cluster else None
     first = original.to_evidence_record(p, 7, sources, 'caption', cluster)
     second = original.to_evidence_record(p, 7, sources, 'text', cluster)
     assert first == dict(second, provenance='caption')
     assert set(first) == {'provenance', 'page_index', 'page_id', 'name', 'context', 'proposed_name', 'description', 'source_spans'} | ({'cluster'} if with_cluster else set())
-    assert first['source_spans'] == [original.source_spans[0].to_dict()]
+    assert first['source_spans'] == [sources[0][0].to_dict()]
     first['source_spans'][0]['start'] = 999
     if with_cluster:
         assert first['cluster'] == {'name': 'Alice', 'short_description': 'writer', 'description': None, 'provisional': True}
         first['cluster']['name'] = 'changed'
         assert second['cluster']['name'] == cluster.name == 'Alice'
-    assert second['source_spans'][0]['start'] == original.source_spans[0].start == 0
+    assert second['source_spans'][0]['start'] == original.spans[0][1] == 0
 
 
 @pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
@@ -392,7 +389,7 @@ def test_all_engine_modes_exact_requests_and_null_preservation(tmp_path, mode, c
     engine = make_engine_from_prompt(prompt, mode)
     renderer = engine.llm_prompter
     requests = []
-    before = deepcopy([mention_fields(m) for page_ in doc.page_layouts for m in page_.text_entities])
+    before = [mention_fields(m) for m in doc.text_entities]
     original_lines = [(ln, ln.transcription) for pg in doc.page_layouts for ln in pg.lines_iterator()]
 
     def respond(data, images, response_model, interactions=None):
@@ -439,7 +436,7 @@ def test_all_engine_modes_exact_requests_and_null_preservation(tmp_path, mode, c
             assert data['face_coordinates'] == ((10 if index % 2 == 0 else 40), 36)
         else:
             assert [(f['id'], f['coordinates'], f['color_name']) for f in data['faces']] == [(0, (10, 36), 'red'), (1, (40, 36), 'green')]
-    assert [mention_fields(m) for page_ in doc.page_layouts for m in page_.text_entities] == before
+    assert [mention_fields(m) for m in doc.text_entities] == before
     assert all(ln.transcription == text for ln, text in original_lines)
     assert all(face.face_metadata.page_identity.identity.name is None for face in p.regions[1:])
     assert not caplog.records
@@ -678,15 +675,13 @@ def make_engine_from_prompt(path, mode):
 
 def test_text_only_caption_is_bound_to_original_character_occurrence():
     from people_gator.core.layout import PeopleGatorTextEntityMention
-    from people_gator.text import SourceLine, SourceSpan
     p = page(line('Article Karel; caption: Karel and Ada.'))
     ln = p.regions[0].lines[0]
-    address = SourceLine(0, p.id, 0, 'repeated-region', 0, ln.id)
     for spelling, start in [('Karel', 8), ('Karel', 24), ('Ada', 34)]:
         # Detection context can be wider than the title; exact source positions
         # still distinguish identical names on the same original OCR line.
         p.text_entities.append(PeopleGatorTextEntityMention(spelling, ln.transcription,
-            source_spans=(SourceSpan(address, start, start + len(spelling)),)))
+            [(ln, start, start + len(spelling))]))
     title = 'caption: Karel and Ada.'
     result = select([p], source(title))
     assert names(result['caption_entities']) == ['Karel', 'Ada']
@@ -762,12 +757,16 @@ def test_real_document_parser_detection_clustering_then_face_context(tmp_path, m
 def test_text_only_metadata_evidence_fallback_and_page_only_caller():
     from people_gator.engines.face_assignment import select_entity_context
     p = page(line('Karel\nČapek'))
-    mention(p, 0)
+    mention(p)
     # Metadata may add wording absent from OCR; use complete source evidence,
     # never a canonical proposal, while retaining the original source spelling.
     src = source('Portrait of Karel Čapek.')
     record = select_entity_context(p, src, (0, 0, 50, 50), src.graphical_metadata.title)['caption_entities'][0]
-    assert record['name'] == 'Karel\nČapek' and record['page_index'] == 0
+    assert record['name'] == 'Karel\nČapek'
+    assert record['page_index'] is None
+    span, = record['source_spans']
+    assert span['page_index'] is None
+    assert (span['start'], span['end']) == (0, len(record['name']))
 
 
 @pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
@@ -808,12 +807,11 @@ def test_unresolved_predictions_preserve_existing_face_identities(tmp_path, mode
             assert identity.other_ids == before[i]['other_ids']
 
 
-@pytest.mark.parametrize('legacy', [False, True])
-def test_assigned_captions_sharing_one_ocr_line_select_only_their_characters(legacy):
+def test_assigned_captions_sharing_one_ocr_line_select_only_their_characters():
     text = 'Image A: Alice Smith. Image B: Bob Jones.'
     p = page(line(text))
-    mention(p, 0, name='Alice Smith', legacy=legacy)
-    mention(p, 0, name='Bob Jones', legacy=legacy)
+    mention(p, name='Alice Smith')
+    mention(p, name='Bob Jones')
     for title, name in [('Image A: Alice Smith.', 'Alice Smith'), ('Image B: Bob Jones.', 'Bob Jones')]:
         result = select([p], source(title, [p.regions[0].lines[0]]))
         assert names(result['caption_entities']) == [name]
@@ -823,12 +821,11 @@ def test_assigned_captions_sharing_one_ocr_line_select_only_their_characters(leg
 
 @pytest.mark.parametrize('title', [None, 'A paraphrased caption', 'Portrait: Alice.'])
 def test_caption_lines_without_unique_character_association_use_fallback(title):
-    from people_gator.text import SourceSpan
     p = page(line('Portrait: Alice. Portrait: Alice.'))
-    first = mention(p, 0, name='Alice')
-    second = mention(p, 0, name='Alice')
+    mention(p, name='Alice')
+    second = mention(p, name='Alice')
     start = p.regions[0].lines[0].transcription.rindex('Alice')
-    second.source_spans = (SourceSpan(first.source_spans[0].source, start, start + len('Alice')),)
+    second.spans[0] = (p.regions[0].lines[0], start, start + len('Alice'))
     result = select([p], source(title, [p.regions[0].lines[0]]))
     assert result['caption_entities'] == []
     assert names(result['surrounding_entities']) == ['Alice', 'Alice']
@@ -839,11 +836,8 @@ def test_caption_lines_without_unique_character_association_use_fallback(title):
 @pytest.mark.parametrize('repeated', [False, True])
 def test_unusable_caption_lines_try_title_mapping_without_weakening_ambiguity(kind, repeated):
     p = page(line('Image A: Alice Smith.'), line('Image B: Bob Jones.', y=90))
-    mention(p, 0, name='Alice Smith')
-    mention(p, 0, 1, name='Bob Jones')
     if repeated:
         p.regions[0].lines.append(line('Image A: Alice Smith.', y=100))
-        mention(p, 0, 2, name='Alice Smith')
     refs = []
     if kind == 'foreign':
         refs = [line('Image A: Alice Smith.')]
@@ -855,6 +849,10 @@ def test_unusable_caption_lines_try_title_mapping_without_weakening_ambiguity(ki
         empty = line(None)
         p.regions[0].lines.append(empty)
         refs = [empty]
+    mention(p, name='Alice Smith')
+    mention(p, 1, name='Bob Jones')
+    if repeated:
+        mention(p, 2, name='Alice Smith')
     src = source('Image A: Alice Smith.', refs)
     if kind == 'none':
         src.graphical_metadata.caption_lines_metadata.lines = None
@@ -866,14 +864,14 @@ def test_unusable_caption_lines_try_title_mapping_without_weakening_ambiguity(ki
 
 def test_unusable_caption_lines_allow_safe_text_evidence_fallback():
     p = page(line('Alice Smith'))
-    mention(p, 0)
+    mention(p)
     assert names(select([p], source('Portrait of Alice Smith.', []))['caption_entities']) == ['Alice Smith']
 
 
 def test_usable_caption_references_do_not_borrow_another_lines_title():
     p = page(line('Image A: Alice Smith.'), line('Image B: Bob Jones.', y=90))
-    mention(p, 0, name='Alice Smith')
-    mention(p, 0, 1, name='Bob Jones')
+    mention(p, name='Alice Smith')
+    mention(p, 1, name='Bob Jones')
     result = select([p], source('Image B: Bob Jones.', [p.regions[0].lines[0]]))
     assert result['caption_entities'] == []
     assert names(result['page_entities']) == ['Alice Smith', 'Bob Jones']
@@ -882,20 +880,17 @@ def test_usable_caption_references_do_not_borrow_another_lines_title():
 @pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
 @pytest.mark.parametrize('with_document', [False, True])
 @pytest.mark.parametrize('caption', [False, True])
-def test_later_page_direct_preparation_and_processing_preserve_original_indices(tmp_path, mode, with_document, caption):
-    from dataclasses import replace
+def test_later_page_preparation_and_processing_use_document_index_when_available(tmp_path, mode, with_document, caption):
     from people_gator.engines.face_assignment import FaceAssignmentResult, BatchFaceAssignmentResult
     doc, sources = engine_document()
     p, other = doc.page_layouts
     doc.page_layouts = [other, p]
-    for pi, pg in enumerate(doc.page_layouts):
-        for m in pg.text_entities:
-            m.source_spans = tuple(replace(span, source=replace(span.source, page_index=pi)) for span in m.source_spans)
     if not caption:
         for src in sources:
             src.graphical_metadata.title = 'Unnamed'
     document = doc if with_document else None
-    image = next(doc.pages_iterator())[0]
+    expected_index = 1 if with_document else None
+    image, _ = next(doc.pages_iterator())
     engine = make_engine(tmp_path, mode)
     before = [mention_fields(m) for m in p.text_entities]
     prepared = engine.prepare_face_data(image, p, document=document)
@@ -915,17 +910,20 @@ def test_later_page_direct_preparation_and_processing_preserve_original_indices(
         key = 'caption_entities' if caption else 'surrounding_entities'
         assert names(data[key]) == [f'Caption {"AB"[i // 2 if mode == "single" else i]}']
         assert data[key] == item.entity_context[key]
-        assert all(record['page_index'] == 1 and record['source_spans'][0]['page_index'] == 1 for record in data[key])
+        for record in data[key]:
+            assert record['page_index'] == expected_index
+            span, = record['source_spans']
+            assert span['page_index'] == expected_index
+            assert span['line_index'] == (i // 2 if mode == 'single' else i)
+            assert (span['start'], span['end']) == (0, len(record['name']))
         if not caption:
-            assert all(record['page_index'] == 1 for record in data['page_entities'])
+            assert all(record['page_index'] == expected_index for record in data['page_entities'])
             assert names(data['document_entities']) == (['Background'] if with_document else [])
     assert [mention_fields(m) for m in p.text_entities] == before
 
 
 @pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
-@pytest.mark.parametrize('legacy', [False, True])
-def test_noncontiguous_caption_lines_in_all_engine_modes(tmp_path, mode, legacy):
-    from dataclasses import replace
+def test_noncontiguous_caption_lines_in_all_engine_modes(tmp_path, mode):
     from people_gator.core.layout import PeopleGatorTextEntityMention
     from people_gator.engines.face_assignment import FaceAssignmentResult, BatchFaceAssignmentResult
     doc, sources = engine_document()
@@ -933,15 +931,9 @@ def test_noncontiguous_caption_lines_in_all_engine_modes(tmp_path, mode, legacy)
     first, last, article = p.regions[0].lines
     p.regions[0].lines = [first, article, last]
     p.lines_iterator = lambda: iter(p.regions[0].lines)
-    for m in p.text_entities:
-        m.source_spans = tuple(replace(span, source=replace(span.source, line_index={0: 0, 1: 2, 2: 1}[span.source.line_index])) for span in m.source_spans)
     multiline = PeopleGatorTextEntityMention('Caption A\nCaption B', 'Caption A\nCaption B',
-                                             source_spans=p.text_entities[0].source_spans + p.text_entities[1].source_spans)
+                                             p.text_entities[0].spans + p.text_entities[1].spans)
     p.text_entities.append(multiline)
-    if legacy:
-        p.text_entities[1].source_spans = ()
-        p.text_entities[1].line = last
-        p.text_entities[1].span = (0, len(last.transcription))
     for src in sources:
         src.graphical_metadata.title = 'Caption A Caption B'
         # Reference-list order/duplicates and foreign references cannot override OCR order.
@@ -971,48 +963,56 @@ def test_noncontiguous_caption_lines_in_all_engine_modes(tmp_path, mode, legacy)
 def test_noncontiguous_caption_reconstruction_keeps_repeated_title_ambiguous():
     p = page(line('Alice'), line('Article'), line('Bob'), line('Alice'), line('Bob'))
     for i in [0, 2, 3, 4]:
-        mention(p, 0, i)
+        mention(p, i)
     refs = [p.regions[0].lines[i] for i in [0, 2, 3, 4]]
     result = select([p], source('Alice Bob', refs))
     assert result['caption_entities'] == []
     assert names(result['page_entities']) == ['Alice', 'Bob', 'Alice', 'Bob']
 
 
-def test_standalone_page_infers_index_for_legacy_mentions_from_mapped_mentions():
+def test_standalone_page_preserves_multiple_local_occurrences_with_unknown_index():
     from people_gator.engines.face_assignment import select_entity_context
+
     p = page(line('Alice Smith'), line('Bob Jones'))
-    mapped = mention(p, 7)
-    legacy = mention(p, 7, 1, legacy=True)
+    first, second = mention(p), mention(p, 1)
     result = select_entity_context(p, source(), (0, 0, 50, 50), None)
-    assert names(result['surrounding_entities']) == [mapped.name, legacy.name]
-    assert [record['page_index'] for record in result['surrounding_entities']] == [7, 7]
-    assert result['surrounding_entities'][1]['source_spans'][0]['page_index'] == 7
+    surrounding = result['surrounding_entities']
+    assert names(surrounding) == [first.name, second.name]
+    for index, record in enumerate(surrounding):
+        assert record['page_index'] is None
+        span, = record['source_spans']
+        assert span['page_index'] is None
+        assert span['line_index'] == index
+        assert (span['start'], span['end']) == (0, len(record['name']))
 
 
-def test_standalone_legacy_only_page_reports_unknown_index_without_fabricating_zero():
+def test_standalone_single_mention_reports_unknown_index():
     from people_gator.engines.face_assignment import select_entity_context
+
     p = page(line('Alice Smith'))
-    mention(p, 9, legacy=True)
+    mention(p)
     record = select_entity_context(p, source(), (0, 0, 50, 50), None)['surrounding_entities'][0]
     assert record['page_index'] is None
     assert record['source_spans'][0]['page_index'] is None
     assert record['source_spans'][0]['line_index'] == 0
 
 
-def test_standalone_conflicting_page_indices_remain_page_evidence():
+def test_standalone_foreign_line_mention_remains_page_evidence():
     from people_gator.engines.face_assignment import select_entity_context
+
     p = page(line('Alice Smith'), line('Bob Jones'))
-    mention(p, 1)
-    mention(p, 2, 1)
+    mention(p)
+    foreign = page(line('Bob Jones'))
+    p.text_entities.append(mention(foreign))
     result = select_entity_context(p, source(), (0, 0, 50, 50), None)
-    assert result['surrounding_entities'] == []
+    assert names(result['surrounding_entities']) == ['Alice Smith']
     assert names(result['page_entities']) == ['Alice Smith', 'Bob Jones']
-    assert all(record['page_index'] is None and record['source_spans'] == [] for record in result['page_entities'])
+    assert all(record['page_index'] is None for record in result['page_entities'])
+    assert result['page_entities'][1]['source_spans'] == []
 
 
 def test_caption_view_retains_region_reading_order_offsets_and_dehyphenation():
     from people_gator.core.layout import PeopleGatorTextEntityMention
-    from people_gator.text import SourceLine, SourceSpan
     first = line('Left: Karel Ča-')
     last = line('pek. Image B: Bob Jones.')
     article = line('Ada Lovelace')
@@ -1022,17 +1022,16 @@ def test_caption_view_retains_region_reading_order_offsets_and_dehyphenation():
                  NS(id='article', category='text', lines=[article]),
                  NS(id='start', category='text', lines=[first])]
     p.reading_order = {'start': 0, 'article': 1, 'end': 2}
-    spans = (SourceSpan(SourceLine(0, p.id, 2, 'start', 0, first.id), 6, len(first.transcription)),
-             SourceSpan(SourceLine(0, p.id, 0, 'end', 0, last.id), 0, 3))
-    m = PeopleGatorTextEntityMention('Karel Ča-\npek', 'Karel Ča-\npek', source_spans=spans)
+    spans = [(first, 6, len(first.transcription)), (last, 0, 3)]
+    m = PeopleGatorTextEntityMention('Karel Ča-\npek', 'Karel Ča-\npek', spans)
     bob_start = last.transcription.index('Bob Jones')
-    bob = PeopleGatorTextEntityMention('Bob Jones', last.transcription, source_spans=(
-        SourceSpan(spans[1].source, bob_start, bob_start + len('Bob Jones')),))
+    bob = PeopleGatorTextEntityMention('Bob Jones', last.transcription,
+                                       [(last, bob_start, bob_start + len('Bob Jones'))])
     p.text_entities = [m, bob]
     result = select([p], source('Karel Čapek.', [last, first, line(article.transcription)]))
     assert names(result['caption_entities']) == [m.name]
     records = result['caption_entities'][0]['source_spans']
     assert [record['region_index'] for record in records] == [2, 0]
     assert [(record['start'], record['end']) for record in records] == [(6, len(first.transcription)), (0, 3)]
-    assert m.source_spans is spans
+    assert m.spans == spans
     assert [r.lines[0].transcription for r in p.regions] == [last.transcription, article.transcription, first.transcription]

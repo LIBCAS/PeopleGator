@@ -55,6 +55,10 @@ def test_native_checkpoint_pair(tmp_path, fmt):
     person = identity(entity_id='app-person')
     doc = document(fmt, linked=person)
     page, lazy_page = doc.page_layouts
+    original_mention = page.text_entities[0]
+    [(original_line, start, end)] = original_mention.spans
+    region_index, line_index = next((ri, li) for ri, region in enumerate(page.regions)
+                                   for li, line in enumerate(region.lines) if line is original_line)
     region = page.regions[0]
     saved_face = face(page, person, source=region)
     saved_face.face_metadata.prompts.append({'prompt': 'Čapek', 'response': 'raw'})
@@ -82,7 +86,10 @@ def test_native_checkpoint_pair(tmp_path, fmt):
     assert page.faces[0].source_region is page.regions[0]
     assert restored.extra['source_line'] is page.regions[0].lines[0]
     assert restored.extra['source_line'].transcription == region.lines[0].transcription
-    assert page.text_entities[0].source_spans == doc.text_entities[0].source_spans
+    restored_line = page.regions[region_index].lines[line_index]
+    restored_mention = page.text_entities[0]
+    assert restored_mention.context == original_mention.context
+    assert restored_mention.spans == [(restored_line, start, end)]
     assert page.faces[0].face_metadata.prompts == saved_face.face_metadata.prompts
     assert set(restored.page_images) == {page.id}
     np.testing.assert_array_equal(restored.get_page_image(page), pixels)

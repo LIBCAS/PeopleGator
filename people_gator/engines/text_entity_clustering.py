@@ -180,7 +180,7 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
             RuntimeError: Transport or exhausted request; caller commits no clusters.
         """
         records = [{'index': index, 'name': _names(m)[0], 'aliases': [m.name],
-                    'description': m.description, 'context': m.text}
+                    'description': m.description, 'context': m.context}
                    for index, m in enumerate(mentions, start=1)]
         try:
             result = self.llm_prompter({'entities': json.dumps(records, ensure_ascii=False)},

@@ -39,24 +39,25 @@ def entity(name='Karel', context='Karel came', proposed='Karel Čapek'):
             'mentions': [{'name': name, 'context': context}]}
 
 
-def test_single_line_metadata_legacy_and_idempotence():
+def test_single_line_metadata_and_idempotence():
     from people_gator.core.layout import PeopleGatorTextEntityMention, PeopleGatorPageIdentity, PeopleGatorIdentity
     doc = document('Karel came')
     detector = engine()
     detector.llm_prompter = Mock(return_value={'entities': [entity()]})
     assert detector.process_document(doc) is doc
     mention = doc.page_layouts[0].text_entities[0]
-    assert (mention.name, mention.text, mention.span) == ('Karel', 'Karel came', (0, 5))
-    assert mention.line is doc.page_layouts[0].regions[0].lines[0]
+    assert (mention.name, mention.context) == ('Karel', 'Karel came')
+    line = doc.page_layouts[0].regions[0].lines[0]
+    assert mention.spans == [(line, 0, 5)]
+    assert not {'line', 'span', 'source_spans', 'text'} & vars(mention).keys()
     assert (mention.proposed_name, mention.description, mention.identity_name) == ('Karel Čapek', 'spisovatel', None)
-    assert mention.source_spans[0].source.line_id == 'l'
     repr(mention)
     detector.process_document(doc)
     assert len(doc.page_layouts[0].text_entities) == 1
     doc.build_text_entity_clusters()
     assert doc.text_entity_clusters == []
     identity = PeopleGatorIdentity('Manual', 'id')
-    manual = PeopleGatorTextEntityMention('Karel', 'manual', mention.line, (0, 5),
+    manual = PeopleGatorTextEntityMention('Karel', 'manual', [(line, 0, 5)],
                                          PeopleGatorPageIdentity('t', 'm', identity))
     doc.page_layouts[0].text_entities[:] = [manual]
     detector.process_document(doc)
@@ -64,12 +65,12 @@ def test_single_line_metadata_legacy_and_idempotence():
     assert manual.identity_name == 'Manual'
 
 
-def test_legacy_deduplication_uses_line_objects_with_repeated_ids():
+def test_manual_deduplication_uses_line_objects_with_repeated_ids():
     from people_gator.core.layout import PeopleGatorTextEntityMention
     doc = document('Karel came', 'Karel left')
     page = doc.page_layouts[0]
     first, second = page.regions[0].lines
-    manual = PeopleGatorTextEntityMention('Karel', 'manual', second, (0, 5))
+    manual = PeopleGatorTextEntityMention('Karel', 'manual', [(second, 0, 5)])
     page.text_entities.append(manual)
     detector = engine()
     detector.llm_prompter = Mock(return_value={'entities': [entity(), entity(context='Karel left')]})
@@ -80,9 +81,29 @@ def test_legacy_deduplication_uses_line_objects_with_repeated_ids():
     assert page.text_entities[0] is manual
     assert len(page.text_entities) == 2
     detected = page.text_entities[1]
-    assert detected.line is first and detected.span == (0, 5)
-    assert detected.source_spans[0].source.line_index == 0
-    assert manual.source_spans == () and manual.text == 'manual'
+    assert detected.spans == [(first, 0, 5)]
+    assert manual.spans == [(second, 0, 5)] and manual.context == 'manual'
+
+
+@pytest.mark.parametrize('offsets', [(0,), ([], 5)], ids=['missing-end', 'unhashable-start'])
+def test_malformed_existing_offsets_do_not_interrupt_detection(offsets):
+    from people_gator.core.layout import PeopleGatorTextEntityMention
+
+    doc = document('Karel came')
+    page = doc.page_layouts[0]
+    line = page.regions[0].lines[0]
+    malformed = PeopleGatorTextEntityMention('Manual', 'existing context', [(line, *offsets)])
+    page.text_entities.append(malformed)
+    detector = engine()
+    detector.llm_prompter = Mock(return_value={'entities': [entity()]})
+
+    detector.process_document(doc)
+    detector.process_document(doc)
+
+    existing, detected = page.text_entities
+    assert existing is malformed
+    assert existing.spans == [(line, *offsets)]
+    assert detected.spans == [(line, 0, 5)]
 
 
 @pytest.mark.parametrize('text,name,context,expected', [
@@ -109,8 +130,11 @@ def test_multiline_and_original_offsets():
     detector.process_document(doc)
     mention = doc.page_layouts[0].text_entities[0]
     assert mention.name == 'Karel\nČapek'
-    assert mention.line is mention.span is None
-    assert [(s.source.line_index, s.start, s.end) for s in mention.source_spans] == [(0, 2, 7), (1, 0, 5)]
+    first, second = doc.page_layouts[0].regions[0].lines
+    assert mention.spans == [(first, 2, 7), (second, 0, 5)]
+    assert mention.context == '😀 Karel\nČapek came'
+    detector.process_document(doc)
+    assert doc.page_layouts[0].text_entities == [mention]
     assert mention.identity_name is None
     repr(mention)
 
@@ -124,7 +148,7 @@ def test_overlap_distinct_positions_and_repeated_runs():
     detector.process_document(doc)
     detector.process_document(doc)
     mentions = doc.page_layouts[0].text_entities
-    assert [m.span for m in mentions] == [(0, 5), (11, 16)]
+    assert [m.spans[0][1:] for m in mentions] == [(0, 5), (11, 16)]
 
 
 @pytest.mark.parametrize('options', [
@@ -208,9 +232,9 @@ def test_document_parser_xml(format, tmp_path, monkeypatch):
     parser = DocumentParser(config, 'cpu', str(tmp_path))
     assert [e.config.name for e in parser.engines] == ['ENGINE_2', 'ENGINE_1']
     assert parser.process_document(doc) is doc
-    for index, page in enumerate(doc.page_layouts):
+    for page in doc.page_layouts:
         assert len(page.text_entities) == 1
-        assert page.text_entities[0].source_spans[0].source.page_index == index
+        assert any(page.text_entities[0].spans[0][0] is line for region in page.regions for line in region.lines)
     assert doc.page_layouts[0].faces == [face]
     assert before == [[(l.id, l.transcription) for r in p.regions for l in r.lines] for p in doc.page_layouts]
     assert doc.page_images == {}
@@ -341,7 +365,7 @@ def test_conflicting_metadata_first_wins_and_long_line_offsets():
     detector.llm_prompter = Mock(side_effect=predict)
     detector.process_document(doc)
     mentions = doc.page_layouts[0].text_entities
-    assert [(m.span, m.proposed_name) for m in mentions] == [((6, 10), 'Zeus'), ((20, 28), 'Sherlock')]
+    assert [(m.spans[0][1:], m.proposed_name) for m in mentions] == [((6, 10), 'Zeus'), ((20, 28), 'Sherlock')]
 
 
 def test_multiline_identity_helpers():

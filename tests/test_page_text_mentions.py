@@ -86,22 +86,19 @@ def line_customs(root):
 @pytest.fixture
 def annotated_page():
     from people_gator.core.layout import PeopleGatorPageIdentity, PeopleGatorTextEntityMention
-    from people_gator.text import SourceLine, SourceSpan
 
     page = parse_layout(page_xml(include_face=True))
     region = page.regions[0]
     line1, line2, line3, _ = region.lines
     identity = PeopleGatorPageIdentity.from_dict(IDENTITY)
     page.text_entities = [
-        PeopleGatorTextEntityMention('Jan Novák', 'discard detection context', line1, (2, 11),
+        PeopleGatorTextEntityMention('Jan Novák', 'discard detection context', [(line1, 2, 11)],
                                      identity, proposed_name='discard proposal', description='discard description'),
-        PeopleGatorTextEntityMention('Jan Novák', '', line1, (14, 23)),
+        PeopleGatorTextEntityMention('Jan Novák', '', [(line1, 14, 23)]),
         # The source order intentionally differs from the serialized XML line order.
         PeopleGatorTextEntityMention(
-            'Jan Novák', 'discard multiline context', page_identity=identity, source_spans=(
-                SourceSpan(SourceLine(0, page.id, 0, region.id, 2, line3.id), 7, 10),
-                SourceSpan(SourceLine(0, page.id, 0, region.id, 1, line2.id), 0, 5),
-            )),
+            'Jan Novák', 'discard multiline context', [(line3, 7, 10), (line2, 0, 5)],
+            page_identity=identity),
     ]
     return page
 
@@ -147,15 +144,14 @@ def test_page_mentions_extend_native_custom_and_round_trip(annotated_page, valid
     first_mention, second_mention, multiline = reloaded.text_entities
     line = reloaded.regions[0].lines[0]
     assert first_mention is not second_mention
-    assert first_mention.line is second_mention.line is line
-    assert first_mention.span == (2, 11)
-    assert second_mention.span == (14, 23)
+    assert first_mention.spans == [(line, 2, 11)]
+    assert second_mention.spans == [(line, 14, 23)]
     assert first_mention.page_identity.to_dict() == IDENTITY
     assert second_mention.page_identity is None
     assert multiline.page_identity.to_dict() == IDENTITY
-    assert [(span.source.line_index, span.start, span.end)
-            for span in multiline.source_spans] == [(2, 7, 10), (1, 0, 5)]
-    assert all(mention.text == '' and mention.proposed_name is None and mention.description is None
+    lines = reloaded.regions[0].lines
+    assert multiline.spans == [(lines[2], 7, 10), (lines[1], 0, 5)]
+    assert all(mention.context == '' and mention.proposed_name is None and mention.description is None
                for mention in reloaded.text_entities)
     face, = reloaded.faces
     assert face.source_region.id == 'photo'
@@ -165,7 +161,7 @@ def test_page_mentions_extend_native_custom_and_round_trip(annotated_page, valid
 
     reloaded.text_entities.remove(first_mention)
     second_mention.name = 'Jan'
-    second_mention.span = (14, 17)
+    second_mention.spans[0] = (line, 14, 17)
     first, *_ = line_customs(serialized_page(reloaded))
     assert len(first['text_entities']) == 1
     edited = first['text_entities'][0]
@@ -318,23 +314,23 @@ def test_post_load_callback_matches_existing_regions_and_lines_by_id(annotated_p
     page.from_pagexml_string(original_xml.decode('utf-8'))
 
     first, second, multiline = page.text_entities
-    assert first.line is second.line is existing_lines['l1']
+    assert first.spans[0][0] is second.spans[0][0] is existing_lines['l1']
     (_, first_part), (_, second_part) = multiline.resolve_sources(page, 0)
     assert first_part is existing_lines['l3']
     assert second_part is existing_lines['l2']
 
 
 def test_invalid_source_mappings_are_skipped_as_whole_occurrences(annotated_page, caplog):
-    from dataclasses import replace
+    from copy import copy
     from people_gator.core.layout import PeopleGatorTextEntityMention
 
-    good, legacy, multiline = annotated_page.text_entities
-    first, last = multiline.source_spans
-    legacy.span = (14, 99)
-    stale = PeopleGatorTextEntityMention(
-        'Jan Novák', '', source_spans=(first, replace(last, source=replace(last.source, line_id='missing'))))
-    invalid_type = PeopleGatorTextEntityMention('Jan Novák', '', legacy.line, (14.0, 23))
-    annotated_page.text_entities = [good, legacy, stale, invalid_type]
+    good, bad_offsets, multiline = annotated_page.text_entities
+    first, (last_line, start, end) = multiline.spans
+    line = bad_offsets.spans[0][0]
+    bad_offsets.spans = [(line, 14, 99)]
+    foreign = PeopleGatorTextEntityMention('Jan Novák', '', [first, (copy(last_line), start, end)])
+    invalid_type = PeopleGatorTextEntityMention('Jan Novák', '', [(line, 14.0, 23)])
+    annotated_page.text_entities = [good, bad_offsets, foreign, invalid_type]
     with caplog.at_level(logging.WARNING):
         first, second, third, _ = line_customs(serialized_page(annotated_page))
     assert len(first['text_entities']) == 1
@@ -355,13 +351,14 @@ def test_invalid_import_fragment_does_not_restore_partial_mention(annotated_page
 
 
 @pytest.mark.parametrize('bad_span', [(14,), (14, 23, 24), 14, (True, 11), ('14', 23)])
-def test_malformed_legacy_span_warns_and_other_occurrences_export(annotated_page, bad_span, caplog):
+def test_malformed_span_warns_and_other_occurrences_export(annotated_page, bad_span, caplog):
     valid, malformed, _ = annotated_page.text_entities
-    malformed.span = bad_span
+    line = malformed.spans[0][0]
+    malformed.spans[0] = (line, *bad_span) if isinstance(bad_span, tuple) else bad_span
     with caplog.at_level(logging.WARNING):
         output = serialized_page(annotated_page)
 
-    assert [entry['start'] for entry in line_customs(output)[0]['text_entities']] == [valid.span[0]]
+    assert [entry['start'] for entry in line_customs(output)[0]['text_entities']] == [valid.spans[0][1]]
     assert len(parse_layout(output).text_entities) == 2
     assert caplog.text.count('invalid source mapping') == 1
 
@@ -370,8 +367,7 @@ def test_malformed_legacy_span_warns_and_other_occurrences_export(annotated_page
 def test_missing_fragment_omits_entire_occurrence(annotated_page, part_count, missing_part, caplog):
     _, single, multipart = annotated_page.text_entities
     if part_count == 3:
-        third, = single.resolve_sources(annotated_page, 0)
-        multipart.source_spans += (third[0],)
+        multipart.spans.extend(single.spans)
     output = serialized_page(annotated_page)
     lines = line_elements(output)
     for line, custom in zip(lines, line_customs(output), strict=True):
@@ -383,7 +379,7 @@ def test_missing_fragment_omits_entire_occurrence(annotated_page, part_count, mi
 
     with caplog.at_level(logging.WARNING):
         reloaded = parse_layout(output)
-    assert [mention.span for mention in reloaded.text_entities] == [(2, 11), (14, 23)]
+    assert [mention.spans[0][1:] for mention in reloaded.text_entities] == [(2, 11), (14, 23)]
     assert caplog.text.count('could not load complete text mention') == 1
 
 
@@ -407,7 +403,7 @@ def test_invalid_multipart_fields_omit_entire_occurrence(annotated_page, field, 
 
     with caplog.at_level(logging.WARNING):
         reloaded = parse_layout(output)
-    assert [mention.span for mention in reloaded.text_entities] == [(2, 11), (14, 23)]
+    assert [mention.spans[0][1:] for mention in reloaded.text_entities] == [(2, 11), (14, 23)]
     assert caplog.text.count('could not load complete text mention') == 1
 
 
@@ -435,7 +431,8 @@ def test_invalid_page_identity_is_skipped_during_document_load(annotated_page, f
 
     with caplog.at_level(logging.WARNING):
         document = PeopleGatorDocument(page_xmls_dir=str(tmp_path))
-    assert [mention.span for mention in document.text_entities] == [(14, 23), None]
+    assert [[(start, end) for _, start, end in mention.spans]
+            for mention in document.text_entities] == [[(14, 23)], [(7, 10), (0, 5)]]
     assert caplog.text.count('could not load complete text mention') == 1
 
 
@@ -456,7 +453,8 @@ def test_missing_required_mention_field_warns_without_interrupting_import(annota
     with caplog.at_level(logging.WARNING):
         reloaded = parse_layout(output)
 
-    assert [mention.span for mention in reloaded.text_entities] == [(14, 23), None]
+    assert [[(start, end) for _, start, end in mention.spans]
+            for mention in reloaded.text_entities] == [[(14, 23)], [(7, 10), (0, 5)]]
     assert caplog.text.count(warning) == 1
 
 
@@ -498,8 +496,7 @@ def test_old_and_empty_page_are_readable_without_annotations():
     assert line_elements(serialized_page(empty)) == []
 
 
-def test_document_reload_rebases_multiline_spans_to_page_position_and_id(annotated_page, tmp_path, caplog):
-    from dataclasses import replace
+def test_document_reload_derives_multiline_addresses_from_page_position_and_id(annotated_page, tmp_path, caplog):
     from lxml import etree
     from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityMention
 
@@ -518,20 +515,20 @@ def test_document_reload_rebases_multiline_spans_to_page_position_and_id(annotat
         mention for page in doc.page_layouts for mention in page.text_entities if mention.page_identity]
 
     for index, page in enumerate(doc.page_layouts):
-        multiline = next(mention for mention in page.text_entities if mention.source_spans)
+        multiline = next(mention for mention in page.text_entities if len(mention.spans) == 2)
+        assert multiline.spans == [(page.regions[0].lines[2], 7, 10), (page.regions[0].lines[1], 0, 5)]
         assert {(span.source.page_index, span.source.page_id)
-                for span in multiline.source_spans} == {(index, page.id)}
-        assert len(multiline.resolve_sources(page, index)) == 2
-        wrong_page = tuple(replace(span, source=replace(span.source, page_index=1 - index))
-                           for span in multiline.source_spans)
-        page.text_entities.append(PeopleGatorTextEntityMention('Wrong page', '', source_spans=wrong_page))
+                for span, _ in multiline.resolve_sources(page, index)} == {(index, page.id)}
+        wrong_page = doc.page_layouts[1 - index]
+        page.text_entities.append(PeopleGatorTextEntityMention(
+            'Wrong page', '', [(wrong_page.regions[0].lines[2], 7, 10)]))
     with caplog.at_level(logging.WARNING):
         doc.to_pagexml(str(output))
     assert caplog.text.count('invalid source mapping') == 2
     for page_id in ('p0', 'p1'):
         reloaded = parse_layout(etree.parse(output / f'{page_id}.xml').getroot())
         assert len(reloaded.text_entities) == 3
-        assert any(mention.source_spans for mention in reloaded.text_entities)
+        assert any(len(mention.spans) == 2 for mention in reloaded.text_entities)
 
 
 @pytest.mark.parametrize('legacy', [False, True])
@@ -552,7 +549,8 @@ def test_checkpoint_resume_keeps_page_order_and_loaded_sources(annotated_page, t
     metadata = tmp_path / 'metadata.json'
     metadata.write_text('{"page_order": ["z", "a"]}', encoding='utf-8')
     doc = PeopleGatorDocument(page_xmls_dir=xml_dir, metadata_path=metadata)
-    expected_spans = [mention.source_spans for mention in doc.text_entities]
+    expected_spans = [[span for span, _ in mention.resolve_sources(page, index)]
+                      for index, page in enumerate(doc.page_layouts) for mention in page.text_entities]
     if legacy:
         del doc.page_order
 
@@ -566,6 +564,12 @@ def test_checkpoint_resume_keeps_page_order_and_loaded_sources(annotated_page, t
     if not legacy:
         assert restored.page_order == ['z', 'a']
     assert [page.id for page in restored.page_layouts] == ['last-file', 'first-file']
-    assert [mention.source_spans for mention in restored.text_entities] == expected_spans
+    restored_spans = []
     for index, page in enumerate(restored.page_layouts):
-        assert {span.source.page_index for mention in page.text_entities for span in mention.source_spans} == {index}
+        for mention in page.text_entities:
+            sources = mention.resolve_sources(page, index)
+            assert len(sources) == len(mention.spans)
+            for span, line in sources:
+                assert line is page.regions[span.source.region_index].lines[span.source.line_index]
+            restored_spans.append([span for span, _ in sources])
+    assert restored_spans == expected_spans

@@ -270,7 +270,7 @@ def test_detection_resource_typed_response_and_description(populated, resource_e
     if populated:
         mention, = page.text_entities
         assert (mention.name, mention.proposed_name, mention.description) == ('Čapek', 'Karel Čapek', 'spisovatel')
-        assert mention.source_spans
+        assert mention.spans
     request = create.call_args.kwargs
     assert json_section(request['input'][1]['content'][0]['text'], 'OCR_CHUNK').startswith('Čapek 😀')
     assert request['text']['format']['schema'] == TextEntityDetectionResult.model_json_schema()
@@ -305,7 +305,7 @@ def test_clustering_resource_uses_serialized_records_and_typed_partition(
         assert phrase in system
     records = json.JSONDecoder().raw_decode(text.split('Input records (JSON):\n', 1)[1])[0]
     assert records == [dict(index=i, name='Karel Čapek', aliases=[m.name], description=m.description,
-                            context=m.text) for i, m in enumerate(members, 1)]
+                            context=m.context) for i, m in enumerate(members, 1)]
     assert isinstance(records, list)  # The pre-serialized input must not be double-encoded.
     assert [c.text_entities for c in doc.text_entity_clusters] == ([[members[0]], [members[1]]] if split else [members])
     assert request['text']['format']['schema'] == TextEntityClusteringResult.model_json_schema()
@@ -455,7 +455,8 @@ def test_parse_folder_config_deployment_retains_engine_order_and_source_mapping(
     assert [e.prompt_template_path for e in parsers[0].engines] == [s[2] for s in sections]
     members = document.text_entity_clusters[0].text_entities
     assert members == [p.text_entities[0] for p in document.page_layouts]
-    assert [m.source_spans[0].source.page_index for m in members] == [0, 1]
+    for member, page in zip(members, document.page_layouts, strict=True):
+        assert any(member.spans[0][0] is line for region in page.regions for line in region.lines)
     assert all(m.name == 'Čapek' and m.identity_name is None for m in members)
     assert create.call_count == 3
     assert json_section(create.call_args_list[0].kwargs['input'][1]['content'][0]['text'], 'OCR_CHUNK').startswith('Čapek 😀')
