@@ -270,8 +270,8 @@ object in the same way.
 }
 ```
 
-The reader restores single-line references or ordered source spans and any
-recorded page identity. It groups fragments by occurrence ID and orders them
+The reader restores ordered references and offsets on the original OCR lines
+and any recorded page identity. It groups fragments by occurrence ID and orders them
 by `part`. All fragments must agree on `part_count`, and the reader must find
 one fragment at every index from zero through `part_count - 1`. Missing
 fragments, inconsistent fragment data or invalid identity field types cause
@@ -414,7 +414,7 @@ accepts these exported fields:
 | Field | Source |
 | --- | --- |
 | `name` | Exact recorded `mention.name`, preserving spelling and whitespace |
-| `context` | Existing `mention.text`, or null when absent/empty |
+| `context` | Existing `mention.context`, or null when absent/empty |
 | `entity_id` | Resolved `mention.page_identity.identity.peoplegator_id` UUID for linked occurrences |
 | `source_id` | Registered app page `source_id`, not the archive/layout ID |
 | `entity_link_state` | `automatic` for linked occurrences |

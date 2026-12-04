@@ -26,7 +26,7 @@ class SourceLine:
     repeated IDs at every level. Keys are meaningful within one source document.
     """
 
-    page_index: int
+    page_index: int | None
     page_id: str | None
     region_index: int
     region_id: str | None

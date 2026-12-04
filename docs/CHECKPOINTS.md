@@ -27,8 +27,9 @@ peoplegator --config config.ini \
 ```
 
 The Pickle preserves the resolved source stems in `page_order`, the ordered
-`page_layouts`, and their existing source indices. Older Pickles can lack
-`page_order` and still resume in their stored layout order.
+`page_layouts`, and the references from text mentions to their original OCR
+lines. Older Pickles can lack `page_order` and still resume in their stored
+layout order.
 
 Resume skips fresh XML/metadata loading and the initial app import. It runs the remaining engines with the current settings, device and credentials. Choose a checkpoint whose index fits the intended engine order. To save subsequent stages elsewhere, supply a new checkpoint output directory. A final-stage checkpoint goes straight to the requested app and file exports, including relocated face-prompt output.
 
@@ -48,6 +49,11 @@ Inspection loads the same pair and prints JSON to stdout. With `--output-path`, 
 
 A checkpoint records state **after its engine and before final exports**. Resuming an older stage can repeat entity creation, append duplicate annotations or repeat a destructive app export. Check the app after an uncertain write, reconcile its state, and enable export only when intended. Receipts in the saved document reflect what the engine knew at that stage.
 
-Native Pickle requires compatible Python classes and pickleable fields. The supported baseline is the new pair. Older payloads can contain custom external-image references or need legacy metadata handling. Keep the previous PeopleGator version and original history and assets for recovery of old checkpoints.
+Native Pickle requires compatible Python classes and pickleable fields.
+Checkpoints whose mentions were stored with `line`, `span`, `source_spans`
+and `text` require a PeopleGator version that supports those fields.
+Older payloads can contain custom external-image references or need legacy
+metadata handling. Keep the previous PeopleGator version and original history
+and assets for recovery of old checkpoints.
 
 Standalone library calls to `EntityMatchingEngine.process_page()` require a page with the page-level journal attribute. A page restored from an older native checkpoint may lack that attribute if it had never run standalone matching. Normal parser resume runs document-wide matching and accepts checkpoints without this page-level attribute.

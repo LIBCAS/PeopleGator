@@ -317,13 +317,14 @@ def test_module_help_and_nonzero_process(tmp_path):
 
 def test_nullable_detection_metadata_and_missing_ids():
     from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout, PeopleGatorTextEntityMention
-    from people_gator.text import SourceSpan, SourceLine
+    from pero_ocr.core.layout import RegionLayout, TextLine
     from user_scripts.detect_text_entities import detection_result
 
-    spans = (SourceSpan(SourceLine(0, None, 1, None, 2, None), 3, 5),)
-    mention = PeopleGatorTextEntityMention('😀é', '😀é here', source_spans=spans)
+    line = TextLine(transcription='   😀é here')
     page = PeopleGatorPageLayout()
-    page.text_entities = [mention]
+    page.regions = [RegionLayout(None, None), RegionLayout(None, None)]
+    page.regions[1].lines = [TextLine(), TextLine(), line]
+    page.text_entities = [PeopleGatorTextEntityMention('😀é', '😀é here', [(line, 3, 5)])]
     doc = PeopleGatorDocument(page_layouts=[page])
     result = detection_result(doc)
     assert result['document_id'] is None
@@ -471,23 +472,25 @@ def test_all_empty_pages_remain_in_json_and_console(format, option, tmp_path, cl
 
 
 def test_grouping_preserves_missing_duplicate_ids_and_evidence(tmp_path):
-    from types import SimpleNamespace as NS
-    from people_gator.core.layout import PeopleGatorTextEntityMention
-    from people_gator.text import SourceSpan, SourceLine
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout, PeopleGatorTextEntityMention
+    from pero_ocr.core.layout import RegionLayout, TextLine
     from user_scripts.detect_text_entities import detection_result, readable_result, write_json
 
     page_ids = [None, None, 'repeated', 'repeated']
     pages = []
     for index, page_id in enumerate(page_ids):
-        mentions = []
+        page = PeopleGatorPageLayout(page_id)
         if index in (1, 3):
+            first = TextLine(id='l', transcription='  Karel')
+            second = TextLine(id='l', transcription='Čapek')
+            page.regions = [RegionLayout('r', None) for _ in range(3)]
+            page.regions[2].lines = [first, second]
             for name in ('Karel\nČapek', '😀 Marie'):
-                spans = (SourceSpan(SourceLine(index, page_id, 2, 'r', 0, 'l'), 2, 7),
-                         SourceSpan(SourceLine(index, page_id, 2, 'r', 1, 'l'), 0, 5))
-                mentions.append(PeopleGatorTextEntityMention(name, 'exact supporting\ncontext',
-                                source_spans=spans, proposed_name='canonical proposal', description=None))
-        pages.append(NS(id=page_id, text_entities=mentions))
-    document = NS(id='document', page_layouts=pages)
+                page.text_entities.append(PeopleGatorTextEntityMention(
+                    name, 'exact supporting\ncontext', [(first, 2, 7), (second, 0, 5)],
+                    proposed_name='canonical proposal'))
+        pages.append(page)
+    document = PeopleGatorDocument(id='document', page_layouts=pages)
     result = detection_result(document)
     assert set(result) == {'document_id', 'pages'}
     assert result['document_id'] == 'document'

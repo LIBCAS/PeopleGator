@@ -212,13 +212,11 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
             RuntimeError: Request failure or invalid top-level extraction response.
         """
         staged = {}
-        existing_spans = {id(page): {m.source_spans for m in page.text_entities if m.source_spans}
-                          for page in document.page_layouts}
-        legacy_spans = {id(page): {} for page in document.page_layouts}
-        for page in document.page_layouts:
-            for mention in page.text_entities:
-                if mention.line is not None and mention.span is not None:
-                    legacy_spans[id(page)].setdefault(id(mention.line), []).append(mention.span)
+        existing_spans = {
+            id(page): {tuple((id(line), start, end) for line, start, end in mention.spans)
+                       for mention in page.text_entities}
+            for page in document.page_layouts
+        }
         for chunk in self.chunker.chunk_document(document).chunks:
             if not chunk.text.strip():
                 continue
@@ -244,15 +242,15 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                         rejected += 1
                         continue
                     page = document.page_layouts[chunk.page_index]
-                    if spans in staged or spans in existing_spans[id(page)]:
+                    line_spans = [(page.regions[span.source.region_index].lines[span.source.line_index],
+                                   span.start, span.end) for span in spans]
+                    occurrence = tuple((id(line), start, end) for line, start, end in line_spans)
+                    key = (id(page), occurrence)
+                    if key in staged or occurrence in existing_spans[id(page)]:
                         continue
-                    line = page.regions[spans[0].source.region_index].lines[spans[0].source.line_index] if len(spans) == 1 else None
-                    span = (spans[0].start, spans[0].end) if line is not None else None
-                    if line is not None and span in legacy_spans[id(page)].get(id(line), ()):
-                        continue
-                    staged[spans] = (page, PeopleGatorTextEntityMention(
-                        name=chunk.text[start:end], text=chunk.text[a:b], line=line, span=span,
-                        source_spans=spans, proposed_name=entity.name, description=entity.info))
+                    staged[key] = (page, PeopleGatorTextEntityMention(
+                        name=chunk.text[start:end], context=chunk.text[a:b], spans=line_spans,
+                        proposed_name=entity.name, description=entity.info))
             logger.debug('Text detection page=%d chunk=%d entities=%d rejected=%d',
                          chunk.page_index, chunk.index, len(result.entities), rejected)
         for page, mention in staged.values():

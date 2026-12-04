@@ -167,13 +167,14 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
         names.extend(n for c in unit.clusters for m in c.text_entities for n in (m.proposed_name, m.name))
         return _strings(names)
 
-    def _evidence(self, unit, identities, pages, membership):
+    def _evidence(self, unit, identities, pages, line_addresses, membership):
         """Construct matching-specific source payloads from original model references.
 
         Args:
             unit: Original cluster/face reference group.
             identities: Current identities, read before this unit is processed.
             pages: First source page/index keyed by original mention identity.
+            line_addresses: Original line addresses by document page index.
             membership: First owning text cluster keyed by original mention identity.
         """
         names = self._names(unit, identities)
@@ -185,8 +186,8 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 if id(mention) not in pages:
                     continue
                 index, page = pages[id(mention)]
-                record = mention.to_evidence_record(page, index, mention.resolve_sources(page, index),
-                                                    'text', membership.get(id(mention)))
+                spans = mention.resolve_sources(page, index, line_addresses=line_addresses[index])
+                record = mention.to_evidence_record(page, index, spans, 'text', membership.get(id(mention)))
                 sources.append(record)
         return {'name': names[0] if names else '', 'aliases': names[1:],
                 'short_description': next((_text(c.short_description) for c in unit.clusters
@@ -281,6 +282,8 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             return document
         units = self._units(document)
         pages = document.text_entity_pages()
+        line_addresses = {index: page.line_addresses(index) for index, page in enumerate(document.page_layouts)
+                          if page.text_entities}
         membership = document.text_entity_membership()
         cache = {}
         known = []
@@ -288,7 +291,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             identities = unit.identities()
             resolved = [i.peoplegator_id for i in identities if i.peoplegator_id is not None]
             if resolved:
-                source = self._evidence(unit, identities, pages, membership)
+                source = self._evidence(unit, identities, pages, line_addresses, membership)
                 known.extend((source, entity_id) for entity_id in resolved)
         logger.info('Entity matching: %d document identity units', len(units))
         linked = failed = skipped = 0
@@ -307,7 +310,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 self._apply(document, unit, next(iter(protected)))
                 linked += 1
                 continue
-            source = self._evidence(unit, identities, pages, membership)
+            source = self._evidence(unit, identities, pages, line_addresses, membership)
             name = source['name']
             if (not name or not any(c.isalpha() for c in name)
                     or name.casefold() in {'none', 'null', 'unknown', 'unnamed', 'unidentified', 'person'}):

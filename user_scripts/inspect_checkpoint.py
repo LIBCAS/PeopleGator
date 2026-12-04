@@ -56,7 +56,7 @@ def inspect_checkpoint(path, details=('ocr', 'regions', 'entities')):
               'summary': document_summary(document), 'document': {'id': document.id, 'name': document.name,
               'library': document.library}, 'pages': []}
     mentions = {id(mention): index for index, mention in enumerate(document.text_entities)}
-    for page in document.page_layouts:
+    for page_index, page in enumerate(document.page_layouts):
         record = {'id': page.id, 'page_size': _coordinates(page.page_size)}
         if 'ocr' in details:
             record['ocr'] = [{'region_id': region.id, 'line_id': line.id, 'text': line.transcription,
@@ -90,11 +90,13 @@ def inspect_checkpoint(path, details=('ocr', 'regions', 'entities')):
                     'source_region_id': face.source_region.id if face.source_region is not None else None})
         if 'entities' in details:
             record['mentions'] = []
+            line_addresses = page.line_addresses(page_index)
             for mention in page.text_entities:
                 identity = mention.page_identity.identity if mention.page_identity is not None else None
-                record['mentions'].append({'index': mentions[id(mention)], 'name': mention.name, 'text': mention.text,
+                sources = mention.resolve_sources(page, page_index, line_addresses=line_addresses)
+                record['mentions'].append({'index': mentions[id(mention)], 'name': mention.name, 'text': mention.context,
                     'proposed_name': mention.proposed_name, 'description': mention.description,
-                    'source_spans': [asdict(span) for span in mention.source_spans],
+                    'source_spans': [asdict(span) for span, _ in sources],
                     'entity_id': identity.peoplegator_id if identity is not None else None})
         result['pages'].append(record)
     if 'entities' in details:

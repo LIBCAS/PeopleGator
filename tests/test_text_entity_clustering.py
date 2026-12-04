@@ -169,7 +169,7 @@ def test_cross_page_partition_evidence_and_reruns(engine):
     assert result.description == 'spisovatel a dramatik'
     evidence = json.loads(e.llm_prompter.call_args.args[0]['entities'])
     assert evidence == [dict(index=i, name=m.proposed_name or m.name, aliases=[m.name],
-                            description=m.description, context=m.text) for i, m in enumerate([a, b], 1)]
+                            description=m.description, context=m.context) for i, m in enumerate([a, b], 1)]
     assert e.llm_prompter.call_args.kwargs['response_model'] is TextEntityClusteringResult
     previous = doc.text_entity_clusters[:]
     e.process_document(doc)
@@ -311,12 +311,13 @@ def test_ambiguous_existing_clusters_rejected_without_mutation(engine, case):
 
 
 def test_multiline_unicode_provenance_ocr_faces_images_preserved(engine):
-    from people_gator.text import SourceLine, SourceSpan
+    from pero_ocr.core.layout import TextLine
+
     a, b = mention('😀 Karel\nČapek', 'Karel Čapek'), mention('Kare1 Čapek', 'Karel Čapek')
-    a.source_spans = tuple(SourceSpan(SourceLine('p', 'r', 'l', 0, 0, i), 0, 5) for i in range(2))
-    b.source_spans = (SourceSpan(SourceLine('p', 'r', 'l', 1, 0, 0), 0, 11),)
-    line = NS(id='l', transcription=b.name)
-    b.line, b.span = line, (0, 11)
+    a.spans = [(TextLine(id='l', transcription='😀 Karel'), 2, 7),
+               (TextLine(id='l', transcription='Čapek'), 0, 5)]
+    line = TextLine(id='l', transcription=b.name)
+    b.spans = [(line, 0, 11)]
     doc, e = document([a], [b]), engine()
     face, image = object(), object()
     doc.page_layouts[0].regions.append(face)
@@ -391,7 +392,8 @@ def test_detection_then_clustering_parser_xml(format, engine, tmp_path, monkeypa
     assert_partition(doc)
     members = doc.text_entity_clusters[0].text_entities
     assert members == [p.text_entities[0] for p in doc.page_layouts]
-    assert [m.source_spans[0].source.page_index for m in members] == [0, 1]
+    for member, page in zip(members, doc.page_layouts, strict=True):
+        assert any(member.spans[0][0] is line for region in page.regions for line in region.lines)
     assert doc.page_layouts == original_pages
     assert [r for p in doc.page_layouts for r in p.regions] == original_regions
     assert [(l.id, l.transcription) for l in lines] == before

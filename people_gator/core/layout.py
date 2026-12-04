@@ -4,7 +4,6 @@ import cv2
 import json
 import numpy as np
 
-from dataclasses import replace
 from functools import partial
 from lxml import etree as ET
 from typing import Tuple
@@ -807,83 +806,58 @@ class PeopleGatorFaceRegionLayout(RegionLayout):
 
 
 class PeopleGatorTextEntityMention:
-    """An OCR occurrence with optional identity and ordered SourceSpan provenance.
-
-    Single-line callers retain line/span. Multiline detection uses None for both
-    and stores every original line interval in source_spans. Names and contexts
-    retain OCR spelling; proposed_name/description are separate model evidence.
-    """
+    """An OCR occurrence with optional identity and ordered original line spans."""
 
     def __init__(self,
                  name: str,
-                 text: str,
-                 line: TextLine | None = None,
-                 span: tuple[int, int] | None = None,
+                 context: str,
+                 spans: list[tuple[TextLine, int, int]] | None = None,
                  page_identity: PeopleGatorPageIdentity | None = None,
-                 source_spans: tuple[SourceSpan, ...] = (),
                  proposed_name: str | None = None,
                  description: str | None = None):
-        """Initialize PeopleGatorTextEntityMention from the supplied settings and data.
+        """Initialize an OCR mention and its optional identity and detection metadata.
 
         Args:
-            name: Person name as associated with this text occurrence.
-            text: OCR text containing the person mention.
-            line: OCR line containing the mention.
-            span: Character start/end offsets within the line.
+            name: Original OCR name of the person in this occurrence.
+            context: Original surrounding OCR text.
+            spans: Ordered original lines with inclusive start and exclusive end offsets.
             page_identity: Optional page-local metadata for a linked identity.
-            source_spans: Ordered original OCR addresses; empty for legacy mentions.
             proposed_name: Optional canonical detection name, separate from OCR.
             description: Optional detection context in the source language.
         """
-        self.source_spans = tuple(source_spans)
+        self.name = name
+        self.context = context
+        self.spans: list[tuple[TextLine, int, int]] = list(spans) if spans is not None else []
+        self.page_identity = page_identity
         self.proposed_name = proposed_name
         self.description = description
-        self.name: str = name
-        self.text: str = text
-        self.line: TextLine | None = line
-        self.span: tuple[int, int] | None = span
-        self.page_identity: PeopleGatorPageIdentity | None = page_identity
 
-    def resolve_sources(self, page, page_index):
-        """Resolve this occurrence to original source spans and OCR line objects.
+    def resolve_sources(self, page, page_index, *, line_addresses=None):
+        """Derive source addresses for this occurrence's original OCR lines.
 
         Args:
             page: Original page containing this mention.
-            page_index: Authoritative index, or None for unknown standalone provenance.
+            page_index: Current document position, or None for unknown provenance.
+            line_addresses: Optional addresses already derived for this page.
 
         Returns:
-            Span/line pairs, or an empty list when any mapped address is invalid.
-            Legacy line references remain usable with an unknown page index.
+            Ordered span/line pairs, or an empty list for an invalid occurrence.
         """
-        if not self.source_spans:
-            if (self.line is None or not isinstance(self.span, (tuple, list)) or len(self.span) != 2
-                    or any(type(offset) is not int for offset in self.span)):
-                return []
-            start, end = self.span
-            for ri, region in enumerate(page.regions):
-                for li, line in enumerate(region.lines):
-                    if (line is self.line and isinstance(line.transcription, str)
-                            and 0 <= start < end <= len(line.transcription)):
-                        source = SourceLine(page_index, page.id, ri, region.id, li, line.id)
-                        return [(SourceSpan(source, start, end), line)]
+        if not self.spans:
             return []
-        if page_index is None:
-            return []
+        if line_addresses is None:
+            line_addresses = page.line_addresses(page_index)
         resolved = []
-        for span in self.source_spans:
-            source = span.source
-            if (source.page_index != page_index or source.page_id != page.id
-                    or type(source.region_index) is not int
-                    or not 0 <= source.region_index < len(page.regions)):
+        for part in self.spans:
+            if not isinstance(part, (tuple, list)) or len(part) != 3:
                 return []
-            region = page.regions[source.region_index]
-            if type(source.line_index) is not int or not 0 <= source.line_index < len(region.lines):
+            line, start, end = part
+            source = line_addresses.get(id(line))
+            if (source is None or not isinstance(line.transcription, str)
+                    or type(start) is not int or type(end) is not int
+                    or not 0 <= start < end <= len(line.transcription)):
                 return []
-            line = region.lines[source.line_index]
-            if (not isinstance(line.transcription, str) or type(span.start) is not int
-                    or type(span.end) is not int or not 0 <= span.start < span.end <= len(line.transcription)):
-                return []
-            resolved.append((span, line))
+            resolved.append((SourceSpan(source, start, end), line))
         return resolved
 
     def to_evidence_record(self, page, page_index, sources, provenance, cluster=None):
@@ -900,7 +874,7 @@ class PeopleGatorTextEntityMention:
             A fresh record, including independent source and optional cluster dictionaries.
         """
         record = dict(provenance=provenance, page_index=page_index, page_id=page.id,
-                      name=self.name, context=self.text, proposed_name=self.proposed_name,
+                      name=self.name, context=self.context, proposed_name=self.proposed_name,
                       description=self.description, source_spans=[span.to_dict() for span, _ in sources])
         if cluster is not None:
             record['cluster'] = dict(name=cluster.name, short_description=cluster.short_description,
@@ -918,7 +892,9 @@ class PeopleGatorTextEntityMention:
         Returns:
             A diagnostic string; it may contain document or person data.
         """
-        return f"PeopleGatorTextEntityMention(name={self.name}, text={self.text}, line_id={self.line.id if self.line is not None else None}, span={self.span}, identity={repr(self.page_identity) if self.page_identity else None})"
+        spans = [(line.id, start, end) for line, start, end in self.spans]
+        return (f"PeopleGatorTextEntityMention(name={self.name}, context={self.context}, "
+                f"spans={spans}, identity={self.page_identity!r})")
 
 
 class PeopleGatorPageLayout(AnnoPagePageLayout):
@@ -997,36 +973,35 @@ class PeopleGatorPageLayout(AnnoPagePageLayout):
         """Return the face regions in layout order."""
         return [region for region in self.regions if isinstance(region, PeopleGatorFaceRegionLayout)]
 
-    def resolve_text_entities(self, page_index=None):
-        """Resolve unique original occurrences once, inferring standalone provenance.
+    def line_addresses(self, page_index):
+        """Derive OCR addresses from the current layout order.
 
         Args:
-            page_index: Document position, or None to infer it from valid mapped mentions.
+            page_index: Current document position, or None for unknown provenance.
 
         Returns:
-            The known/inferred index and ordered mention/source-pair lists.
-            Conflicting mapped indices stay unresolved; legacy lines retain geometry.
+            Source addresses keyed by original line object identity.
         """
-        mentions = list({id(m): m for m in self.text_entities}.values())
-        mapped = {}
-        if page_index is None:
-            indices = set()
-            for mention in mentions:
-                if mention.source_spans:
-                    index = mention.source_spans[0].source.page_index
-                    if type(index) is int and index >= 0:
-                        sources = mention.resolve_sources(self, index)
-                        mapped[id(mention)] = sources
-                        if sources:
-                            indices.add(index)
-            page_index = next(iter(indices)) if len(indices) == 1 else None
-        occurrences = []
-        for mention in mentions:
-            if id(mention) in mapped:
-                sources = mapped[id(mention)] if page_index is not None else []
-            else:
-                sources = mention.resolve_sources(self, page_index)
-            occurrences.append((mention, sources))
+        addresses = {}
+        for region_index, region in enumerate(self.regions):
+            for line_index, line in enumerate(region.lines):
+                addresses.setdefault(id(line), SourceLine(
+                    page_index, self.id, region_index, region.id, line_index, line.id))
+        return addresses
+
+    def resolve_text_entities(self, page_index=None):
+        """Resolve each unique original occurrence on the page.
+
+        Args:
+            page_index: Current document position, or None for unknown provenance.
+
+        Returns:
+            The page index and ordered mention/source-pair lists.
+        """
+        mentions = {id(mention): mention for mention in self.text_entities}
+        line_addresses = self.line_addresses(page_index)
+        occurrences = [(mention, mention.resolve_sources(self, page_index, line_addresses=line_addresses))
+                       for mention in mentions.values()]
         return page_index, occurrences
 
     def to_app_dict(self):
@@ -1462,16 +1437,11 @@ class PeopleGatorDocument:
         page_order, files = self._resolve_page_files(pagexml_dir)
         page_layouts = []
 
-        for index, file in enumerate(files):
+        for file in files:
             file_path = os.path.join(pagexml_dir, file)
             page_layout = PeopleGatorPageLayout(file=file_path)
             if _strip_jpg_suffix and page_layout.id is not None:
                 page_layout.id = page_layout.id.removesuffix(".jpg")
-            for mention in page_layout.text_entities:
-                mention.source_spans = tuple(
-                    replace(span, source=replace(span.source, page_index=index, page_id=page_layout.id))
-                    for span in mention.source_spans
-                )
             page_layouts.append(page_layout)
 
         self.page_order = page_order
@@ -1656,24 +1626,22 @@ def pagexml_load_text_entities(page_layout, page_tree):
         return
 
     text_regions = {
-        region.id: (ri, region)
-        for ri, region in enumerate(page_layout.regions)
+        region.id: region
+        for region in page_layout.regions
         if not isinstance(region, (AnnoPageRegionLayout, PeopleGatorFaceRegionLayout))
     }
     fragments_by_id = {}
     page_layout.text_entities.clear()
     for element in page_tree.iter(schema + "TextRegion"):
-        match = text_regions.get(element.get("id"))
-        if match is None:
+        region = text_regions.get(element.get("id"))
+        if region is None:
             continue
-        ri, region = match
-        lines = {line.id: (li, line) for li, line in enumerate(region.lines)}
+        lines = {line.id: line for line in region.lines}
         for child in element.iter(schema + "TextLine"):
-            line_match = lines.get(child.get("id"))
+            line = lines.get(child.get("id"))
             raw = child.get("custom")
-            if line_match is None or raw is None:
+            if line is None or raw is None:
                 continue
-            li, line = line_match
             try:
                 custom = json.loads(raw)
             except json.JSONDecodeError:
@@ -1685,7 +1653,6 @@ def pagexml_load_text_entities(page_layout, page_tree):
             if not isinstance(entries, list):
                 logger.warning("PAGE line %s has an invalid text_entities array", line.id)
                 continue
-            source = SourceLine(0, page_layout.id, ri, region.id, li, line.id)
             for entry in entries:
                 try:
                     mention_id = entry["mention_id"] if isinstance(entry, dict) else None
@@ -1694,7 +1661,7 @@ def pagexml_load_text_entities(page_layout, page_tree):
                 if not isinstance(mention_id, str) or not mention_id:
                     logger.warning("PAGE line %s has an invalid text mention identifier", line.id)
                     continue
-                fragments_by_id.setdefault(mention_id, []).append((entry, source, line))
+                fragments_by_id.setdefault(mention_id, []).append((entry, line))
 
     for mention_id, parts in fragments_by_id.items():
         try:
@@ -1708,7 +1675,7 @@ def pagexml_text_mention(parts):
     """Reconstruct one occurrence from its PAGE line fragments.
 
     Args:
-        parts: Serialized fragment, source address and original line triples.
+        parts: Serialized fragment and original line pairs.
 
     Raises:
         ValueError: If offsets, fragment counts, ordering or identity types are invalid.
@@ -1724,7 +1691,7 @@ def pagexml_text_mention(parts):
             raise ValueError("Invalid PAGE mention fragment count")
 
     spans = {}
-    for entry, source, line in parts:
+    for entry, line in parts:
         start, end = entry["start"], entry["end"]
         part = 0
         if multipart:
@@ -1739,15 +1706,10 @@ def pagexml_text_mention(parts):
                 or type(start) is not int or type(end) is not int
                 or not isinstance(line.transcription, str) or not 0 <= start < end <= len(line.transcription)):
             raise ValueError("Invalid PAGE mention fragment")
-        spans[part] = SourceSpan(source, start, end)
+        spans[part] = (line, start, end)
 
     identity = PeopleGatorPageIdentity.from_dict(identity_data) if identity_data is not None else None
-    if not multipart:
-        span = spans[0]
-        return PeopleGatorTextEntityMention(name, "", line=parts[0][2], span=(span.start, span.end),
-                                            page_identity=identity)
-    return PeopleGatorTextEntityMention(name, "", page_identity=identity,
-                                        source_spans=tuple(spans[i] for i in range(len(parts))))
+    return PeopleGatorTextEntityMention(name, "", [spans[i] for i in range(len(parts))], page_identity=identity)
 
 
 def pagexml_validate_mention_identity(data):
@@ -1817,12 +1779,7 @@ def pagexml_postprocess_lines(page_layout, page, page_index):
     fragments = {}
     _, occurrences = page_layout.resolve_text_entities(page_index)
     for number, (mention, sources) in enumerate(occurrences, start=1):
-        if not sources or any(
-                line not in elements
-                or (span.source.region_id is not None
-                    and span.source.region_id != page_layout.regions[span.source.region_index].id)
-                or (span.source.line_id is not None and span.source.line_id != line.id)
-                for span, line in sources):
+        if not sources or any(line not in elements for _, line in sources):
             logger.warning("PAGE %s: skipping text mention with invalid source mapping", page_layout.id)
             continue
         if any(line not in custom_by_line for _, line in sources):

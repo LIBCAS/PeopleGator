@@ -228,12 +228,12 @@ def caption_mentions(page, source_region, caption, occurrences):
                 and cap.start <= span.start < span.end <= cap.end
                 for cap in caption_spans) for span, _ in sources)
         else:
-            mapped = bool(mention.source_spans) or mention.line is not None
-            evidence = _comparison(mention.text) if isinstance(mention.text, str) else ''
+            mapped = bool(mention.spans)
+            evidence = _comparison(mention.context) if isinstance(mention.context, str) else ''
             associated = bool((not mapped or sources) and caption and evidence
                               and re.search(r'(?<!\w)' + re.escape(evidence) + r'(?!\w)', _comparison(caption)))
             if associated:
-                associated = sum(_comparison(m.text) == evidence
+                associated = sum(_comparison(m.context) == evidence
                                  and _comparison(m.name) == _comparison(mention.name)
                                  for m, _ in occurrences) == 1
         if associated:

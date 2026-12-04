@@ -685,22 +685,21 @@ This is intentionally more conservative than the development reference's final
 name-only fallback. Evidence wholly lost across a non-overlapping chunk boundary
 cannot be recovered; configure sufficient overlap for expected mentions.
 
-Accepted `name` and `text` store actual OCR substrings, including Unicode,
-hyphenation and synthetic inter-line newlines. `source_spans` is an ordered tuple
-of the chunker's immutable `SourceSpan` records, retaining page/region/line IDs,
-original list indices and half-open transcription offsets. Synthetic separators
-never receive OCR addresses. Single-line mentions also populate legacy `line`
-and `span`; multiline mentions use `None` for both. `page_identity` is optional,
-and `identity_name` safely returns `None` for unresolved mentions. Canonical name
-and supporting description are stored separately as `proposed_name` and
-`description`, ready for subsequent clustering. Addresses remain valid only while
-the original OCR/layout ordering is unchanged.
+Accepted `name` and `context` store actual OCR substrings, including Unicode,
+hyphenation and synthetic inter-line newlines. A mention's ordered `spans` list
+contains `(TextLine, start, end)` tuples with direct references to the original
+lines and half-open transcription offsets. A single-line mention has one tuple
+and a multiline mention has one tuple per original line interval. Synthetic
+separators have no span. Consumers derive page, region and line addresses from
+the source layout when needed. `page_identity` is optional, and `identity_name`
+returns `None` for unresolved mentions. Canonical name and supporting description
+are stored separately as `proposed_name` and `description`.
 
-Occurrences deduplicate by the complete source-span tuple, independent of chunk
-ID. Distinct positions remain distinct. The first candidate in document/chunk/
-response order wins conflicting metadata deterministically; existing annotations
-always win, including legacy manual single-line annotations matched by line object
-and offsets. Repeated runs append no duplicates and never rewrite manual metadata.
+Occurrences deduplicate by their ordered line references and offsets. Distinct
+positions remain distinct, including on lines with the same XML ID. The first
+candidate in document/chunk/response order wins conflicting metadata
+deterministically. Existing annotations, including manual annotations at the same
+location, take precedence. Reruns preserve existing mention objects and metadata.
 The engine creates no document clusters or database IDs.
 
 Empty source and whitespace-only chunks trigger no request. Valid empty arrays
@@ -951,8 +950,8 @@ order is preserved. `PeopleGatorTextEntityCluster.identity` now defaults to
 `None`, while old positional constructor usage still works. `name` is the
 consolidated proposal, `description` stores the long description (or short when
 long is null), and the new optional `short_description` preserves the concise
-version. Original OCR spellings, line/span, ordered `source_spans`, extraction
-metadata and `page_identity` are never rewritten or distributed. No fabricated
+version. Original OCR spellings, ordered `spans`, extraction metadata and
+`page_identity` are never rewritten or distributed. No fabricated
 app ID or provisional database identity is created. Aliases remain available
 through the original members.
 
@@ -1019,7 +1018,7 @@ reference-list order or duplicate references cannot reorder or duplicate source
 text. Region/line indices and original character offsets remain unchanged.
 Locate the assigned title uniquely in that reconstructed view using the same
 whitespace/dehyphenation comparison and character mappings. Every mention span
-must lie completely inside that title occurrence, including legacy and multiline
+must lie completely inside that title occurrence, including single-line and multiline
 mentions across nonadjacent original lines. Two captions
 sharing one OCR line therefore receive only their own names; line membership
 alone does not establish caption association. Valid references can disambiguate
@@ -1033,7 +1032,7 @@ first locate the assigned title uniquely in the entire page OCR. Every mention
 span must lie inside that exact title occurrence, including when the same name
 occurs elsewhere on the same line. A repeated title remains ambiguous and cannot
 establish caption association. Only if the title cannot be located in OCR, the
-**entire original mention context** (`mention.text`) may establish a match within
+**entire original mention context** (`mention.context`) may establish a match within
 the assigned title, with Unicode word boundaries. Comparison
 copies collapse whitespace and remove line-break hyphenation (`-` or soft hyphen
 followed by a newline); case, spelling, punctuation and stored evidence remain
@@ -1043,22 +1042,21 @@ page occurrences are ambiguous and excluded from this text-only association.
 This conservative rule may fall back when a title paraphrases or contains only
 part of a longer detected context; it does not invent a caption source location.
 
-Surrounding evidence resolves `SourceSpan` page/region/line **indices** against
-the unchanged original document, validates character offsets, and tests positive
-area intersection of any original mention line with the context crop. It does
-not estimate character boxes. The existing OCR `context_text` retains its 50%
-line-overlap rule; a partly intersecting mention line can therefore be supplied
-as a surrounding entity even when absent from `context_text`. Multiline mentions
-retain all their spans. Legacy `line`/`span` mentions resolve by line object
-membership and offsets. Unavailable/invalid mappings cannot establish spatial
-locality or override a located caption; the mention remains page evidence. Repeated XML IDs do not affect
-selection.
+Surrounding evidence verifies that each span references a line on its source page
+and has valid character offsets. A mention qualifies when any of its original
+lines intersects the context crop with positive area. The existing OCR
+`context_text` retains its 50% line-overlap rule, so a partly intersecting mention
+line can contribute surrounding evidence even when absent from `context_text`.
+Unavailable or invalid mappings have no spatial locality, and the mention remains
+page evidence. Line object identity disambiguates repeated XML IDs.
 
 Each mention record contains `provenance` (`caption`, `surrounding`, `page`,
-`document`), container `page_index`/`page_id` (`page_index` is nullable for
-standalone pages whose original index cannot be determined), verbatim `name` and `context`,
+`document`), container `page_index`/`page_id`, verbatim `name` and `context`,
 nullable `proposed_name` and `description`, and ordered `source_spans` with the
-original IDs, indices and half-open offsets. Optional `cluster` contains `name`,
+original IDs, indices and half-open offsets. When face assignment has document
+context, the mention and each source span report the page's document position.
+With a page alone, both report `page_index: null` and the line IDs and offsets
+remain available. Optional `cluster` contains `name`,
 `short_description`, `description`, and `provisional: true`. Cluster lookup uses
 **mention object membership**, never name equality or app IDs.
 
