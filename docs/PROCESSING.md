@@ -121,15 +121,20 @@ structured result per processed face. See [face embedding outputs](OUTPUT_FORMAT
 
 ### Structured person attributes
 
-Text detection can record `first_name`, `middle_names`, `surname`,
-`birth_date` and `death_date` as evidence on a mention. The verbatim OCR name,
-context and source spans remain independent of the canonical proposal.
-Clustering receives the mention evidence and can consolidate it on the cluster.
-An automatic singleton carries its mention's attributes forward. Both face
-assignment engines receive available attributes with the existing caption, crop,
-page or off-page evidence and can store supported values on the proposed face
-identity when its name is identified. Existing app-linked identities keep their
-structured values during face assignment.
+Text detection puts `first_name`, `middle_names`, `surname`, `birth_date` and
+`death_date` on each mention's unresolved identity. The verbatim OCR name,
+context and source spans remain independent of the identity. Detected mentions
+have no PAGE identity wrapper before linking, so they remain eligible for
+clustering. Clustering reads the member identities and records consolidated
+fields on the cluster's unresolved identity. A singleton uses its mention's
+identity. Both face assignment engines receive the structured evidence with the
+existing caption, crop, page or off-page evidence. Existing app-linked identities
+keep their structured values during face assignment.
+
+Matching resolves the cluster identity and distributes it using the existing
+linking behavior. The detection checkpoint retains each mention's original
+identity values, including values that differ across mentions later clustered
+together. The later checkpoint reflects the identities at its own processing stage.
 
 Every response includes all five fields as strings or JSON null. `middle_names` is one
 space-separated string. Life dates must be full calendar dates in `YYYY-MM-DD`
@@ -950,9 +955,9 @@ order is preserved. `PeopleGatorTextEntityCluster.identity` now defaults to
 consolidated proposal, `description` stores the long description (or short when
 long is null), and the new optional `short_description` preserves the concise
 version. Original OCR spellings, line/span, ordered `source_spans`, extraction
-metadata and `page_identity` are never rewritten or distributed. No fabricated
-app ID or provisional database identity is created. Aliases remain available
-through the original members.
+metadata and `page_identity` are retained during clustering. A consolidated
+cluster identity has no app ID until linking. Aliases remain available through
+the original members.
 
 This output is an in-memory handoff for face cooperation (described below) and
 shared identity linking (described below). No new ALTO/PAGE text serialization, database

@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from rapidfuzz.fuzz import partial_token_sort_ratio
 
 from people_gator.core.utils import usable_life_dates
-from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityCluster
+from people_gator.core.layout import PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorTextEntityCluster
 from people_gator.engines.base import DocumentProcessingEngine
 from people_gator.engines.llm import LLMBasedEngine, LLMResponseError
 from people_gator.text.chunking import is_valid_text
@@ -151,11 +151,8 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
         Args:
             mention: Original mention object; never mutated.
         """
-        identity = mention.page_identity.identity if mention.page_identity else None
-        attributes = mention.person_attributes
-        return PeopleGatorTextEntityCluster([mention], identity, name=_names(mention)[0],
-                                            description=mention.description,
-                                            person_attributes=attributes.copy() if attributes is not None else None)
+        return PeopleGatorTextEntityCluster([mention], mention.identity, name=_names(mention)[0],
+                                            description=mention.description)
 
     @staticmethod
     def _protected(document):
@@ -187,10 +184,16 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
         Raises:
             RuntimeError: Transport or exhausted request; caller commits no clusters.
         """
-        records = [{'index': index, 'name': _names(m)[0], 'aliases': [m.name],
-                    'description': m.description, 'context': m.text,
-                    'person_attributes': m.person_attributes}
-                   for index, m in enumerate(mentions, start=1)]
+        records = []
+        for index, mention in enumerate(mentions, start=1):
+            identity = mention.identity
+            attributes = None
+            if identity is not None:
+                attributes = {key: value for key, value in identity.to_dict().items()
+                              if key not in ('name', 'peoplegator_id', 'other_ids')}
+            records.append({'index': index, 'name': _names(mention)[0], 'aliases': [mention.name],
+                            'description': mention.description, 'context': mention.text,
+                            'person_attributes': attributes})
         try:
             result = self.llm_prompter({'entities': json.dumps(records, ensure_ascii=False)},
                                        response_model=TextEntityClusteringResult)
@@ -218,15 +221,13 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
                 if not name_key or name_key not in observed:
                     raise ValueError('Unsupported cluster name')
                 birth_date, death_date = usable_life_dates(resolved.birth_date, resolved.death_date)
-                attributes = {key: field for key, field in {
-                    'first_name': resolved.first_name, 'middle_names': resolved.middle_names,
-                    'surname': resolved.surname, 'birth_date': birth_date, 'death_date': death_date,
-                }.items() if field is not None}
+                identity = PeopleGatorIdentity(
+                    resolved.name, None, first_name=resolved.first_name, middle_names=resolved.middle_names,
+                    surname=resolved.surname, birth_date=birth_date, death_date=death_date)
                 clusters.append(PeopleGatorTextEntityCluster(
-                    members, name=resolved.name,
+                    members, identity=identity, name=resolved.name,
                     description=resolved.long_description or resolved.short_description,
-                    short_description=resolved.short_description,
-                    person_attributes=attributes))
+                    short_description=resolved.short_description))
             return clusters
         except (ValidationError, ValueError):
             self.logger.warning('Rejected text clustering partition; retaining %d singletons', len(mentions))

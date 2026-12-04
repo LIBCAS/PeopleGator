@@ -63,8 +63,11 @@ def _off_page_entities(page, document, membership, occurrences):
                     group = dict(provenance='document', provisional=True, name=cluster.name,
                                  description=cluster.description, short_description=cluster.short_description,
                                  aliases=[], sources=[])
-                    if cluster.person_attributes:
-                        group['person_attributes'] = cluster.person_attributes.copy()
+                    if cluster.identity is not None:
+                        attributes = {key: value for key, value in cluster.identity.to_dict().items()
+                                      if key not in ('name', 'peoplegator_id', 'other_ids')}
+                        if attributes:
+                            group['person_attributes'] = attributes
                     groups[id(cluster)] = group
                     result.append(group)
                 groups[id(cluster)]['sources'].append(record)

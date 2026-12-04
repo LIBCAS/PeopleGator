@@ -366,11 +366,12 @@ leaves stored entities and text mentions in place. See the
 
 `TEXT_ENTITY_CLUSTERING` populates `PeopleGatorDocument.text_entity_clusters`
 with original mention references, proposed names/descriptions, optional
-`short_description` and structured evidence from its members. `identity=None` represents a group before app linking; no
-app ID or page identity is fabricated or propagated. This is an in-memory
-contract for clustering: this stage adds no ALTO/PAGE text-cluster serialization
-or app persistence. Member occurrences can later be written to PAGE XML or sent
-through app export below. See
+`short_description` and a consolidated identity when available. That identity's
+`peoplegator_id` is null until app linking. Detection stores structured fields
+on each mention's identity, and its checkpoint retains those per-mention values.
+Matching reuses the existing PAGE wrapper contract when distributing the linked
+cluster identity. Clustering is an in-memory stage. Member occurrences can later
+be written to PAGE XML or sent through app export below. See
 [clustering configuration and safety](PROCESSING.md#document-text-entity-clustering-text_entity_clustering).
 
 
@@ -385,8 +386,8 @@ receive no fabricated wrapper or app ID. Distribution skips conflicting protecte
 IDs and never rebuilds document clusters by database ID. When matching creates
 a person, the linked identities also retain the structured values submitted to
 the person endpoint. The existing nested identity dictionary stores these known
-values, while complete processing checkpoints also retain provisional
-mention and cluster evidence. ALTO/MODS continues to serialize the full name
+values. Complete processing checkpoints retain the mention and cluster
+identities present at the saved stage. ALTO/MODS continues to serialize the full name
 and identifiers through its existing representation.
 
 This is the handoff for step 7 of #33. The PAGE writer can persist member

@@ -844,7 +844,7 @@ class PeopleGatorTextEntityMention:
                  source_spans: tuple[SourceSpan, ...] = (),
                  proposed_name: str | None = None,
                  description: str | None = None,
-                 person_attributes: dict[str, str] | None = None):
+                 identity: PeopleGatorIdentity | None = None):
         """Initialize PeopleGatorTextEntityMention from the supplied settings and data.
 
         Args:
@@ -856,9 +856,8 @@ class PeopleGatorTextEntityMention:
             source_spans: Ordered original OCR addresses; empty for legacy mentions.
             proposed_name: Optional canonical detection name, separate from OCR.
             description: Optional detection context in the source language.
-            person_attributes: Optional structured person evidence from detection.
+            identity: Optional identity from detection, used until a PAGE wrapper is present.
         """
-        self.person_attributes: dict[str, str] | None = person_attributes
         self.source_spans = tuple(source_spans)
         self.proposed_name = proposed_name
         self.description = description
@@ -866,7 +865,43 @@ class PeopleGatorTextEntityMention:
         self.text: str = text
         self.line: TextLine | None = line
         self.span: tuple[int, int] | None = span
-        self.page_identity: PeopleGatorPageIdentity | None = page_identity
+        self._identity: PeopleGatorIdentity | PeopleGatorPageIdentity | None = (
+            page_identity if page_identity is not None else identity
+        )
+
+    @property
+    def identity(self) -> PeopleGatorIdentity | None:
+        """Return the mention identity from detection or its existing PAGE annotation."""
+        if isinstance(self._identity, PeopleGatorPageIdentity):
+            return self._identity.identity
+        return self._identity
+
+    @identity.setter
+    def identity(self, identity: PeopleGatorIdentity | None):
+        """Set the person identity while retaining any PAGE metadata.
+
+        Args:
+            identity: Person identity, or None to clear it.
+        """
+        if isinstance(self._identity, PeopleGatorPageIdentity):
+            self._identity.identity = identity
+        else:
+            self._identity = identity
+
+    @property
+    def page_identity(self) -> PeopleGatorPageIdentity | None:
+        """Return the PAGE identity wrapper when the mention has one."""
+        return self._identity if isinstance(self._identity, PeopleGatorPageIdentity) else None
+
+    @page_identity.setter
+    def page_identity(self, page_identity: PeopleGatorPageIdentity | None):
+        """Attach or remove the PAGE identity wrapper.
+
+        Args:
+            page_identity: PAGE annotation, or None to remove it.
+        """
+        if page_identity is not None or isinstance(self._identity, PeopleGatorPageIdentity):
+            self._identity = page_identity
 
     def resolve_sources(self, page, page_index):
         """Resolve this occurrence to original source spans and OCR line objects.
@@ -926,13 +961,20 @@ class PeopleGatorTextEntityMention:
         record = dict(provenance=provenance, page_index=page_index, page_id=page.id,
                       name=self.name, context=self.text, proposed_name=self.proposed_name,
                       description=self.description, source_spans=[span.to_dict() for span, _ in sources])
-        if self.person_attributes:
-            record['person_attributes'] = self.person_attributes.copy()
+        identity = self.identity
+        if self.page_identity is None and identity is not None:
+            attributes = {key: value for key, value in identity.to_dict().items()
+                          if key not in ('name', 'peoplegator_id', 'other_ids')}
+            if attributes:
+                record['person_attributes'] = attributes
         if cluster is not None:
             record['cluster'] = dict(name=cluster.name, short_description=cluster.short_description,
                                      description=cluster.description, provisional=True)
-            if cluster.person_attributes:
-                record['cluster']['person_attributes'] = cluster.person_attributes.copy()
+            if cluster.identity is not None:
+                attributes = {key: value for key, value in cluster.identity.to_dict().items()
+                              if key not in ('name', 'peoplegator_id', 'other_ids')}
+                if attributes:
+                    record['cluster']['person_attributes'] = attributes
         return record
 
     @property
@@ -1110,19 +1152,16 @@ class PeopleGatorTextEntityCluster:
                  identity: PeopleGatorIdentity | None = None,
                  name: str|None = None,
                  description: str|None = None,
-                 short_description: str|None = None,
-                 person_attributes: dict[str, str] | None = None):
+                 short_description: str|None = None):
         """Initialize PeopleGatorTextEntityCluster from the supplied settings and data.
 
         Args:
             text_entities: Text mentions belonging to this identity cluster.
-            identity: Optional shared app identity; None before linking.
+            identity: Optional consolidated person identity, with an app ID after linking.
             name: Proposed person name, or None when unknown.
             description: Optional long person or cluster description.
             short_description: Optional concise evidence-based description.
-            person_attributes: Optional consolidated person evidence from clustering.
         """
-        self.person_attributes: dict[str, str] | None = person_attributes
         self.text_entities: list[PeopleGatorTextEntityMention] = text_entities
         self.identity: PeopleGatorIdentity | None = identity
         self.name: str|None = name

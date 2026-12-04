@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr, ValidationError, field_
 
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
 from people_gator.core.utils import usable_life_dates
-from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityMention
+from people_gator.core.layout import PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorTextEntityMention
 from people_gator.text import text_chunker_factory
 from people_gator.text.chunking import normalize_ocr
 
@@ -240,10 +240,6 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
             rejected = result._rejected_candidates
             for entity in result.entities:
                 birth_date, death_date = usable_life_dates(entity.birth_date, entity.death_date)
-                attributes = {key: field for key, field in {
-                    'first_name': entity.first_name, 'middle_names': entity.middle_names,
-                    'surname': entity.surname, 'birth_date': birth_date, 'death_date': death_date,
-                }.items() if field is not None}
                 for mention in entity.mentions:
                     match = match_mention(chunk.text, mention.name, mention.context, self.match_cutoff)
                     if match is None:
@@ -264,7 +260,9 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                     staged[spans] = (page, PeopleGatorTextEntityMention(
                         name=chunk.text[start:end], text=chunk.text[a:b], line=line, span=span,
                         source_spans=spans, proposed_name=entity.name, description=entity.info,
-                        person_attributes=attributes.copy()))
+                        identity=PeopleGatorIdentity(
+                            entity.name, None, first_name=entity.first_name, middle_names=entity.middle_names,
+                            surname=entity.surname, birth_date=birth_date, death_date=death_date)))
             logger.debug('Text detection page=%d chunk=%d entities=%d rejected=%d',
                          chunk.page_index, chunk.index, len(result.entities), rejected)
         for page, mention in staged.values():

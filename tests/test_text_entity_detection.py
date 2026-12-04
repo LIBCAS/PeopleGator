@@ -376,4 +376,6 @@ def test_unusable_optional_date_does_not_discard_ocr_mention(dates, supported_da
     mention, = doc.page_layouts[0].text_entities
     assert (mention.name, mention.text, mention.span) == ('Novák', 'Novák arrived.', (0, 5))
     assert mention.proposed_name == 'Jan Novák'
-    assert mention.person_attributes == {'surname': 'Novák', **supported_dates}
+    assert mention.identity.to_dict() == {
+        'name': 'Jan Novák', 'peoplegator_id': None, 'other_ids': None, 'surname': 'Novák', **supported_dates,
+    }

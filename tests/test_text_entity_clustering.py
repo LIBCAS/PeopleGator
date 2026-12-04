@@ -157,11 +157,13 @@ def test_reference_weight_formula_and_threshold_connectivity(engine):
 
 
 def test_cross_page_partition_evidence_and_reruns(engine):
+    from people_gator.core.layout import PeopleGatorIdentity
     from people_gator.engines.text_entity_clustering import TextEntityClusteringResult
     a, b, c = mention('K. Čapek', 'Karel Čapek'), mention(), mention('Zeus')
-    a.person_attributes = {'surname': 'Čapek', 'birth_date': '1890-01-09'}
-    b.person_attributes = {'surname': 'Čapek', 'birth_date': '1890-02-09'}
-    c.person_attributes = {'first_name': 'Zeus'}
+    dates = ['1890-01-09', '1890-02-09']
+    a.identity = PeopleGatorIdentity('Karel Čapek', None, surname='Čapek', birth_date=dates[0])
+    b.identity = PeopleGatorIdentity('Karel Čapek', None, surname='Čapek', birth_date=dates[1])
+    c.identity = PeopleGatorIdentity('Zeus', None, first_name='Zeus')
     doc, e = document([a], [], [b, c]), engine()
     e.llm_prompter = Mock(return_value=TextEntityClusteringResult.model_validate(
         {'clusters': [dict(cluster([2, 1], long_description='spisovatel a dramatik'),
@@ -169,15 +171,14 @@ def test_cross_page_partition_evidence_and_reruns(engine):
     assert e.process_document(doc) is doc
     assert membership(doc) == [[a, b], [c]]
     result = doc.text_entity_clusters[0]
-    assert result.identity is None and result.short_description == 'spisovatel'
+    assert result.identity.peoplegator_id is None and result.short_description == 'spisovatel'
     assert result.description == 'spisovatel a dramatik'
-    assert result.person_attributes == {'surname': 'Čapek'}
-    assert doc.text_entity_clusters[1].person_attributes == {'first_name': 'Zeus'}
-    assert a.person_attributes['birth_date'] == '1890-01-09'
-    assert b.person_attributes['birth_date'] == '1890-02-09'
+    assert result.identity.surname == 'Čapek' and result.identity.birth_date is None
+    assert doc.text_entity_clusters[1].identity is c.identity
+    assert [m.identity.birth_date for m in (a, b)] == dates
     evidence = json.loads(e.llm_prompter.call_args.args[0]['entities'])
     assert evidence == [dict(index=i, name=m.proposed_name or m.name, aliases=[m.name],
-                            description=m.description, context=m.text, person_attributes=m.person_attributes)
+                            description=m.description, context=m.text, person_attributes={'surname': 'Čapek', 'birth_date': dates[i - 1]})
                         for i, m in enumerate([a, b], 1)]
     assert e.llm_prompter.call_args.kwargs['response_model'] is TextEntityClusteringResult
     previous = doc.text_entity_clusters[:]
@@ -528,4 +529,4 @@ def test_unusable_optional_date_does_not_discard_valid_partition(engine):
     resolved, = doc.text_entity_clusters
     assert resolved.text_entities == [first, second]
     assert resolved.name == 'Karel Čapek'
-    assert resolved.person_attributes == {'surname': 'Čapek', 'birth_date': '1890-01-09'}
+    assert (resolved.identity.surname, resolved.identity.birth_date, resolved.identity.death_date) == ('Čapek', '1890-01-09', None)

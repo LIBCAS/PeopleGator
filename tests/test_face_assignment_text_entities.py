@@ -466,14 +466,15 @@ def test_missing_ocr_and_earlier_engines_still_make_image_requests(tmp_path, mod
 @pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
 def test_result_correspondence_images_and_partial_predictions(tmp_path, mode):
     import numpy as np
+    from people_gator.core.layout import PeopleGatorIdentity
     from people_gator.engines.face_assignment import FaceAssignmentResult, BatchFaceAssignmentResult
     doc, _ = engine_document()
     p = doc.page_layouts[0]
     protected = p.faces[-1].face_metadata.page_identity.identity
     protected.peoplegator_id = 'verified'
     protected.surname = 'Verified'
-    p.text_entities[0].person_attributes = {'surname': 'A', 'birth_date': '1875-03-12'}
-    p.text_entities[1].person_attributes = {'surname': 'B'}
+    p.text_entities[0].identity = PeopleGatorIdentity('Caption A', None, surname='A', birth_date='1875-03-12')
+    p.text_entities[1].identity = PeopleGatorIdentity('Caption B', None, surname='B')
     image = next(doc.pages_iterator())[0]
     doc.pages_iterator = lambda: iter([(image, p)])
     engine = make_engine(tmp_path, mode)

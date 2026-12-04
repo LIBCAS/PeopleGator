@@ -328,16 +328,18 @@ def test_caption_support_reconciles_named_face_and_cluster(engine):
 
 
 @pytest.mark.parametrize('with_face', [False, True], ids=['text-only', 'caption-reconciled'])
-def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch):
+def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch, tmp_path):
+    from people_gator.core.checkpoints import load_checkpoint, save_checkpoint
     from people_gator.core.document_parser import engine_factory
     from people_gator.core.layout import PeopleGatorDocument, PeopleGatorIdentity
     from people_gator.engines import llm
     from people_gator.text import SourceLine, SourceSpan
 
     canonical_name = 'Jan Novák'
-    attributes = dict(first_name='Jan', surname='Novák', birth_date='1875-03-12')
+    attributes = dict(first_name='Jan', surname='Novák')
+    birth_dates = ['1875-03-12', '1876-03-12']
     original_names = ['JAN NOVÁK', 'J. NOVÁK']
-    contexts = ['JAN NOVÁK se narodil 12. března 1875.', 'Poté promluvil J. NOVÁK.']
+    contexts = ['JAN NOVÁK se narodil 12. března 1875.', 'J. NOVÁK se narodil 12. března 1876.']
     text = ' '.join(contexts)
     page, line, source = caption_page(text)
     doc = PeopleGatorDocument(page_layouts=[page])
@@ -345,8 +347,11 @@ def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch
         person = PeopleGatorIdentity(canonical_name, peoplegator_id=None, surname='Novák')
         face(page, person, source=source)
 
-    detection = {'entities': [dict(name=canonical_name, type='being', info=None, mentions=[
-        dict(name=name, context=context) for name, context in zip(original_names, contexts)], **person_fields(**attributes))]}
+    detection = {'entities': [
+        dict(name=canonical_name, type='being', info=None, mentions=[dict(name=name, context=context)],
+             **person_fields(**attributes, birth_date=birth_date))
+        for name, context, birth_date in zip(original_names, contexts, birth_dates)
+    ]}
     clustering = {'clusters': [dict(name=canonical_name, entity_indices=[1, 2],
                                     short_description=None, long_description=None, **person_fields(**attributes))]}
     matching = decision('create', name=canonical_name, short_description='', description='', **attributes)
@@ -365,27 +370,43 @@ def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch
     engine_factory(config['ENGINE_TEXT_DETECTION'], str(resources), 'cpu').process_document(doc)
     mentions = list(page.text_entities)
     assert [m.proposed_name for m in mentions] == [canonical_name, canonical_name]
-    assert all(m.person_attributes == attributes and m.page_identity is None for m in mentions)
+    original_identities = [mention.identity for mention in mentions]
+    assert [identity.birth_date for identity in original_identities] == birth_dates
+    assert original_identities[0] is not original_identities[1]
+    assert all(m.page_identity is None and m.identity.peoplegator_id is None for m in mentions)
+    checkpoint = tmp_path / 'after-detection'
+    save_checkpoint(checkpoint, doc, {})
     engine_factory(config['ENGINE_TEXT_CLUSTERING'], str(resources), 'cpu').process_document(doc)
     cluster, = doc.text_entity_clusters
     assert cluster.name == canonical_name
     assert cluster.text_entities == mentions
-    assert cluster.identity is None and cluster.person_attributes == attributes
+    consolidated_identity = cluster.identity
+    assert consolidated_identity.peoplegator_id is None and consolidated_identity.birth_date is None
+    assert attributes.items() <= consolidated_identity.to_dict().items()
+    assert [m.identity for m in mentions] == original_identities
     engine_factory(config['ENGINE_ENTITY_MATCHING'], str(resources), 'cpu', db).process_document(doc)
 
     assert create_response.call_count == 3
     db.create_person.assert_called_once_with(name=canonical_name, aliases=['J. NOVÁK'],
                                              description='', short_description='', **person_fields(**attributes))
     db.create_entity.assert_not_called()
-    assert cluster.identity.peoplegator_id == 'created'
+    assert cluster.identity is consolidated_identity and consolidated_identity.peoplegator_id == 'created'
+    assert all(mention.identity is mention.page_identity.identity is consolidated_identity for mention in mentions)
+    detection_doc, _ = load_checkpoint(checkpoint)
+    assert [m.identity.birth_date for m in detection_doc.text_entities] == birth_dates
+    assert all(m.page_identity is None and m.identity.peoplegator_id is None for m in detection_doc.text_entities)
     assert attributes.items() <= cluster.identity.to_dict().items()
     request = create_response.call_args.kwargs
     text_prompt = request['input'][1]['content'][0]['text']
     evidence = json.JSONDecoder().raw_decode(text_prompt.split('SOURCE EVIDENCE: ', 1)[1])[0]
-    assert evidence['sources'][0]['person_attributes'] == attributes
+    assert [source['person_attributes'] for source in evidence['sources']] == [
+        dict(attributes, birth_date=birth_date) for birth_date in birth_dates
+    ]
     assert evidence['sources'][0]['cluster']['person_attributes'] == attributes
-    assert evidence['identities'] == (
-        [{'name': canonical_name, 'person_attributes': {'surname': 'Novák'}}] if with_face else [])
+    expected = [{'name': canonical_name, 'person_attributes': attributes}]
+    if with_face:
+        expected.append({'name': canonical_name, 'person_attributes': {'surname': 'Novák'}})
+    assert evidence['identities'] == expected
     if with_face:
         assert person.peoplegator_id == 'created'
         assert attributes.items() <= person.to_dict().items()
@@ -424,7 +445,7 @@ def test_page_text_identity_attributes_reach_person_creation(monkeypatch):
     person = wrapper.identity
     assert not page.faces and person.peoplegator_id is None
     assert attributes.items() <= person.to_dict().items()
-    assert mention.person_attributes is None
+    assert mention.identity is person
     cluster = PeopleGatorTextEntityCluster([mention], name=name)
     doc = PeopleGatorDocument(page_layouts=[page], text_entity_clusters=[cluster])
 
@@ -580,7 +601,10 @@ def test_partial_retry_preserves_success_and_does_not_repeat_creation(engine):
 def test_receipt_replays_after_in_memory_propagation_failure(engine, monkeypatch):
     doc = document()
     attributes = {'first_name': 'Karel', 'birth_date': '1890-01-09'}
-    doc.text_entity_clusters[0].person_attributes = attributes
+    person = identity()
+    person.first_name = attributes['first_name']
+    person.birth_date = attributes['birth_date']
+    doc.text_entity_clusters[0].identity = person
     engine.llm_prompter.return_value = decision('create', **attributes)
     apply = engine._apply
     monkeypatch.setattr(engine, '_apply', Mock(side_effect=RuntimeError('private')))
@@ -696,6 +720,7 @@ def test_selected_descriptions_patch_only_changed_fields_and_reach_later_units(e
 
 def test_created_descriptions_are_sent_in_post_and_offered_during_search_lag(engine):
     from people_gator.core.db import DatabaseApiService
+    from people_gator.core.layout import PeopleGatorIdentity
 
     doc = document()
     later = add_cluster(doc, description='Czech writer')
@@ -707,7 +732,7 @@ def test_created_descriptions_are_sent_in_post_and_offered_during_search_lag(eng
     engine.db_api_service = service
     attributes = dict(first_name='Karel', middle_names='Matěj Josef', surname='Čapek',
                       birth_date='1890-01-09', death_date='1938-12-25')
-    doc.text_entity_clusters[0].person_attributes = attributes
+    doc.text_entity_clusters[0].identity = PeopleGatorIdentity('Karel Čapek', None, **attributes)
     engine.llm_prompter.side_effect = [decision('create', **attributes), decision('select', 0)]
 
     engine.process_document(doc)

@@ -365,6 +365,7 @@ def test_creation_receipt_preserves_post_evidence_on_checkpoint_resume(tmp_path,
     from people_gator.core.db import DatabaseApiService
     from people_gator.core.document_parser import DocumentParser, engine_factory
     from people_gator.core import document_parser
+    from people_gator.core.layout import PeopleGatorIdentity
     prompt = tmp_path / 'link.json'
     prompt.write_text(json.dumps({'user': '{{ name }} {{ context }} {{ entities }}'}))
     config = ConfigParser()
@@ -378,8 +379,8 @@ def test_creation_receipt_preserves_post_evidence_on_checkpoint_resume(tmp_path,
     doc = document(fmt)
     attributes = {'surname': 'Čapek', 'birth_date': '1890-01-09'}
     origin = doc.text_entity_clusters[0]
-    origin.person_attributes = attributes
-    origin.text_entities[0].person_attributes = attributes.copy()
+    origin.identity = PeopleGatorIdentity(origin.name, None, **attributes)
+    origin.text_entities[0].identity = PeopleGatorIdentity(origin.name, None, **attributes)
     receipt_snapshots = []
 
     def post(url, *, json):
@@ -413,7 +414,8 @@ def test_creation_receipt_preserves_post_evidence_on_checkpoint_resume(tmp_path,
     assert receipt['description'] == payload['description']
     assert receipt['short_description'] == payload['short_description']
     assert attributes.items() <= receipt['created_person'].to_dict().items()
-    assert cluster.person_attributes == cluster.text_entities[0].person_attributes == attributes
+    assert attributes.items() <= cluster.identity.to_dict().items()
+    assert attributes.items() <= cluster.text_entities[0].identity.to_dict().items()
     assert {key: payload[key] for key in attributes} == attributes
     assert payload['death_date'] is None
     if state == 'created':

@@ -605,9 +605,9 @@ def test_person_models_initialize_structured_instance_attributes():
 
     mention = PeopleGatorTextEntityMention('Jan Novák', 'Jan Novák')
     cluster = PeopleGatorTextEntityCluster([mention])
-    assert vars(mention)['person_attributes'] is None
-    assert vars(cluster)['person_attributes'] is None
-    evidence = {'birth_date': '1875-03-12'}
-    mention = PeopleGatorTextEntityMention('Jan Novák', 'Jan Novák', person_attributes=evidence)
-    cluster = PeopleGatorTextEntityCluster([mention], person_attributes=evidence.copy())
-    assert vars(mention)['person_attributes'] == vars(cluster)['person_attributes'] == evidence
+    assert mention.identity is cluster.identity is None
+    detected = PeopleGatorIdentity('Jan Novák', None, birth_date='1875-03-12')
+    mention = PeopleGatorTextEntityMention('Jan Novák', 'Jan Novák', identity=detected)
+    assert mention.identity is detected and mention.page_identity is None
+    cluster = PeopleGatorTextEntityCluster([mention], identity=detected)
+    assert cluster.identity is mention.identity
