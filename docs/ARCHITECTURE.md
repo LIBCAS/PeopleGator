@@ -30,6 +30,8 @@ The database API is implemented in [PeopleGatorApp](https://github.com/DCGM/Peop
 
 The service owns individual API operations and interprets their responses; `Connector` owns HTTP transport and authentication. Import/export and processing decisions remain with the calling workflow. For example, in [#76](https://github.com/LIBCAS/PeopleGator/issues/76) / [PR #77](https://github.com/LIBCAS/PeopleGator/pull/77), a GET wrapper and a UUID-addressed PUT wrapper belong in `DatabaseApiService`, while GET → conditional PUT → face export belongs in `export_document()`. The service may interpret or expose HTTP outcomes (including distinguishing not-found from request failure); the caller decides whether to create an entity after a confirmed not-found result. This describes ownership, not a change to the existing decoded-response-or-`None` contract: #76 deliberately defers distinguishing lookup failures from not-found.
 
+`DatabaseApiService.create_person()` posts person records to `/api/v1/people`. It forwards life date strings at the precision supplied by the caller. The current PeopleGatorApp schema accepts full dates (`YYYY-MM-DD`) or null. Entity matching continues to create records through `create_entity()`.
+
 The `[DB_API]` configuration defines the connection. The CLI switches `--import-from-app` and `--export-to-app` enable the corresponding stages. See [Database API](PROCESSING.md#database-api) for the connection settings.
 
 ## Processing architecture

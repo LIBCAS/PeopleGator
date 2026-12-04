@@ -173,6 +173,78 @@ class DatabaseApiService:
 
         return result
 
+    def create_person(
+        self, name: str, route="/api/v1/people", response_model=None, *,
+        first_name: str | None = None, middle_names: str | None = None, surname: str | None = None,
+        birth_date: str | None = None, death_date: str | None = None,
+        description: str | None = None, short_description: str | None = None,
+        aliases: list[str] | None = None, wikidata_id: str | None = None, nlcr_authority_id: str | None = None,
+    ):
+        """Create a person through the PeopleGatorApp people endpoint.
+
+        Args:
+            name: Full person name.
+            route: API route override for the people endpoint.
+            response_model: Optional Pydantic response class. None returns decoded JSON.
+            first_name: Given name, or None when unknown.
+            middle_names: Space-separated middle names, or None when unknown.
+            surname: Family name, or None when unknown.
+            birth_date: Birth date string sent unchanged, or None when unknown.
+            death_date: Death date string sent unchanged, or None when unknown.
+            description: Detailed person description, or None when unknown.
+            short_description: Brief person description, or None when unknown.
+            aliases: Alternative names. None sends an empty list.
+            wikidata_id: Wikidata identifier, or None when unknown.
+            nlcr_authority_id: National Library authority identifier, or None when unknown.
+
+        Returns:
+            Decoded JSON or the requested response model. Returns None on a status
+            other than HTTP 201 or on response-model validation failure.
+
+        Raises:
+            ValueError: If an HTTP 201 response contains invalid JSON.
+        """
+        url = self.compose_url(route)
+        payload = {
+            "name": name,
+            "first_name": first_name,
+            "middle_names": middle_names,
+            "surname": surname,
+            "birth_date": birth_date,
+            "death_date": death_date,
+            "description": description,
+            "short_description": short_description,
+            "aliases": aliases if aliases is not None else [],
+            "wikidata_id": wikidata_id,
+            "nlcr_authority_id": nlcr_authority_id,
+        }
+        response = self.connector.post(url, json=payload)
+
+        if response.status_code != HTTPStatus.CREATED:
+            logger.warning("Database operation create_person failed (HTTP %s); expected %d [POST people endpoint]"
+                           "; API response: %s",
+                           response.status_code, HTTPStatus.CREATED, response.text)
+            return None
+
+        try:
+            result = response.json()
+        except ValueError:
+            logger.error("Database operation create_person: invalid JSON response (HTTP %s) [POST people endpoint]"
+                         "; API response: %s",
+                         response.status_code, response.text)
+            raise
+        if response_model:
+            try:
+                result = response_model(**result)
+            except Exception as e:
+                logger.error("Database operation create_person: invalid response model (%s, HTTP %s) [POST "
+                             "people endpoint]; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
+                return None
+
+        return result
+
     def create_document(self, document_id, document_name, library, route="/api/v1/documents", response_model=None):
         """Create document through the PeopleGatorApp API.
 
