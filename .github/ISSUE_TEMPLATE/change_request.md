@@ -29,6 +29,16 @@ separate; do not add unrequested optimizations or other behavior. -->
 Mention important boundaries when applicable. Include only approved scope;
 exclude unapproved optional improvements. -->
 
+## Material architecture decisions
+
+<!-- For relevant changes to domain data, interfaces or processing stages,
+trace the existing owner and representation, who creates, updates and consumes
+the data, when that happens, and the contracts to preserve. Cite the requester
+instruction, verified applicable contract or explicitly approved proposal for
+each material decision. Put unresolved decisions below under Open questions /
+decisions. Omit this section when no material architecture decisions apply.
+See docs/ISSUE_WORKFLOW.md. -->
+
 ## Acceptance criteria
 
 <!-- Before creating or updating the issue, even on immediate publication,
