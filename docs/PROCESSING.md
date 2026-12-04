@@ -552,12 +552,39 @@ The entity-merging utility, DocAPI client, and worker use their own
 and rotating log file options.
 
 Project loggers use module names and parameterized messages. Diagnostics omit
-credentials, proposed person names, OCR/caption text, API response bodies, and
-exception messages that may contain private payloads. Database and LLM failures
-report the operation, HTTP status or exception type, and retry number where
-applicable. JSON decoding failures still propagate to database callers after a
-safe diagnostic. Worker logs report job IDs, subprocess exit status, and stdout/
-stderr character counts; arbitrary child output is not copied into logs.
+credentials, proposed person names, OCR/caption text, and private exception
+payloads, subject to the PeopleGatorApp failure-response exception below.
+Include the operation and
+safe document, page or annotation context available at the log site. Match each
+message to the existing outcome, such as a skipped face or a failed image upload
+followed by a layout upload. A completed processing command can include partial
+transfers. Text mention numbers are one-based positions on the page.
+
+Database failures identify the HTTP method, logical endpoint, actual and
+expected status, and safe local identifiers where available. For example,
+`create_face failed (HTTP 422); expected 201 [POST faces endpoint] for face face_1`.
+Logical endpoint labels omit request URLs and route overrides, which can carry
+private values. PeopleGatorApp failure warnings and errors in the database
+service include the complete response body when available, including for JSON
+decoding, response shape and response-model errors. Model errors include the
+exception type and, for Pydantic validation failures, the error count. JSON
+decoding errors still propagate after the diagnostic. Successful responses and
+expected lookup misses do not include bodies.
+
+Failure response bodies can contain personal information or other sensitive
+server-provided data. Restrict access to processing log files and captured
+console logs, and review them before sharing. Request credentials, passwords,
+authorization headers and authentication tokens are never logged independently.
+
+LLM validation warnings identify the attempt and the schema name from the
+prepared request, when present. DEBUG logs from matching validators identify
+specific local reasons such as a missing consolidated description. The shared
+warning omits field paths and raw validation details. Malformed JSON and
+incomplete responses have their own diagnostics. The opt-in face interaction
+files follow their existing separate output contract.
+
+Worker logs report job IDs, subprocess exit status, and stdout/stderr
+character counts. Child output stays in the subprocess capture path.
 
 The worker retains the subprocess failure propagation introduced by
 [PR #31](https://github.com/LIBCAS/PeopleGator/pull/31).

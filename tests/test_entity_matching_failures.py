@@ -150,10 +150,11 @@ def test_failed_description_patch_preserves_link_and_previous_candidate_state(en
     if failure == 'transport':
         service.connector.patch.side_effect = OSError('private-patch-response')
     elif failure == 'invalid-entity':
-        service.connector.patch.return_value = NS(status_code=200, json=lambda: record)
+        service.connector.patch.return_value = NS(status_code=200, json=lambda: record, text=json.dumps(record))
     else:
         service.connector.patch.return_value = NS(
             status_code=503 if failure == 'status' else 200,
+            text='synthetic PATCH failure response',
             json=Mock(side_effect=ValueError('private-patch-response')),
         )
     engine.db_api_service = service

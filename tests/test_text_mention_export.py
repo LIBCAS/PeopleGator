@@ -341,6 +341,7 @@ def test_only_http_201_is_success(api, status):
 def test_service_failure_conventions(api, caplog, failure):
     import requests
     response = api.connector.post.return_value
+    response.text = "synthetic text-mention failure response"
     options = {}
     raises = None
     if failure == 'http':
@@ -367,6 +368,7 @@ def test_service_failure_conventions(api, caplog, failure):
         else:
             assert api.create_text_mention(' K. Čapek ', ENTITY, SOURCES[0], **options) is None
     assert PRIVATE not in caplog.text
+    assert ("API response: " + response.text in caplog.text) == (failure != "connector")
     if failure == 'http':
         response.json.assert_not_called()
 
@@ -392,6 +394,8 @@ def test_failed_mention_does_not_stop_other_mentions_faces_or_uploads(document, 
         export_document(document, service)
     assert api.connector.post.call_count == 2
     assert 'exported 1 text mentions; 1 failed; 1 skipped' in caplog.text
+    assert 'page archive-page-0: text mention #1 export failed' in caplog.text
+    assert 'page archive-page-0: text mention #2 skipped; recorded name is missing' in caplog.text
     assert PRIVATE not in caplog.text
     service.create_face.assert_called_once_with(face, SOURCES[1], accepted_face_models=None)
     assert service.put_page_image.call_count == service.put_page_layout.call_count == 2

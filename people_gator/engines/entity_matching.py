@@ -76,6 +76,7 @@ class EntityMatchingResult(BaseModel):
             value: Model explanation based only on supplied evidence.
         """
         if not _text(value):
+            logger.debug('Response model %s rejected the decision: A nonblank reason is required', cls.__name__)
             raise ValueError('A nonblank reason is required')
         return value
 
@@ -89,6 +90,9 @@ class EntityMatchingResult(BaseModel):
         """
         value = value.strip()
         if value and not is_valid_text(value):
+            logger.debug('Response model %s rejected the decision: Consolidated description contains invalid '
+                         'characters',
+                         cls.__name__)
             raise ValueError('Consolidated description contains invalid characters')
         return value
 
@@ -97,12 +101,22 @@ class EntityMatchingResult(BaseModel):
         """Reject contradictory action fields, even without provider enforcement."""
         if self.action == 'unresolved':
             if self.item_id is not None or self.name is not None:
+                logger.debug('Response model %s rejected the decision: Unresolved decisions must not specify a '
+                             'candidate',
+                             type(self).__name__)
                 raise ValueError('Unresolved decisions must not specify a candidate')
         elif not self.source_is_person or not _text(self.name):
+            logger.debug('Response model %s rejected the decision: Linking requires a named person source',
+                         type(self).__name__)
             raise ValueError('Linking requires a named person source')
         elif self.action == 'select' and (self.item_id is None or self.item_id < 0):
+            logger.debug('Response model %s rejected the decision: Selection requires a nonnegative candidate '
+                         'index',
+                         type(self).__name__)
             raise ValueError('Selection requires a nonnegative candidate index')
         elif self.action == 'create' and self.item_id is not None:
+            logger.debug('Response model %s rejected the decision: Creation cannot select an existing candidate',
+                         type(self).__name__)
             raise ValueError('Creation cannot select an existing candidate')
         return self
 
@@ -320,7 +334,8 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             interactions = None
             try:
                 candidates = self._candidates(source, known, cache)
-                logger.debug('Entity unit %d: %d candidate entities', position, len(candidates))
+                logger.debug('Document %s, entity unit %d: %d candidate entities before matching decision',
+                             document.id, position, len(candidates))
                 operation = 'LLM decision'
                 interactions = [] if unit.faces else None
                 decision = self.match_entity(name, source, candidates, interactions=interactions)
@@ -495,6 +510,9 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                     has_description = has_description or any(
                         _text(candidate.get(key)) for key in ('short_description', 'description'))
                 if has_description and not (self.short_description and self.description):
+                    logger.debug('Response model %s rejected the decision: Both consolidated descriptions are '
+                                 'required when descriptive evidence exists',
+                                 type(self).__name__)
                     raise ValueError('Both consolidated descriptions are required when descriptive evidence exists')
                 return self
 

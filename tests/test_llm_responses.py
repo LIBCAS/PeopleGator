@@ -74,7 +74,7 @@ def test_complete_json_response_without_usage(monkeypatch, caplog, incomplete_fi
     with caplog.at_level(logging.DEBUG):
         assert llm.LLMPrompter._send_request('https://example.invalid', 'secret', {}, 3, None) == {'entities': []}
     assert create.call_count == len(responses)
-    assert ('returned an incomplete response; retrying' in caplog.text) == incomplete_first
+    assert ('returned an incomplete response' in caplog.text) == incomplete_first
     assert 'output tokens=None, reasoning tokens=None' in caplog.text
 
 
@@ -104,6 +104,8 @@ def test_opt_in_failure_types_preserve_request_vs_content(kind, parallel, monkey
         else:
             prompter({'entities': 'private OCR'})
     assert create.call_count == (1 if kind == 'token-limit' else 2)
+    if kind == 'schema':
+        assert 'response schema validation failed (schema=response, ValidationError)' in caplog.text
     assert 'private' not in str(caught.value) + caplog.text
 
 

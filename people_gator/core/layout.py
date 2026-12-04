@@ -1333,6 +1333,7 @@ class PeopleGatorDocument:
                 continue
             stem = os.path.splitext(filename)[0]
             if stem in files_by_stem:
+                logger.error("Cannot resolve page order: ambiguous source XML filename stems")
                 raise PageOrderError(
                     f"Ambiguous source XML stem {stem!r}: {files_by_stem[stem]!r} and {filename!r}.")
             files_by_stem[stem] = filename
@@ -1342,20 +1343,26 @@ class PeopleGatorDocument:
 
         order = self.source_metadata['page_order']
         if not isinstance(order, list):
+            logger.error("Cannot resolve page order: metadata page_order must be an array of filename stems")
             raise PageOrderError("Metadata page_order must be an array of image filename stems.")
 
         seen = set()
         for index, stem in enumerate(order):
             if (not isinstance(stem, str) or not stem or stem in ('.', '..')
                     or '/' in stem or '\\' in stem):
+                logger.error("Cannot resolve page order: metadata page_order[%d] must be a nonempty filename stem without a path",
+                             index)
                 raise PageOrderError(f"Metadata page_order[{index}] must be a nonempty filename stem without a path.")
             if stem in seen:
+                logger.error("Cannot resolve page order: metadata page_order[%d] repeats a filename stem", index)
                 raise PageOrderError(f"Metadata page_order contains duplicate stem {stem!r}.")
             seen.add(stem)
 
         unknown = seen - files_by_stem.keys()
         missing = files_by_stem.keys() - seen
         if unknown or missing:
+            logger.error("Cannot resolve page order: metadata page_order does not match the source files "
+                         "(unknown stems: %d, missing stems: %d)", len(unknown), len(missing))
             raise PageOrderError(
                 f"Metadata page_order must match every source XML stem. "
                 f"Unknown stems: {sorted(unknown)!r}. Missing stems: {sorted(missing)!r}.")
@@ -1693,7 +1700,8 @@ def pagexml_load_text_entities(page_layout, page_tree):
         try:
             page_layout.text_entities.append(pagexml_text_mention(parts))
         except (ValueError, KeyError):
-            logger.warning("PAGE %s: could not load complete text mention %s", page_layout.id, mention_id)
+            logger.warning("PAGE %s: could not load complete text mention from %d fragments; skipping occurrence",
+                           page_layout.id, len(parts))
 
 
 def pagexml_text_mention(parts):

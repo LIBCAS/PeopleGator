@@ -5,7 +5,7 @@ from http import HTTPStatus
 from urllib.parse import urljoin
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from people_gator.core.connector import Connector
 from people_gator.core.layout import PeopleGatorFaceRegionLayout, PeopleGatorIdentity
@@ -83,27 +83,36 @@ class DatabaseApiService:
         url = self.compose_url(route)
         if not isinstance(query, str):
             if not isinstance(query, (list, tuple)) or any(not isinstance(q, str) for q in query):
+                logger.debug("Database operation search_entities: request rejected locally; expected text or a sequence of text terms")
                 raise ValueError("Search requires text or a sequence of text terms")
             query = list(dict.fromkeys(q.strip() for q in query if q.strip()))
             if not query:
+                logger.debug("Database operation search_entities: request rejected locally; no nonblank search term")
                 raise ValueError("Search requires at least one nonblank term")
         params = {"query.text": query}
         response = self.connector.get(url, params=params)
 
         if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation search_entities failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation search_entities failed (HTTP %s); expected %d [GET "
+                           "search-entities endpoint]; API response: %s",
+                           response.status_code, HTTPStatus.OK, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation search_entities: invalid JSON response (HTTP %s) [GET "
+                         "search-entities endpoint]; API response: %s",
+                         response.status_code, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation search_entities: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation search_entities: invalid response model (%s, HTTP %s) [GET "
+                             "search-entities endpoint]; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -140,19 +149,26 @@ class DatabaseApiService:
         response = self.connector.post(url, json=payload)
 
         if response.status_code != HTTPStatus.CREATED:
-            logger.warning("Database operation create_entity failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation create_entity failed (HTTP %s); expected %d [POST entities endpoint]"
+                           "; API response: %s",
+                           response.status_code, HTTPStatus.CREATED, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation create_entity: invalid JSON response (HTTP %s) [POST entities endpoint]"
+                         "; API response: %s",
+                         response.status_code, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation create_entity: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation create_entity: invalid response model (%s, HTTP %s) [POST "
+                             "entities endpoint]; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -183,19 +199,27 @@ class DatabaseApiService:
         response = self.connector.post(url, json=payload)
 
         if response.status_code != HTTPStatus.CREATED:
-            logger.warning("Database operation create_document failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation create_document failed (HTTP %s); expected %d [POST documents "
+                           "endpoint] for document %s in library %s; API response: %s",
+                           response.status_code, HTTPStatus.CREATED, document_id, library, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation create_document: invalid JSON response (HTTP %s) [POST documents "
+                         "endpoint] for document %s in library %s; API response: %s",
+                         response.status_code, document_id, library, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation create_document: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation create_document: invalid response model (%s, HTTP %s) [POST "
+                             "documents endpoint] for document %s in library %s"
+                             "; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code, document_id, library,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -231,19 +255,26 @@ class DatabaseApiService:
         response = self.connector.post(url, json=payload)
 
         if response.status_code != HTTPStatus.CREATED:
-            logger.warning("Database operation create_page failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation create_page failed (HTTP %s); expected %d [POST pages endpoint] "
+                           "for page %s of document %s; API response: %s",
+                           response.status_code, HTTPStatus.CREATED, page_id, document_id, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation create_page: invalid JSON response (HTTP %s) [POST pages endpoint] "
+                         "for page %s of document %s; API response: %s",
+                         response.status_code, page_id, document_id, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation create_page: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation create_page: invalid response model (%s, HTTP %s) [POST pages "
+                             "endpoint] for page %s of document %s; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code, page_id, document_id,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -343,19 +374,26 @@ class DatabaseApiService:
         response = self.connector.post(url, json=payload)
 
         if response.status_code != HTTPStatus.CREATED:
-            logger.warning("Database operation create_face failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation create_face failed (HTTP %s); expected %d [POST faces endpoint] "
+                           "for face %s; API response: %s",
+                           response.status_code, HTTPStatus.CREATED, face_region.id, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation create_face: invalid JSON response (HTTP %s) [POST faces endpoint] "
+                         "for face %s; API response: %s",
+                         response.status_code, face_region.id, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation create_face: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation create_face: invalid response model (%s, HTTP %s) [POST faces "
+                             "endpoint] for face %s; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code, face_region.id,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -387,13 +425,17 @@ class DatabaseApiService:
             payload['entity_link_state'] = 'automatic'
         response = self.connector.post(self.compose_url(route), json=payload)
         if response.status_code != HTTPStatus.CREATED:
-            logger.warning('Database operation create_text_mention failed (HTTP %s)', response.status_code)
+            logger.warning("Database operation create_text_mention failed (HTTP %s); expected %d [POST "
+                           "text-mentions endpoint]; API response: %s",
+                           response.status_code, HTTPStatus.CREATED, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error('Database returned invalid JSON (HTTP %s)', response.status_code)
+            logger.error("Database operation create_text_mention: invalid JSON response (HTTP %s) [POST "
+                         "text-mentions endpoint]; API response: %s",
+                         response.status_code, response.text)
             raise
         # A 201 error object/invalid shape is not a confirmed annotation create.
         try:
@@ -406,14 +448,19 @@ class DatabaseApiService:
                 raise ValueError('Missing recorded name')
             if result['context'] is not None and not isinstance(result['context'], str):
                 raise ValueError('Invalid context')
-        except (KeyError, TypeError, AttributeError, ValueError):
-            logger.error('Database operation create_text_mention: invalid create response')
+        except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            logger.error("Database operation create_text_mention: invalid create response (%s, HTTP %s) [POST "
+                         "text-mentions endpoint]; API response: %s",
+                         type(exc).__name__, response.status_code, response.text)
             return None
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as exc:
-                logger.error('Database operation create_text_mention: invalid response model (%s)', type(exc).__name__)
+                logger.error("Database operation create_text_mention: invalid response model (%s, HTTP %s) [POST "
+                             "text-mentions endpoint]; validation error count: %s; API response: %s",
+                             type(exc).__name__, response.status_code,
+                             exc.error_count() if isinstance(exc, ValidationError) else "unavailable", response.text)
                 return None
         return result
 
@@ -443,19 +490,26 @@ class DatabaseApiService:
         response = self.connector.put(url, files=files)
 
         if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation put_page_image failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation put_page_image failed (HTTP %s); expected %d [PUT pages endpoint]"
+                           "; API response: %s",
+                           response.status_code, HTTPStatus.OK, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation put_page_image: invalid JSON response (HTTP %s) [PUT pages endpoint]"
+                         "; API response: %s",
+                         response.status_code, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation put_page_image: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation put_page_image: invalid response model (%s, HTTP %s) [PUT pages "
+                             "endpoint]; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -480,19 +534,26 @@ class DatabaseApiService:
         response = self.connector.put(url, json=page_layout_dict)
 
         if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation put_page_layout failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation put_page_layout failed (HTTP %s); expected %d [PUT pages endpoint]"
+                           "; API response: %s",
+                           response.status_code, HTTPStatus.OK, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation put_page_layout: invalid JSON response (HTTP %s) [PUT pages endpoint]"
+                         "; API response: %s",
+                         response.status_code, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation put_page_layout: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation put_page_layout: invalid response model (%s, HTTP %s) [PUT "
+                             "pages endpoint]; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -522,19 +583,28 @@ class DatabaseApiService:
 
         if response.status_code != HTTPStatus.OK:
             log = logger.debug if response.status_code == HTTPStatus.NOT_FOUND else logger.warning
-            log("Database operation get_document_info failed (HTTP %s)", response.status_code)
+            log("Database operation get_document_info lookup returned no usable record (HTTP %s; expected %d) "
+                "[GET documents endpoint] for document %s in library %s%s",
+                response.status_code, HTTPStatus.OK, document_id, library,
+                "" if response.status_code == HTTPStatus.NOT_FOUND else f"; API response: {response.text}")
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation get_document_info: invalid JSON response (HTTP %s) [GET documents "
+                         "endpoint] for document %s in library %s; API response: %s",
+                         response.status_code, document_id, library, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation get_document_info: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation get_document_info: invalid response model (%s, HTTP %s) [GET "
+                             "documents endpoint] for document %s in library %s"
+                             "; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code, document_id, library,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -566,19 +636,27 @@ class DatabaseApiService:
 
         if response.status_code != HTTPStatus.OK:
             log = logger.debug if response.status_code == HTTPStatus.NOT_FOUND else logger.warning
-            log("Database operation get_page_info failed (HTTP %s)", response.status_code)
+            log("Database operation get_page_info lookup returned no usable record (HTTP %s; expected %d) [GET "
+                "pages endpoint] for page %s of document %s%s",
+                response.status_code, HTTPStatus.OK, page_id, document_id,
+                "" if response.status_code == HTTPStatus.NOT_FOUND else f"; API response: {response.text}")
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation get_page_info: invalid JSON response (HTTP %s) [GET pages endpoint] "
+                         "for page %s of document %s; API response: %s",
+                         response.status_code, page_id, document_id, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation get_page_info: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation get_page_info: invalid response model (%s, HTTP %s) [GET pages "
+                             "endpoint] for page %s of document %s; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code, page_id, document_id,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -600,19 +678,26 @@ class DatabaseApiService:
         response = self.connector.get(url)
 
         if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_face_models failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation get_face_models failed (HTTP %s); expected %d [GET face-models "
+                           "endpoint]; API response: %s",
+                           response.status_code, HTTPStatus.OK, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation get_face_models: invalid JSON response (HTTP %s) [GET face-models "
+                         "endpoint]; API response: %s",
+                         response.status_code, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation get_face_models: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation get_face_models: invalid response model (%s, HTTP %s) [GET "
+                             "face-models endpoint]; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -640,19 +725,26 @@ class DatabaseApiService:
         response = self.connector.get(url, params=params)
 
         if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_faces_for_page failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation get_faces_for_page failed (HTTP %s); expected %d [GET faces endpoint]"
+                           "; API response: %s",
+                           response.status_code, HTTPStatus.OK, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation get_faces_for_page: invalid JSON response (HTTP %s) [GET faces endpoint]"
+                         "; API response: %s",
+                         response.status_code, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation get_faces_for_page: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation get_faces_for_page: invalid response model (%s, HTTP %s) [GET "
+                             "faces endpoint]; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -680,19 +772,26 @@ class DatabaseApiService:
         response = self.connector.get(url, params=params)
 
         if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_text_mentions_for_page failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation get_text_mentions_for_page failed (HTTP %s); expected %d [GET "
+                           "text-mentions endpoint]; API response: %s",
+                           response.status_code, HTTPStatus.OK, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation get_text_mentions_for_page: invalid JSON response (HTTP %s) [GET "
+                         "text-mentions endpoint]; API response: %s",
+                         response.status_code, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation get_text_mentions_for_page: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation get_text_mentions_for_page: invalid response model (%s, HTTP "
+                             "%s) [GET text-mentions endpoint]; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -720,19 +819,26 @@ class DatabaseApiService:
         response = self.connector.get(url, params=params)
 
         if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_entities_for_page failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation get_entities_for_page failed (HTTP %s); expected %d [GET entities "
+                           "endpoint]; API response: %s",
+                           response.status_code, HTTPStatus.OK, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation get_entities_for_page: invalid JSON response (HTTP %s) [GET "
+                         "entities endpoint]; API response: %s",
+                         response.status_code, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation get_entities_for_page: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation get_entities_for_page: invalid response model (%s, HTTP %s) "
+                             "[GET entities endpoint]; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -760,19 +866,26 @@ class DatabaseApiService:
         response = self.connector.get(url, params=params)
 
         if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_text_mentions_for_document failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation get_text_mentions_for_document failed (HTTP %s); expected %d [GET "
+                           "text-mentions endpoint]; API response: %s",
+                           response.status_code, HTTPStatus.OK, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation get_text_mentions_for_document: invalid JSON response (HTTP %s) "
+                         "[GET text-mentions endpoint]; API response: %s",
+                         response.status_code, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation get_text_mentions_for_document: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation get_text_mentions_for_document: invalid response model (%s, "
+                             "HTTP %s) [GET text-mentions endpoint]; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -800,19 +913,26 @@ class DatabaseApiService:
         response = self.connector.get(url, params=params)
 
         if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_faces_for_document failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation get_faces_for_document failed (HTTP %s); expected %d [GET faces "
+                           "endpoint]; API response: %s",
+                           response.status_code, HTTPStatus.OK, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation get_faces_for_document: invalid JSON response (HTTP %s) [GET faces "
+                         "endpoint]; API response: %s",
+                         response.status_code, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation get_faces_for_document: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation get_faces_for_document: invalid response model (%s, HTTP %s) "
+                             "[GET faces endpoint]; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -840,19 +960,26 @@ class DatabaseApiService:
         response = self.connector.get(url, params=params)
 
         if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_entities_for_document failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation get_entities_for_document failed (HTTP %s); expected %d [GET "
+                           "entities endpoint]; API response: %s",
+                           response.status_code, HTTPStatus.OK, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation get_entities_for_document: invalid JSON response (HTTP %s) [GET "
+                         "entities endpoint]; API response: %s",
+                         response.status_code, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation get_entities_for_document: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation get_entities_for_document: invalid response model (%s, HTTP %s) "
+                             "[GET entities endpoint]; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -880,13 +1007,17 @@ class DatabaseApiService:
 
         response = self.connector.put(url, json=payload)
         if response.status_code not in (HTTPStatus.CREATED, HTTPStatus.OK):
-            logger.warning("Database operation put_person_entity failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation put_person_entity failed (HTTP %s); expected %d or %d [PUT "
+                           "/api/v1/entities/{entity_id}]; API response: %s",
+                           response.status_code, HTTPStatus.CREATED, HTTPStatus.OK, response.text)
             return None
 
         try:
             return response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation put_person_entity: invalid JSON response (HTTP %s) [PUT "
+                         "/api/v1/entities/{entity_id}]; API response: %s",
+                         response.status_code, response.text)
             raise
 
     def update_entity_descriptions(self, entity_id, *, description=None, short_description=None):
@@ -912,18 +1043,23 @@ class DatabaseApiService:
 
         response = self.connector.patch(url, json=payload)
         if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation update_entity_descriptions failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation update_entity_descriptions failed (HTTP %s); expected %d [PATCH "
+                           "/api/v1/entities/{entity_id}]; API response: %s",
+                           response.status_code, HTTPStatus.OK, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation update_entity_descriptions: invalid JSON response (HTTP %s) [PATCH "
+                         "/api/v1/entities/{entity_id}]; API response: %s",
+                         response.status_code, response.text)
             raise
 
         if (not isinstance(result, dict) or result.get("entity_id") != entity_id
                 or any(result.get(key) != value for key, value in payload.items())):
-            logger.warning("Database operation update_entity_descriptions returned an invalid entity response")
+            logger.warning("Database operation update_entity_descriptions: response did not confirm the requested update "
+                           "(HTTP %s) [PATCH /api/v1/entities/{entity_id}]; API response: %s", response.status_code, response.text)
             return None
         return result
 
@@ -946,19 +1082,26 @@ class DatabaseApiService:
         response = self.connector.get(url)
 
         if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_entity_info failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation get_entity_info failed (HTTP %s); expected %d [GET entities endpoint]"
+                           "; API response: %s",
+                           response.status_code, HTTPStatus.OK, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation get_entity_info: invalid JSON response (HTTP %s) [GET entities endpoint]"
+                         "; API response: %s",
+                         response.status_code, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation get_entity_info: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation get_entity_info: invalid response model (%s, HTTP %s) [GET "
+                             "entities endpoint]; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -988,19 +1131,27 @@ class DatabaseApiService:
         response = self.connector.get(url, params=params)
 
         if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation get_document_pages failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation get_document_pages failed (HTTP %s); expected %d [GET pages "
+                           "endpoint] for document %s in library %s; API response: %s",
+                           response.status_code, HTTPStatus.OK, document_id, library, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation get_document_pages: invalid JSON response (HTTP %s) [GET pages "
+                         "endpoint] for document %s in library %s; API response: %s",
+                         response.status_code, document_id, library, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation get_document_pages: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation get_document_pages: invalid response model (%s, HTTP %s) [GET "
+                             "pages endpoint] for document %s in library %s"
+                             "; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code, document_id, library,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result
@@ -1021,7 +1172,9 @@ class DatabaseApiService:
         response = self.connector.delete(url)
 
         if response.status_code != HTTPStatus.NO_CONTENT:
-            logger.warning("Database operation delete_face failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation delete_face failed (HTTP %s); expected %d [DELETE faces endpoint]"
+                           "; API response: %s",
+                           response.status_code, HTTPStatus.NO_CONTENT, response.text)
             return False
 
         return True
@@ -1042,7 +1195,9 @@ class DatabaseApiService:
         response = self.connector.delete(url)
 
         if response.status_code != HTTPStatus.NO_CONTENT:
-            logger.warning("Database operation delete_document failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation delete_document failed (HTTP %s); expected %d [DELETE documents "
+                           "endpoint]; API response: %s",
+                           response.status_code, HTTPStatus.NO_CONTENT, response.text)
             return False
 
         return True
@@ -1063,7 +1218,9 @@ class DatabaseApiService:
         response = self.connector.delete(url)
 
         if response.status_code != HTTPStatus.NO_CONTENT:
-            logger.warning("Database operation delete_page failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation delete_page failed (HTTP %s); expected %d [DELETE pages endpoint]"
+                           "; API response: %s",
+                           response.status_code, HTTPStatus.NO_CONTENT, response.text)
             return False
 
         return True
@@ -1089,7 +1246,7 @@ class DatabaseApiService:
 
             db_faces = self.get_faces_for_page(source_id)
             if db_faces is None:
-                logger.error('Failed to get faces for page %s in document %s. Cannot delete annotations.', page_id, document_id)
+                logger.error('Document %s page %s: skipping annotation deletion; app face retrieval failed', document_id, page_id)
                 continue
 
             for db_face in db_faces["items"]:
@@ -1126,19 +1283,26 @@ class DatabaseApiService:
         response = self.connector.post(url, json=payload)
 
         if response.status_code != HTTPStatus.OK:
-            logger.warning("Database operation merge_entities failed (HTTP %s)", response.status_code)
+            logger.warning("Database operation merge_entities failed (HTTP %s); expected %d [POST entities endpoint]"
+                           "; API response: %s",
+                           response.status_code, HTTPStatus.OK, response.text)
             return None
 
         try:
             result = response.json()
         except ValueError:
-            logger.error("Database returned invalid JSON (HTTP %s)", response.status_code)
+            logger.error("Database operation merge_entities: invalid JSON response (HTTP %s) [POST entities endpoint]"
+                         "; API response: %s",
+                         response.status_code, response.text)
             raise
         if response_model:
             try:
                 result = response_model(**result)
             except Exception as e:
-                logger.error("Database operation merge_entities: invalid response model (%s)", type(e).__name__)
+                logger.error("Database operation merge_entities: invalid response model (%s, HTTP %s) [POST "
+                             "entities endpoint]; validation error count: %s; API response: %s",
+                             type(e).__name__, response.status_code,
+                             e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
         return result

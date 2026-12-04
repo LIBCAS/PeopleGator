@@ -129,26 +129,34 @@ def test_effective_metadata(invoke, tmp_path, required, delivery):
         assert not original.exists()
 
 
-@pytest.mark.parametrize(("payload", "message"), [
-    ('{"private-input"', "valid UTF-8 JSON"), ('null', "must be an object"), ('[]', "must be an object"),
+@pytest.mark.parametrize(("payload", "message", "diagnostic"), [
+    ('{"private-input"', "valid UTF-8 JSON", "delivered metadata is not valid UTF-8 JSON"),
+    ('null', "must be an object", "delivered metadata is not a JSON object"),
+    ('[]', "must be an object", "delivered metadata is not a JSON object"),
 ])
-def test_malformed_delivered_metadata_fails_without_exposing_contents(invoke, tmp_path, caplog, payload, message):
+def test_malformed_delivered_metadata_fails_without_exposing_contents(
+        invoke, tmp_path, caplog, payload, message, diagnostic):
     original = tmp_path / "meta.json"
     original.write_text(payload)
-    response = invoke(meta_file=str(original), expect_success=False)
+    with caplog.at_level(logging.ERROR):
+        response = invoke(meta_file=str(original), expect_success=False)
     assert message in response.error_message
+    assert diagnostic in caplog.text
     assert "private-input" not in response.error_message + caplog.text
     assert original.read_text() == payload
 
 
-@pytest.mark.parametrize(("images", "message"), [
-    ([("a.jpg", 2), ("b.jpg", 2)], "duplicate order value 2"),
-    ([("a.jpg", 2), ("a.png", 9)], "duplicate filename stems"),
+@pytest.mark.parametrize(("images", "message", "diagnostic"), [
+    ([("private-a.jpg", 2), ("private-b.jpg", 2)], "duplicate order value 2", "duplicate DocAPI image order"),
+    ([("private-a.jpg", 2), ("private-a.png", 9)], "duplicate filename stems", "duplicate DocAPI image filename stems"),
 ])
-def test_ambiguous_job_order_fails(invoke, images, message):
-    response = invoke(images=[SimpleNamespace(name=name, order=order) for name, order in images],
-                      expect_success=False)
+def test_ambiguous_job_order_fails(invoke, images, message, diagnostic, caplog):
+    with caplog.at_level(logging.ERROR):
+        response = invoke(images=[SimpleNamespace(name=name, order=order) for name, order in images],
+                          expect_success=False)
     assert message in response.error_message
+    assert diagnostic in caplog.text
+    assert "private-" not in caplog.text
 
 
 @pytest.mark.parametrize("input_format", ["alto", "page"])

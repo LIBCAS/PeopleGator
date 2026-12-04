@@ -227,8 +227,8 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                                            response_model=TextEntityDetectionResult)
                 result = TextEntityDetectionResult.model_validate(result)
             except Exception as exc:
-                logger.error('Text detection page=%d chunk=%d failed (%s)',
-                             chunk.page_index, chunk.index, type(exc).__name__)
+                logger.error('Document %s: text detection page=%d chunk=%d failed (%s); detection stopped',
+                             document.id, chunk.page_index, chunk.index, type(exc).__name__)
                 raise RuntimeError(f'Text detection failed at page {chunk.page_index}, chunk {chunk.index}; '
                                    'check LLM service and response format') from None
             rejected = result._rejected_candidates
