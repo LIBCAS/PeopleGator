@@ -212,8 +212,7 @@ def caption_mentions(page, source_region, caption, occurrences):
                      and line.transcription.strip()]
     located, caption_spans = False, ()
     if caption and _comparison(caption):
-        page_index = next((span.source.page_index for _, sources in occurrences for span, _ in sources), None)
-        text, mappings, _ = page_text(page, page_index, lines=caption_lines or None)
+        text, mappings, _ = page_text(page, None, lines=caption_lines or None)
         normalized, offsets = normalize_ocr(text, casefold=False)
         matches = [mapping_source_spans(resolve_mappings(mappings, offsets[m.start()][0], offsets[m.end() - 1][1]))
                    for m in re.finditer(r'(?<!\w)' + re.escape(_comparison(caption)) + r'(?!\w)', normalized)]

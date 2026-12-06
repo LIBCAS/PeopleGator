@@ -89,7 +89,7 @@ def test_missing_graphical_metadata_has_no_assigned_caption(kind):
     }[kind]
     p = page(line('Alice Smith'))
     original = mention(p)
-    _, occurrences = p.resolve_text_entities(0)
+    occurrences = p.resolve_text_entities()
     assert assigned_caption(region) is None
     assert caption_mentions(p, region, None, occurrences) == []
     assert caption_mentions(p, region, 'Alice Smith', occurrences)[0][0] is original
@@ -99,7 +99,7 @@ def test_caption_association_returns_original_objects_and_resolved_spans():
     from people_gator.core.utils import caption_mentions
     p = page(line('Straße'))
     original = mention(p)
-    _, occurrences = p.resolve_text_entities(0)
+    occurrences = p.resolve_text_entities()
     associated = caption_mentions(p, source(), 'Straße', occurrences)
     assert associated[0][1] is occurrences[0][1]
     assert associated[0][0] is original
@@ -337,17 +337,17 @@ def test_multi_selection_keeps_crop_specific_surrounding_evidence(monkeypatch):
 
 
 @pytest.mark.parametrize('page_index', [7, None])
-def test_caption_mapping_uses_known_or_unknown_provenance_without_artificial_chunk(monkeypatch, page_index):
+def test_caption_mapping_uses_page_local_ocr_without_artificial_chunk(monkeypatch, page_index):
     from people_gator.core import utils
     p = page(line('Alice'))
     original = mention(p)
-    index, occurrences = p.resolve_text_entities(page_index)
+    occurrences = [(original, original.resolve_sources(p, page_index))]
     builder = Mock(wraps=utils.page_text)
     monkeypatch.setattr(utils, 'page_text', builder)
     monkeypatch.setattr(utils, 'TextChunk', Mock(side_effect=AssertionError('artificial chunk')), raising=False)
     result = utils.caption_mentions(p, source(), 'Alice', occurrences)
     assert result[0][0] is original
-    assert builder.call_args.args[1] == index == page_index
+    assert builder.call_args.args[1] is None
 
 
 @pytest.mark.parametrize('with_cluster', [False, True])
@@ -357,11 +357,15 @@ def test_mention_evidence_serialization_is_shared_and_independent(with_cluster):
     original = mention(p)
     sources = original.resolve_sources(p, 7)
     cluster = PeopleGatorTextEntityCluster([original], name='Alice', short_description='writer') if with_cluster else None
-    first = original.to_evidence_record(p, 7, sources, 'caption', cluster)
-    second = original.to_evidence_record(p, 7, sources, 'text', cluster)
+    first = original.to_evidence_record(p, sources, 'caption', cluster, page_index=7)
+    second = original.to_evidence_record(p, sources, 'text', cluster, page_index=7)
     assert first == dict(second, provenance='caption')
     assert set(first) == {'provenance', 'page_index', 'page_id', 'name', 'context', 'proposed_name', 'description', 'source_spans'} | ({'cluster'} if with_cluster else set())
     assert first['source_spans'] == [sources[0][0].to_dict()]
+    face_record = original.to_evidence_record(p, sources, 'caption', cluster)
+    assert 'page_index' not in face_record
+    span, = face_record['source_spans']
+    assert span == {key: value for key, value in first['source_spans'][0].items() if key != 'page_index'}
     first['source_spans'][0]['start'] = 999
     if with_cluster:
         assert first['cluster'] == {'name': 'Alice', 'short_description': 'writer', 'description': None, 'provisional': True}

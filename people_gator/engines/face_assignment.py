@@ -31,23 +31,6 @@ def select_entity_context(page, source_region, context_bbox, caption_text, docum
     return select_entity_contexts(page, [(source_region, context_bbox, caption_text)], document)[0]
 
 
-def _face_evidence_record(mention, page, sources, provenance, cluster=None):
-    """Reuse the mention serializer and omit document positions from face requests.
-
-    Args:
-        mention: Original mention supplying OCR and proposed person data.
-        page: Original page containing the mention.
-        sources: Resolved span/line pairs for the mention.
-        provenance: Evidence category selected for the face request.
-        cluster: Optional owning cluster.
-    """
-    record = mention.to_evidence_record(page, None, sources, provenance, cluster)
-    del record['page_index']
-    for span in record['source_spans']:
-        del span['page_index']
-    return record
-
-
 def _off_page_entities(page, document, membership, occurrences):
     """Group off-page evidence once, preserving encounter order and on-page exclusion.
 
@@ -63,15 +46,14 @@ def _off_page_entities(page, document, membership, occurrences):
     for other_page in document.page_layouts:
         if other_page is page:
             continue
-        _, other_occurrences = other_page.resolve_text_entities()
-        for mention, sources in other_occurrences:
+        for mention, sources in other_page.resolve_text_entities():
             if id(mention) in seen:
                 continue
             seen.add(id(mention))
             cluster = membership.get(id(mention))
             if cluster is not None and id(cluster) in on_page:
                 continue
-            record = _face_evidence_record(mention, other_page, sources, 'document')
+            record = mention.to_evidence_record(other_page, sources, 'document')
             if cluster is None:
                 result.append(record)
             else:
@@ -101,7 +83,7 @@ def select_entity_contexts(page, selections, document: PeopleGatorDocument):
     """
     if not selections:
         return []
-    _, occurrences = page.resolve_text_entities()
+    occurrences = page.resolve_text_entities()
     membership = document.text_entity_membership()
     captions_by_source, selected = {}, {}
     document_entities = None
@@ -116,15 +98,17 @@ def select_entity_contexts(page, selections, document: PeopleGatorDocument):
             captions_by_source[caption_key] = caption_mentions(page, source_region, caption_text, occurrences)
         captions = captions_by_source[caption_key]
         result = {key: [] for key in ('caption_entities', 'surrounding_entities', 'page_entities', 'document_entities')}
-        result['caption_entities'] = [_face_evidence_record(m, page, sources, 'caption', membership.get(id(m)))
-                                      for m, sources in captions]
+        result['caption_entities'] = [
+            mention.to_evidence_record(page, sources, 'caption', membership.get(id(mention)))
+            for mention, sources in captions
+        ]
         if not captions:
             crop = box(*context_bbox)
             for mention, sources in occurrences:
                 cluster = membership.get(id(mention))
-                result['page_entities'].append(_face_evidence_record(mention, page, sources, 'page', cluster))
+                result['page_entities'].append(mention.to_evidence_record(page, sources, 'page', cluster))
                 if any(Polygon(line.polygon).intersection(crop).area > 0 for _, line in sources):
-                    result['surrounding_entities'].append(_face_evidence_record(mention, page, sources, 'surrounding', cluster))
+                    result['surrounding_entities'].append(mention.to_evidence_record(page, sources, 'surrounding', cluster))
             if document_entities is None:
                 document_entities = _off_page_entities(page, document, membership, occurrences)
             result['document_entities'] = deepcopy(document_entities)

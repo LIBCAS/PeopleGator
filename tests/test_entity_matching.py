@@ -143,6 +143,7 @@ def test_text_only_cross_page_aliases_rerun_and_xml(engine, fmt, tmp_path):
                                                                short_description='Český spisovatel.')
     data = engine.llm_prompter.call_args.kwargs['data']
     assert len(data['context']['sources']) == 2
+    assert [s['page_index'] for s in data['context']['sources']] == [0, 1]
     assert [s['source_spans'][0]['page_index'] for s in data['context']['sources']] == [0, 1]
     wrappers = [m.page_identity for m in members]
     engine.process_document(doc)

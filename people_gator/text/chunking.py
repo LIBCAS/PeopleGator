@@ -9,7 +9,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from bisect import bisect_right
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import re
 import unicodedata
 from typing import TYPE_CHECKING
@@ -42,9 +42,20 @@ class SourceSpan:
     start: int
     end: int
 
-    def to_dict(self):
-        """Return the flat OCR address and half-open offsets used in evidence."""
-        return dict(asdict(self.source), start=self.start, end=self.end)
+    def to_dict(self, *, include_page_index: bool = True):
+        """Return the flat OCR address and half-open offsets used in evidence.
+
+        Args:
+            include_page_index: Include the document page position in the address.
+        """
+        source = self.source
+        record = {}
+        if include_page_index:
+            record['page_index'] = source.page_index
+        record.update(page_id=source.page_id, region_index=source.region_index,
+                      region_id=source.region_id, line_index=source.line_index,
+                      line_id=source.line_id, start=self.start, end=self.end)
+        return record
 
 
 @dataclass(frozen=True)
