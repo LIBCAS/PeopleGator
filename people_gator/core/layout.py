@@ -916,7 +916,6 @@ class PeopleGatorPageLayout(AnnoPagePageLayout):
         super().__init__(id, page_size, file=None)
 
         self.text_entities: list[PeopleGatorTextEntityMention] = []
-        self._entity_linking_journal: list[dict] | None = None
 
         self.from_altoxml_ended += altoxml_load_regions
         self.from_pagexml_ended += pagexml_load_regions

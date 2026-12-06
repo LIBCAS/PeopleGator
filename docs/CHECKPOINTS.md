@@ -56,4 +56,5 @@ Older payloads can contain custom external-image references or need legacy
 metadata handling. Keep the previous PeopleGator version and original history
 and assets for recovery of old checkpoints.
 
-Standalone library calls to `EntityMatchingEngine.process_page()` require a page with the page-level journal attribute. A page restored from an older native checkpoint may lack that attribute if it had never run standalone matching. Normal parser resume runs document-wide matching and accepts checkpoints without this page-level attribute.
+Entity matching uses the journal stored on the document, including when a
+checkpoint contains a single-page document.

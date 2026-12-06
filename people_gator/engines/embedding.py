@@ -9,6 +9,7 @@ from anno_page.core.embedding import ObjectEmbedding, ProcessingInfo
 from PIL import Image
 from torchvision.transforms.v2 import functional as tv_functional
 
+from people_gator.core.layout import PeopleGatorDocument
 from people_gator.core.services import DateTimeService
 from people_gator.core.utils import config_get_dtype, config_get_list
 from people_gator.engines.base import DocumentProcessingEngine
@@ -168,7 +169,7 @@ class FaceEmbeddingEngine(DocumentProcessingEngine):
             return None
         return cv2.resize(crop, self.alignment_size, interpolation=cv2.INTER_CUBIC)
 
-    def process_document(self, document):
+    def process_document(self, document: PeopleGatorDocument) -> PeopleGatorDocument:
         """Attach embeddings and return the original document.
 
         Args:

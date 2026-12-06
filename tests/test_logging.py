@@ -266,8 +266,10 @@ def test_detection_preserves_coordinates_and_counts(processing, count, level, ca
         keypoints=SimpleNamespace(data=tensor([[[2, 3, 1]] * 5] * count)),
     )
     engine.detect_faces = Mock(return_value=[result])
+    document = processing.PeopleGatorDocument(
+        page_layouts=[page], page_images={page.id: np.zeros((80, 80, 3), dtype=np.uint8)})
     with caplog.at_level(level):
-        assert engine.process_page(np.zeros((80, 80, 3), dtype=np.uint8), page) is page
+        assert engine.process_document(document) is document
     assert len(page.faces) == count
     for face in page.faces:
         assert face.get_polygon_bounding_box() == (11, 22, 19, 30)
@@ -288,8 +290,10 @@ def test_no_eligible_detection_regions(processing, caplog):
     engine.categories = None
     engine.detect_faces = Mock()
     page = processing.PeopleGatorPageLayout(id="empty-page")
+    document = processing.PeopleGatorDocument(
+        page_layouts=[page], page_images={page.id: np.zeros((5, 5, 3))})
     with caplog.at_level(logging.DEBUG):
-        assert engine.process_page(np.zeros((5, 5, 3)), page) is page
+        assert engine.process_document(document) is document
     engine.detect_faces.assert_not_called()
     assert "empty-page: no eligible nonempty regions" in caplog.text
 
@@ -385,8 +389,9 @@ def test_matching_candidates_preserve_identity(processing, count, caplog):
         name="private-name" if count != 3 else None, reason="Supplied source evidence",
         short_description="Český spisovatel." if count == 1 else "",
         description="Byl českým spisovatelem." if count == 1 else ""))
+    document = processing.PeopleGatorDocument(page_layouts=[page])
     with caplog.at_level(logging.DEBUG):
-        assert engine.process_page(page) is page
+        assert engine.process_document(document) is document
     assert identity.peoplegator_id == ("new" if count == 0 else "0" if count == 1 else None)
     assert f"{count} candidate entities" in caplog.text
     assert "private-name" not in caplog.text
@@ -543,7 +548,8 @@ def test_single_assignment_request_contract(processing, caplog, tmp_path):
     identity = processing.PeopleGatorIdentity("before", None)
     face = SimpleNamespace(id="f1", face_metadata=processing.PeopleGatorFaceMetadata("f1", "MODS_FACE", SimpleNamespace(identity=identity), *[processing.Position(0, 0) for _ in range(5)]))
     data = FaceAssignmentData(face, None, (10, 20), None, context_text="private OCR")
-    page = SimpleNamespace(id="P1")
+    page = processing.PeopleGatorPageLayout(id="P1")
+    document = processing.PeopleGatorDocument(page_layouts=[page], page_images={page.id: None})
     prompt = tmp_path / 'single-prompt.json'
     prompt.write_text(json.dumps({'user': '{{ face_coordinates }} {{ context_text }} {{ caption_text }}'}))
     config = configparser.ConfigParser()
@@ -552,15 +558,15 @@ def test_single_assignment_request_contract(processing, caplog, tmp_path):
     engine.prepare_face_data = Mock(return_value=[data])
     engine.llm_prompter = Mock(return_value=None)
     with caplog.at_level(logging.DEBUG):
-        assert engine.process_page(None, page) is page
+        assert engine.process_document(document) is document
     assert identity.name == "before"
     result = FaceAssignmentResult(name_normalized="after", name_in_text=None)
     engine.llm_prompter.return_value = result
-    assert engine.process_page(None, page) is page
+    assert engine.process_document(document) is document
     assert identity.name == "after"
     assert engine.llm_prompter.call_args.kwargs["data"]["context_text"] == "private OCR"
     engine.llm_prompter.return_value = None
-    assert engine.process_page(None, page) is page
+    assert engine.process_document(document) is document
     assert identity.name == "after"
     assert "private OCR" not in caplog.text
 
@@ -573,7 +579,8 @@ def test_batch_assignment_page_requests(processing, parallel, caplog, tmp_path):
     identity = processing.PeopleGatorIdentity("before", None)
     face = SimpleNamespace(id="f1", face_metadata=processing.PeopleGatorFaceMetadata("f1", "MODS_FACE", SimpleNamespace(identity=identity), *[processing.Position(0, 0) for _ in range(5)]))
     data = BatchFaceAssignmentData(faces=[{"id": 0, "coordinates": (10, 20)}], face_regions=[face])
-    page = SimpleNamespace(id="P1")
+    page = processing.PeopleGatorPageLayout(id="P1")
+    document = processing.PeopleGatorDocument(page_layouts=[page], page_images={page.id: None})
     prompt = tmp_path / 'batch-prompt.json'
     prompt.write_text(json.dumps({'user': '{{ faces }} {{ context_text }} {{ caption_text }}'}))
     config = configparser.ConfigParser()
@@ -586,7 +593,7 @@ def test_batch_assignment_page_requests(processing, parallel, caplog, tmp_path):
     engine.llm_prompter.process.return_value = result
     engine.llm_prompter.process_parallel.return_value = [result]
     with caplog.at_level(logging.DEBUG):
-        assert engine.process_page(None, page) is page
+        assert engine.process_document(document) is document
     assert identity.name == "after"
     assert "P1: prepared 1 LLM assignment requests" in caplog.text
     assert "after" not in caplog.text

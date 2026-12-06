@@ -266,7 +266,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             unit.faces.sort(key=lambda pair: face_order[id(pair[1])])
         return sorted(units, key=lambda u: u.order)
 
-    def process_document(self, document: PeopleGatorDocument):
+    def process_document(self, document: PeopleGatorDocument) -> PeopleGatorDocument:
         """Resolve stable source units and propagate only successful app operations.
 
         Args:
@@ -427,19 +427,6 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             logger.warning('Entity unit %d: description update failed; identity linked', position)
             return
         entity.update(changes)
-
-    def process_page(self, page_layout):
-        """Retain face-only page callers through the document-wide implementation.
-
-        Args:
-            page_layout: Original PeopleGator page, returned after processing.
-        """
-        document = PeopleGatorDocument(page_layouts=[page_layout])
-        if page_layout._entity_linking_journal is None:
-            page_layout._entity_linking_journal = []
-        document.entity_linking_journal = page_layout._entity_linking_journal
-        self.process_document(document)
-        return page_layout
 
     def _candidates(self, source, known, cache):
         """Retrieve and hydrate unique candidates; failures never become zero hits.

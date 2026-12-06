@@ -8,6 +8,7 @@ from copy import deepcopy
 
 from shapely.geometry import Polygon, box
 
+from people_gator.core.layout import PeopleGatorDocument
 from people_gator.core.utils import (find_text_in_bounding_box, assigned_caption,
                                      caption_mentions)
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
@@ -17,7 +18,7 @@ from people_gator.enums import ProcessingMode
 logger = logging.getLogger(__name__)
 
 
-def select_entity_context(page, source_region, context_bbox, caption_text, document=None):
+def select_entity_context(page, source_region, context_bbox, caption_text, document: PeopleGatorDocument):
     """Build evidence for one selection using the same preparation as face batches.
 
     Args:
@@ -25,9 +26,26 @@ def select_entity_context(page, source_region, context_bbox, caption_text, docum
         source_region: Image region with optional caption metadata.
         context_bbox: Image crop in page coordinates.
         caption_text: Assigned title or None.
-        document: Original document, or None for standalone page processing.
+        document: Original document containing the page.
     """
     return select_entity_contexts(page, [(source_region, context_bbox, caption_text)], document)[0]
+
+
+def _face_evidence_record(mention, page, sources, provenance, cluster=None):
+    """Reuse the mention serializer and omit document positions from face requests.
+
+    Args:
+        mention: Original mention supplying OCR and proposed person data.
+        page: Original page containing the mention.
+        sources: Resolved span/line pairs for the mention.
+        provenance: Evidence category selected for the face request.
+        cluster: Optional owning cluster.
+    """
+    record = mention.to_evidence_record(page, None, sources, provenance, cluster)
+    del record['page_index']
+    for span in record['source_spans']:
+        del span['page_index']
+    return record
 
 
 def _off_page_entities(page, document, membership, occurrences):
@@ -35,19 +53,17 @@ def _off_page_entities(page, document, membership, occurrences):
 
     Args:
         page: Current page excluded from document evidence.
-        document: Original document, or None for standalone processing.
+        document: Original document containing the page.
         membership: First owning cluster keyed by mention identity.
         occurrences: Current page's resolved original mentions.
     """
-    if document is None:
-        return []
     result = []
     on_page = {id(membership[id(m)]) for m, _ in occurrences if id(m) in membership}
     seen, groups = set(), {}
-    for pi, other_page in enumerate(document.page_layouts):
+    for other_page in document.page_layouts:
         if other_page is page:
             continue
-        _, other_occurrences = other_page.resolve_text_entities(pi)
+        _, other_occurrences = other_page.resolve_text_entities()
         for mention, sources in other_occurrences:
             if id(mention) in seen:
                 continue
@@ -55,7 +71,7 @@ def _off_page_entities(page, document, membership, occurrences):
             cluster = membership.get(id(mention))
             if cluster is not None and id(cluster) in on_page:
                 continue
-            record = mention.to_evidence_record(other_page, pi, sources, 'document')
+            record = _face_evidence_record(mention, other_page, sources, 'document')
             if cluster is None:
                 result.append(record)
             else:
@@ -71,13 +87,13 @@ def _off_page_entities(page, document, membership, occurrences):
     return result
 
 
-def select_entity_contexts(page, selections, document=None):
+def select_entity_contexts(page, selections, document: PeopleGatorDocument):
     """Prepare independent face payloads, reusing invariant sources within this call.
 
     Args:
         page: Original page containing the requests.
         selections: Ordered (source region, crop bounds, caption text) tuples.
-        document: Original document, or None for standalone page processing.
+        document: Original document containing the page.
 
     Returns:
         Ordered independent payloads. Caption-only requests do not resolve other
@@ -85,9 +101,8 @@ def select_entity_contexts(page, selections, document=None):
     """
     if not selections:
         return []
-    page_index = next(i for i, p in enumerate(document.page_layouts) if p is page) if document is not None else None
-    page_index, occurrences = page.resolve_text_entities(page_index)
-    membership = document.text_entity_membership() if document is not None else {}
+    _, occurrences = page.resolve_text_entities()
+    membership = document.text_entity_membership()
     captions_by_source, selected = {}, {}
     document_entities = None
     results = []
@@ -101,15 +116,15 @@ def select_entity_contexts(page, selections, document=None):
             captions_by_source[caption_key] = caption_mentions(page, source_region, caption_text, occurrences)
         captions = captions_by_source[caption_key]
         result = {key: [] for key in ('caption_entities', 'surrounding_entities', 'page_entities', 'document_entities')}
-        result['caption_entities'] = [m.to_evidence_record(page, page_index, sources, 'caption', membership.get(id(m)))
+        result['caption_entities'] = [_face_evidence_record(m, page, sources, 'caption', membership.get(id(m)))
                                       for m, sources in captions]
         if not captions:
             crop = box(*context_bbox)
             for mention, sources in occurrences:
                 cluster = membership.get(id(mention))
-                result['page_entities'].append(mention.to_evidence_record(page, page_index, sources, 'page', cluster))
+                result['page_entities'].append(_face_evidence_record(mention, page, sources, 'page', cluster))
                 if any(Polygon(line.polygon).intersection(crop).area > 0 for _, line in sources):
-                    result['surrounding_entities'].append(mention.to_evidence_record(page, page_index, sources, 'surrounding', cluster))
+                    result['surrounding_entities'].append(_face_evidence_record(mention, page, sources, 'surrounding', cluster))
             if document_entities is None:
                 document_entities = _off_page_entities(page, document, membership, occurrences)
             result['document_entities'] = deepcopy(document_entities)
@@ -238,7 +253,7 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
         self.vertical_offset = self.config.getint("vertical_offset", 0)
         self.horizontal_offset = self.config.getint("horizontal_offset", 0)
 
-    def process_document(self, document):
+    def process_document(self, document: PeopleGatorDocument) -> PeopleGatorDocument:
         """Process the document with the configured engine and return it.
 
         Args:
@@ -252,13 +267,13 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
 
         return document
 
-    def process_page(self, page_image, page_layout, document=None):
-        """Request one prediction per face and apply names to the page.
+    def process_page(self, page_image, page_layout, document: PeopleGatorDocument):
+        """Request one prediction per face as part of document processing.
 
         Args:
             page_image: Page image array in page-layout coordinates.
             page_layout: Page layout supplying regions, OCR, or source references.
-            document: Original document for cross-page evidence, or None for page-only use.
+            document: Original document for cross-page evidence.
 
         Returns:
             The page layout after in-place processing.
@@ -288,13 +303,13 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
 
         return page_layout
 
-    def prepare_face_data(self, page_image, page_layout, document=None) -> list[FaceAssignmentData]:
+    def prepare_face_data(self, page_image, page_layout, document: PeopleGatorDocument) -> list[FaceAssignmentData]:
         """Build face request data from crops, relative coordinates, OCR, and captions.
 
         Args:
             page_image: Page image array in page-layout coordinates.
             page_layout: Page layout supplying regions, OCR, or source references.
-            document: Original document for cross-page evidence, or None for page-only use.
+            document: Original document for cross-page evidence.
 
         Returns:
             Request objects in face or source-region order.
@@ -440,7 +455,7 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
 
         self.processing_mode = ProcessingMode.from_string(self.config.get("processing_mode", "sequential"))
 
-    def process_document(self, document):
+    def process_document(self, document: PeopleGatorDocument) -> PeopleGatorDocument:
         """Process the document with the configured engine and return it.
 
         Args:
@@ -451,14 +466,14 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
         """
         logger.debug("Document %s: batch assignment mode=%s", document.id, self.processing_mode.name)
         if self.processing_mode == ProcessingMode.DOCUMENT_PARALLEL:
-            self.process_document_parallel(document)
+            self._process_document_parallel(document)
         else:
             for page_image, page_layout in document.pages_iterator():
                 self.process_page(page_image, page_layout, document=document)
 
         return document
 
-    def process_document_parallel(self, document):
+    def _process_document_parallel(self, document: PeopleGatorDocument):
         """Assign source-region batches across the document using a process pool.
 
         Args:
@@ -495,13 +510,13 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
         for face_item, result in zip(face_data, results):
             face_item.result = result
 
-    def process_page(self, page_image, page_layout, document=None):
-        """Process one page in place and return its layout.
+    def process_page(self, page_image, page_layout, document: PeopleGatorDocument):
+        """Process one page in place as part of document processing.
 
         Args:
             page_image: Page image array in page-layout coordinates.
             page_layout: Page layout supplying regions, OCR, or source references.
-            document: Original document for cross-page evidence, or None for page-only use.
+            document: Original document for cross-page evidence.
 
         Returns:
             The page layout after in-place processing.
@@ -530,13 +545,13 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
 
         return page_layout
 
-    def prepare_face_data(self, page_image, page_layout, document=None) -> list[BatchFaceAssignmentData]:
+    def prepare_face_data(self, page_image, page_layout, document: PeopleGatorDocument) -> list[BatchFaceAssignmentData]:
         """Build face request data from crops, relative coordinates, OCR, and captions.
 
         Args:
             page_image: Page image array in page-layout coordinates.
             page_layout: Page layout supplying regions, OCR, or source references.
-            document: Original document for cross-page evidence, or None for page-only use.
+            document: Original document for cross-page evidence.
 
         Returns:
             Request objects in face or source-region order.

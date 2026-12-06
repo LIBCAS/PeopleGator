@@ -73,9 +73,13 @@ DocumentParser
 ```
 
 The parser orchestrates import, ordered engine execution, checkpoint boundaries
-and export. Each engine receives the existing document, performs its own
-processing and returns the document for the next stage. Engine-specific decisions,
-evidence selection and final prompt construction belong to that engine's module;
+and export. Every document-processing engine has one external processing
+entry point, `process_document(self, document: PeopleGatorDocument) -> PeopleGatorDocument`.
+The engine receives the original document, which may contain a single page,
+and returns the document for the next stage. Engines may process pages
+internally and pass the original document to operations that use cross-page
+context. Engine-specific decisions, evidence selection and final prompt
+construction belong to that engine's module;
 shared LLM infrastructure handles common template, request and response
 operations, not specialized processing decisions.
 

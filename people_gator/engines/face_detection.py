@@ -3,7 +3,7 @@ import numpy as np
 
 from ultralytics import YOLO
 
-from people_gator.core.layout import (PeopleGatorFaceRegionLayout, PeopleGatorFaceMetadata, Position,
+from people_gator.core.layout import (PeopleGatorDocument, PeopleGatorFaceRegionLayout, PeopleGatorFaceMetadata, Position,
                                       PeopleGatorPageIdentity, PeopleGatorIdentity, get_next_mods_id,
                                       get_next_region_id)
 from people_gator.core.utils import compose_path, config_get_list
@@ -37,7 +37,7 @@ class FaceDetectionYoloEngine(DocumentProcessingEngine):
 
         self.uuid_service = UuidService()
 
-    def process_document(self, document):
+    def process_document(self, document: PeopleGatorDocument) -> PeopleGatorDocument:
         """Process the document with the configured engine and return it.
 
         Args:
@@ -52,7 +52,7 @@ class FaceDetectionYoloEngine(DocumentProcessingEngine):
         return document
 
     def process_page(self, page_image, page_layout):
-        """Process one page in place and return its layout.
+        """Process one page in place as part of document processing.
 
         Args:
             page_image: Page image array in page-layout coordinates.
