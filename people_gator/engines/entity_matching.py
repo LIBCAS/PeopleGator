@@ -249,10 +249,11 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                     units.remove(unit)
         # Preserve source order even when several explicit reference groups join.
         cluster_order = {id(c): i for i, c in enumerate(clusters)}
-        face_order = {id(face): order for order, face in enumerate(document.faces)}
+        # Caption reconciliation can append an earlier face to a later unit.
+        face_order = {face: order for order, face in enumerate(document.faces)}
         for unit in units:
             unit.clusters.sort(key=lambda c: cluster_order[id(c)])
-            unit.faces.sort(key=lambda pair: face_order[id(pair[1])])
+            unit.faces.sort(key=lambda pair: face_order[pair[1]])
         return sorted(units, key=lambda u: u.order)
 
     def process_document(self, document: PeopleGatorDocument) -> PeopleGatorDocument:

@@ -1,7 +1,6 @@
 """Read-only JSON inspection of trusted local checkpoints."""
 
 import argparse
-from dataclasses import asdict
 import json
 from pathlib import Path
 
@@ -56,7 +55,7 @@ def inspect_checkpoint(path, details=('ocr', 'regions', 'entities')):
               'summary': document_summary(document), 'document': {'id': document.id, 'name': document.name,
               'library': document.library}, 'pages': []}
     mentions = {id(mention): index for index, mention in enumerate(document.text_entities)}
-    for page_index, page in enumerate(document.page_layouts):
+    for page in document.page_layouts:
         record = {'id': page.id, 'page_size': _coordinates(page.page_size)}
         if 'ocr' in details:
             record['ocr'] = [{'region_id': region.id, 'line_id': line.id, 'text': line.transcription,
@@ -92,10 +91,11 @@ def inspect_checkpoint(path, details=('ocr', 'regions', 'entities')):
             record['mentions'] = []
             for mention in page.text_entities:
                 identity = mention.page_identity.identity if mention.page_identity is not None else None
-                sources = mention.resolve_sources(page, page_index)
+                sources = mention.validated_spans(page)
                 record['mentions'].append({'index': mentions[id(mention)], 'name': mention.name, 'text': mention.context,
                     'proposed_name': mention.proposed_name, 'description': mention.description,
-                    'source_spans': [asdict(span) for span, _ in sources],
+                    'source_spans': [dict(line_id=line.id, start=start, end=end)
+                                     for line, start, end in sources],
                     'entity_id': identity.peoplegator_id if identity is not None else None})
         result['pages'].append(record)
     if 'entities' in details:

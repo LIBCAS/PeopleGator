@@ -5,7 +5,6 @@ import json
 import numpy as np
 from collections.abc import Iterable
 
-from functools import partial
 from lxml import etree as ET
 from typing import Tuple
 
@@ -15,7 +14,6 @@ from anno_page.core.metadata import BaseMetadata as AnnoPageBaseMetadata
 from anno_page.core.utils import find_or_create_tags_element, get_root_element, find_or_create_element
 from anno_page.enums import Language
 
-from people_gator.text import SourceLine, SourceSpan
 from people_gator import globals
 from people_gator.core.utils import load_image, find_source_region_by_bounding_box
 from people_gator.core.services import DateTimeService
@@ -833,33 +831,27 @@ class PeopleGatorTextEntityMention:
         self.proposed_name = proposed_name
         self.description = description
 
-    def resolve_sources(self, page, page_index):
-        """Derive source addresses for this occurrence's original OCR lines.
+    def validated_spans(self, page):
+        """Return validated original OCR spans for this occurrence.
 
         Args:
             page: Original page containing this mention.
-            page_index: Current document position, or None for unknown provenance.
 
         Returns:
-            Ordered span/line pairs, or an empty list for an invalid occurrence.
+            Ordered (line, start, end) tuples, or an empty list for an invalid occurrence.
         """
-        resolved = []
+        validated = []
         for part in self.spans:
             if not isinstance(part, (tuple, list)) or len(part) != 3:
                 return []
             line, start, end = part
-            source = next((
-                SourceLine(page_index, page.id, region_index, region.id, line_index, line.id)
-                for region_index, region in enumerate(page.regions)
-                for line_index, candidate in enumerate(region.lines)
-                if candidate is line
-            ), None)
-            if (source is None or not isinstance(line.transcription, str)
+            if (not any(candidate is line for region in page.regions for candidate in region.lines)
+                    or not isinstance(line.transcription, str)
                     or type(start) is not int or type(end) is not int
                     or not 0 <= start < end <= len(line.transcription)):
                 return []
-            resolved.append((SourceSpan(source, start, end), line))
-        return resolved
+            validated.append((line, start, end))
+        return validated
 
     def to_evidence_record(self, provenance, cluster=None):
         """Serialize mention evidence and optional provisional cluster metadata.
@@ -926,57 +918,37 @@ class PeopleGatorPageLayout(AnnoPagePageLayout):
             self.sort_regions_by_reading_order()
 
     def to_pagexml_string(self, creator='Pero OCR', validate_id=False,
-                          version=PAGEVersion.PAGE_2019_07_15, *, page_index=None):
+                          version=PAGEVersion.PAGE_2019_07_15):
         """Serialize PAGE XML through the native writer and the line metadata hook.
 
         Args:
             creator: Software creator recorded by the native writer.
             validate_id: Whether to apply the native ID prefix.
             version: PAGE version to write. Text annotations use PAGE 2019 only.
-            page_index: Authoritative document index, or None for a standalone page.
         """
         if version != PAGEVersion.PAGE_2019_07_15:
             return super().to_pagexml_string(creator, validate_id, version)
 
         # Checkpoints created before PAGE text annotations have no registered write hook.
-        postprocess = partial(pagexml_postprocess_lines, page_index=page_index)
-        self.to_pagexml_regions_ended += postprocess
+        self.to_pagexml_regions_ended += pagexml_postprocess_lines
         try:
             return super().to_pagexml_string(creator, validate_id, version)
         finally:
-            self.to_pagexml_regions_ended -= postprocess
-
-    def to_pagexml(self, file_name, creator='Pero OCR', validate_id=False,
-                   version=PAGEVersion.PAGE_2019_07_15, *, page_index=None):
-        """Write PAGE XML with the document index available for resolving spans.
-
-        Args:
-            file_name: Output path.
-            creator: Software creator recorded by the native writer.
-            validate_id: Whether to apply the native ID prefix.
-            version: PAGE version to write.
-            page_index: Authoritative document index, or None for a standalone page.
-        """
-        xml = self.to_pagexml_string(creator, validate_id, version, page_index=page_index)
-        with open(file_name, "w", encoding="utf-8") as file:
-            file.write(xml)
+            self.to_pagexml_regions_ended -= pagexml_postprocess_lines
 
     @property
     def faces(self):
         """Return the face regions in layout order."""
         return [region for region in self.regions if isinstance(region, PeopleGatorFaceRegionLayout)]
 
-    def resolve_text_entities(self, page_index=None):
+    def resolve_text_entities(self):
         """Resolve each unique original occurrence on the page.
 
-        Args:
-            page_index: Current document position, or None for unknown provenance.
-
         Returns:
-            Ordered mention/source pairs.
+            Ordered mention/span-list pairs.
         """
         mentions = {id(mention): mention for mention in self.text_entities}
-        return [(mention, mention.resolve_sources(self, page_index))
+        return [(mention, mention.validated_spans(self))
                 for mention in mentions.values()]
 
     def to_app_dict(self):
@@ -1425,9 +1397,9 @@ class PeopleGatorDocument:
         """
         if self.page_layouts:
             self.distribute_text_entity_identities()
-            for index, page_layout in enumerate(self.page_layouts):
+            for page_layout in self.page_layouts:
                 output_path = os.path.join(output_dir, f"{page_layout.id}.xml")
-                page_layout.to_pagexml(output_path, page_index=index)
+                page_layout.to_pagexml(output_path)
                 logger.debug("Document %s: wrote PAGE page %s", self.id, page_layout.id)
 
     def build_text_entity_clusters(self, drop_mentions_identities=False, create_clusters_without_identity=False):
@@ -1716,13 +1688,12 @@ def pagexml_validate_mention_identity(data):
         raise ValueError("Invalid PAGE mention identity authority mapping")
 
 
-def pagexml_postprocess_lines(page_layout, page, page_index):
+def pagexml_postprocess_lines(page_layout, page):
     """Update the text mention member of native PAGE line attributes.
 
     Args:
         page_layout: Layout and current text mentions being written.
         page: XML Page element supplied by the writer hook.
-        page_index: Authoritative document index, or None for a standalone page.
     """
     # Pair in writer order, so native changes to XML IDs do not affect the match.
     text_regions = (region for region in page_layout.regions
@@ -1744,19 +1715,19 @@ def pagexml_postprocess_lines(page_layout, page, page_index):
         custom_by_line[line] = custom
 
     fragments = {}
-    occurrences = page_layout.resolve_text_entities(page_index)
+    occurrences = page_layout.resolve_text_entities()
     for number, (mention, sources) in enumerate(occurrences, start=1):
-        if not sources or any(line not in elements for _, line in sources):
+        if not sources or any(line not in elements for line, _, _ in sources):
             logger.warning("PAGE %s: skipping text mention with invalid source mapping", page_layout.id)
             continue
-        if any(line not in custom_by_line for _, line in sources):
+        if any(line not in custom_by_line for line, _, _ in sources):
             continue
 
         identity = mention.page_identity.to_dict() if mention.page_identity is not None else None
         part_count = len(sources)
-        for part, (span, line) in enumerate(sources):
+        for part, (line, start, end) in enumerate(sources):
             entry = dict(mention_id=f"text_mention_{number:03}", type="person", name=mention.name,
-                         start=span.start, end=span.end, page_identity=identity)
+                         start=start, end=end, page_identity=identity)
             if part_count > 1:
                 entry.update(part=part, part_count=part_count)
             fragments.setdefault(line, []).append(entry)

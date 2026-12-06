@@ -103,9 +103,9 @@ def test_caption_association_returns_original_objects_and_resolved_spans():
     associated = caption_mentions(p, source(), 'Straße', occurrences)
     assert associated[0][1] is occurrences[0][1]
     assert associated[0][0] is original
-    span, source_line = associated[0][1][0]
+    source_line, start, end = associated[0][1][0]
     assert source_line is p.regions[0].lines[0]
-    assert (span.start, span.end) == (0, len(source_line.transcription))
+    assert (start, end) == (0, len(source_line.transcription))
 
 
 def test_fallback_only_resolves_local_occurrences(monkeypatch):
@@ -117,8 +117,8 @@ def test_fallback_only_resolves_local_occurrences(monkeypatch):
     doc = PeopleGatorDocument(page_layouts=[p, q, r], text_entity_clusters=[cluster])
     spies = []
     for m in [a, b, c, d]:
-        spy = Mock(wraps=m.resolve_sources)
-        monkeypatch.setattr(m, 'resolve_sources', spy)
+        spy = Mock(wraps=m.validated_spans)
+        monkeypatch.setattr(m, 'validated_spans', spy)
         spies.append(spy)
     result = select_entity_context(p, source('No title match'), (0, 0, 50, 50), 'No title match', doc)
     assert names(result['surrounding_entities']) == ['Local']
@@ -330,7 +330,7 @@ def test_caption_mapping_uses_page_local_ocr_without_artificial_chunk(monkeypatc
     from people_gator.core import utils
     p = page(line('Alice'))
     original = mention(p)
-    occurrences = [(original, original.resolve_sources(p, None))]
+    occurrences = [(original, original.validated_spans(p))]
     builder = Mock(wraps=utils.page_text)
     monkeypatch.setattr(utils, 'page_text', builder)
     monkeypatch.setattr(utils, 'TextChunk', Mock(side_effect=AssertionError('artificial chunk')), raising=False)

@@ -329,6 +329,23 @@ def test_caption_support_reconciles_named_face_and_cluster(engine):
     engine.db_api_service.create_entity.assert_called_once()
 
 
+def test_caption_merge_preserves_face_evidence_in_document_order(engine):
+    doc, cluster, first_face = caption_document()
+    cluster.identity = identity()
+    later_page, _, later_source = caption_page('A second portrait')
+    later_page.id = 'later'
+    doc.page_layouts.append(later_page)
+    later_face = face(later_page, person=cluster.identity, source=later_source)
+
+    engine.process_document(doc)
+
+    evidence = engine.llm_prompter.call_args.kwargs['data']['context']
+    assert evidence['captions'] == ['Karel Čapek, Czech writer.', 'A second portrait']
+    assert first_face.face_metadata.page_identity.identity.peoplegator_id == 'created'
+    assert later_face.face_metadata.page_identity.identity.peoplegator_id == 'created'
+    engine.db_api_service.create_entity.assert_called_once()
+
+
 @pytest.mark.parametrize('with_face', [False, True], ids=['text-only', 'caption-reconciled'])
 def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch):
     from people_gator.core.document_parser import engine_factory

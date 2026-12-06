@@ -107,7 +107,7 @@ def select_entity_contexts(page, selections, document: PeopleGatorDocument):
             for mention, sources in occurrences:
                 cluster = membership.get(id(mention))
                 result['page_entities'].append(mention.to_evidence_record('page', cluster))
-                if any(Polygon(line.polygon).intersection(crop).area > 0 for _, line in sources):
+                if any(Polygon(line.polygon).intersection(crop).area > 0 for line, _, _ in sources):
                     result['surrounding_entities'].append(mention.to_evidence_record('surrounding', cluster))
             if document_entities is None:
                 document_entities = _off_page_entities(page, document, membership, occurrences)

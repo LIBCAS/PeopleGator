@@ -745,17 +745,16 @@ The directory must contain readable, valid XML pages in the selected format.
 Pages load as one `PeopleGatorDocument`. The optional `--input-metadata-path`
 uses the same [metadata contract](#document-metadata-and-page-order) as the
 processing CLI. JSON and stdout group mentions by original source page, ordered by
-the document's `page_layouts` list. **Every input page is represented**, including
-pages with zero detections. Page IDs can be absent or repeated: the zero-based
-`page_index` disambiguates them. Each page's mentions and each mention's source
-spans retain their existing order and original OCR provenance. Repeated runs
-with the same page order and model results produce the same JSON.
+the document's `page_layouts` list. Every input page has a separate group,
+including pages that share an ID and pages with zero detections. Mentions and
+their source spans retain their original order. Repeated runs with the same page
+order and model results produce the same JSON.
 
-Without `--output-path`, stdout prints the total mention count, then a header
-for each page (ID, index and per-page count), followed by its mentions and
-region/line IDs, indices and half-open offsets. If **no** page has any mentions,
-stdout also prints `No text entity mentions detected.` and retains the zero-count
-page headers. For a document with no input pages, only that message is printed.
+Without `--output-path`, stdout prints the total mention count, then the ID and
+count for each page, followed by its mentions with line IDs and half-open offsets.
+If no page has any mentions, stdout also prints `No text entity mentions detected.`
+and retains the zero-count page headers. For a document with no pages, stdout
+prints only that message.
 
 With `--output-path`, missing parent directories are created and the complete
 UTF-8 JSON file is written via a temporary sibling and atomic replacement.
@@ -769,22 +768,15 @@ run remains intact on failure; the exit status identifies whether this run succe
 The diagnostic JSON contract is **page-grouped**.
 
 The top-level `document_id` comes from metadata when supplied and is otherwise
-null. `pages` is an array of objects with `page_id`,
-`page_index`, and `mentions`. A document with no pages has `"pages": []`;
-a page with no detections has `"mentions": []`. Duplicate or missing page
-IDs are legal, so identify a source page by its `page_index` as well as its
-ID. The former flat, top-level `mentions` field is no longer emitted.
+null. Each object in the `pages` array has the original `page_id` and
+`mentions`. A document with no pages has `"pages": []`. A page with no detections
+has `"mentions": []`.
 
-Within each page, `name` and `context` are exact source evidence;
+Within each page, `name` and `context` are exact source evidence.
 `proposed_name` and `description` are nullable detection metadata. Each
-ordered `source_spans` element retains original page/region/line IDs (which
-may be missing/repeated), original zero-based list indices, and half-open
-`start`/`end` offsets in the OCR line transcription. Synthetic newlines
-have no span. Span-level page fields remain for complete standalone provenance
-even though mentions are grouped under their source page. Layout objects,
-chunk IDs, prompts, credentials and app identities are excluded. This is an
-inspection interface, not ALTO/PAGE annotation export, database persistence or
-document clustering.
+`source_spans` entry contains the original OCR `line_id` and half-open
+`start`/`end` transcription offsets. A line ID can be null or repeated.
+Synthetic newlines have no span. This output is for inspection.
 
 The diagnostic CLI accepts `--logging-level DEBUG|INFO|WARNING|ERROR` (default
 `INFO`), matching the main processing CLI. For example, append
@@ -1005,7 +997,7 @@ When AnnoPage supplies `caption_lines_metadata`, only references to original OCR
 caption view from **only those lines**, in the existing OCR reading order, joined
 by synthetic newlines. Unrelated intervening article lines are excluded, and
 reference-list order or duplicate references cannot reorder or duplicate source
-text. Region/line indices and original character offsets remain unchanged.
+text. The mappings retain the original lines and transcription offsets.
 Locate the assigned title uniquely in that reconstructed view using the same
 whitespace/dehyphenation comparison and character mappings. Every mention span
 must lie completely inside that title occurrence, including single-line and multiline

@@ -21,46 +21,6 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class SourceLine:
-    """Document-local OCR address; indices refer to original layout lists.
-
-    IDs are retained verbatim, including None. Indices disambiguate missing or
-    repeated IDs at every level. Keys are meaningful within one source document.
-    """
-
-    page_index: int | None
-    page_id: str | None
-    region_index: int
-    region_id: str | None
-    line_index: int
-    line_id: str | None
-
-
-@dataclass(frozen=True)
-class SourceSpan:
-    """Canonical occurrence key: source address and half-open OCR offsets."""
-
-    source: SourceLine
-    start: int
-    end: int
-
-    def to_dict(self, *, include_page_index: bool = True):
-        """Return the flat OCR address and half-open offsets used in evidence.
-
-        Args:
-            include_page_index: Include the document page position in the address.
-        """
-        source = self.source
-        record = {}
-        if include_page_index:
-            record['page_index'] = source.page_index
-        record.update(page_id=source.page_id, region_index=source.region_index,
-                      region_id=source.region_id, line_index=source.line_index,
-                      line_id=source.line_id, start=self.start, end=self.end)
-        return record
-
-
-@dataclass(frozen=True)
 class ChunkMapping:
     """Half-open chunk interval mapped to OCR, or a synthetic separator.
 

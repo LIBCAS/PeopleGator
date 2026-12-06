@@ -3,8 +3,6 @@
 from .chunking import (
     ChunkMapping,
     LineAwareTextChunker,
-    SourceLine,
-    SourceSpan,
     TextChunk,
     TextChunkCollection,
     TextChunker,
@@ -12,6 +10,6 @@ from .chunking import (
 )
 
 __all__ = [
-    "ChunkMapping", "LineAwareTextChunker", "SourceLine", "SourceSpan",
+    "ChunkMapping", "LineAwareTextChunker",
     "TextChunk", "TextChunkCollection", "TextChunker", "text_chunker_factory",
 ]

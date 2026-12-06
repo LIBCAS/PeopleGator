@@ -132,14 +132,15 @@ def detection_result(document):
         document: Detector-updated document; no layout objects are serialized.
     """
     pages = []
-    for page_index, page in enumerate(document.page_layouts):
+    for page in document.page_layouts:
         mentions = []
         for mention in page.text_entities:
-            sources = mention.resolve_sources(page, page_index)
+            sources = mention.validated_spans(page)
             mentions.append({'name': mention.name, 'proposed_name': mention.proposed_name,
                              'description': mention.description, 'context': mention.context,
-                             'source_spans': [span.to_dict() for span, _ in sources]})
-        pages.append({'page_id': page.id, 'page_index': page_index, 'mentions': mentions})
+                             'source_spans': [dict(line_id=line.id, start=start, end=end)
+                                              for line, start, end in sources]})
+        pages.append({'page_id': page.id, 'mentions': mentions})
     return {'document_id': document.id, 'pages': pages}
 
 
@@ -156,12 +157,11 @@ def readable_result(result):
     if not total:
         lines.append('No text entity mentions detected.')
     for page in result['pages']:
-        lines.append(f"Page {page['page_id']!r} [{page['page_index']}]: {len(page['mentions'])} mention(s)")
+        lines.append(f"Page {page['page_id']!r}: {len(page['mentions'])} mention(s)")
         for mention in page['mentions']:
             name = json.dumps(mention['name'], ensure_ascii=False)
-            locations = [f"region {s['region_id']!r} [{s['region_index']}], "
-                         f"line {s['line_id']!r} [{s['line_index']}] "
-                         f"chars [{s['start']}, {s['end']})" for s in mention['source_spans']]
+            locations = [f"line {s['line_id']!r} chars [{s['start']}, {s['end']})"
+                         for s in mention['source_spans']]
             lines.append(f"- {name}: " + '; '.join(locations))
     return '\n'.join(lines) + '\n'
 

@@ -315,7 +315,7 @@ def test_post_load_callback_matches_existing_regions_and_lines_by_id(annotated_p
 
     first, second, multiline = page.text_entities
     assert first.spans[0][0] is second.spans[0][0] is existing_lines['l1']
-    (_, first_part), (_, second_part) = multiline.resolve_sources(page, 0)
+    (first_part, _, _), (second_part, _, _) = multiline.validated_spans(page)
     assert first_part is existing_lines['l3']
     assert second_part is existing_lines['l2']
 
@@ -517,8 +517,7 @@ def test_document_reload_derives_multiline_addresses_from_page_position_and_id(a
     for index, page in enumerate(doc.page_layouts):
         multiline = next(mention for mention in page.text_entities if len(mention.spans) == 2)
         assert multiline.spans == [(page.regions[0].lines[2], 7, 10), (page.regions[0].lines[1], 0, 5)]
-        assert {(span.source.page_index, span.source.page_id)
-                for span, _ in multiline.resolve_sources(page, index)} == {(index, page.id)}
+        assert multiline.validated_spans(page) == multiline.spans
         wrong_page = doc.page_layouts[1 - index]
         page.text_entities.append(PeopleGatorTextEntityMention(
             'Wrong page', '', [(wrong_page.regions[0].lines[2], 7, 10)]))
@@ -549,8 +548,8 @@ def test_checkpoint_resume_keeps_page_order_and_loaded_sources(annotated_page, t
     metadata = tmp_path / 'metadata.json'
     metadata.write_text('{"page_order": ["z", "a"]}', encoding='utf-8')
     doc = PeopleGatorDocument(page_xmls_dir=xml_dir, metadata_path=metadata)
-    expected_spans = [[span for span, _ in mention.resolve_sources(page, index)]
-                      for index, page in enumerate(doc.page_layouts) for mention in page.text_entities]
+    expected_spans = [[(line.id, start, end) for line, start, end in mention.validated_spans(page)]
+                      for page in doc.page_layouts for mention in page.text_entities]
     if legacy:
         del doc.page_order
 
@@ -565,11 +564,11 @@ def test_checkpoint_resume_keeps_page_order_and_loaded_sources(annotated_page, t
         assert restored.page_order == ['z', 'a']
     assert [page.id for page in restored.page_layouts] == ['last-file', 'first-file']
     restored_spans = []
-    for index, page in enumerate(restored.page_layouts):
+    for page in restored.page_layouts:
         for mention in page.text_entities:
-            sources = mention.resolve_sources(page, index)
+            sources = mention.validated_spans(page)
             assert len(sources) == len(mention.spans)
-            for span, line in sources:
-                assert line is page.regions[span.source.region_index].lines[span.source.line_index]
-            restored_spans.append([span for span, _ in sources])
+            for line, _, _ in sources:
+                assert line is next(candidate for candidate in page.lines_iterator() if candidate.id == line.id)
+            restored_spans.append([(line.id, start, end) for line, start, end in sources])
     assert restored_spans == expected_spans

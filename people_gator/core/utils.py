@@ -222,9 +222,9 @@ def caption_mentions(page, source_region, caption, occurrences):
     for mention, sources in occurrences:
         if caption_lines or located:
             associated = bool(sources) and all(any(
-                line is caption_line and caption_start <= span.start < span.end <= caption_end
+                line is caption_line and caption_start <= start < end <= caption_end
                 for caption_line, caption_start, caption_end in caption_spans)
-                for span, line in sources)
+                for line, start, end in sources)
         else:
             mapped = bool(mention.spans)
             evidence = _comparison(mention.context) if isinstance(mention.context, str) else ''
