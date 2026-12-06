@@ -89,7 +89,7 @@ def test_missing_graphical_metadata_has_no_assigned_caption(kind):
     }[kind]
     p = page(line('Alice Smith'))
     original = mention(p)
-    _, occurrences = p.resolve_text_entities(0)
+    occurrences = p.resolve_text_entities()
     assert assigned_caption(region) is None
     assert caption_mentions(p, region, None, occurrences) == []
     assert caption_mentions(p, region, 'Alice Smith', occurrences)[0][0] is original
@@ -99,7 +99,7 @@ def test_caption_association_returns_original_objects_and_resolved_spans():
     from people_gator.core.utils import caption_mentions
     p = page(line('Straße'))
     original = mention(p)
-    _, occurrences = p.resolve_text_entities(0)
+    occurrences = p.resolve_text_entities()
     associated = caption_mentions(p, source(), 'Straße', occurrences)
     assert associated[0][1] is occurrences[0][1]
     assert associated[0][0] is original
@@ -111,14 +111,13 @@ def test_caption_association_returns_original_objects_and_resolved_spans():
     assert match_mention('Straße', 'STRASSE', 'STRASSE') == (0, 6, 0, 6)
 
 
-@pytest.mark.parametrize('standalone', [False, True])
-def test_fallback_resolves_each_original_occurrence_once(monkeypatch, standalone):
+def test_fallback_resolves_each_original_occurrence_once(monkeypatch):
     from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityCluster
     from people_gator.engines.face_assignment import select_entity_context
     p, q, r = page(line('Local')), page(line('Alias'), line('Homonym')), page(line('Other alias'))
     a, b, c, d = mention(p), mention(q), mention(q, 1), mention(r)
     cluster = PeopleGatorTextEntityCluster([b, d], name='Person')
-    doc = None if standalone else PeopleGatorDocument(page_layouts=[p, q, r], text_entity_clusters=[cluster])
+    doc = PeopleGatorDocument(page_layouts=[p, q, r], text_entity_clusters=[cluster])
     spies = []
     for m in [a, b, c, d]:
         spy = Mock(wraps=m.resolve_sources)
@@ -126,10 +125,9 @@ def test_fallback_resolves_each_original_occurrence_once(monkeypatch, standalone
         spies.append(spy)
     result = select_entity_context(p, source('No title match'), (0, 0, 50, 50), 'No title match', doc)
     assert names(result['surrounding_entities']) == ['Local']
-    assert [spy.call_count for spy in spies] == ([1, 0, 0, 0] if standalone else [1, 1, 1, 1])
-    if not standalone:
-        assert names(result['document_entities']) == ['Person', 'Homonym']
-        assert [record['page_index'] for record in result['document_entities'][0]['sources']] == [1, 2]
+    assert [spy.call_count for spy in spies] == [1, 1, 1, 1]
+    assert names(result['document_entities']) == ['Person', 'Homonym']
+    assert names(result['document_entities'][0]['sources']) == ['Alias', 'Other alias']
 
 
 def test_caption_source_objects_override_same_names_and_titles():
@@ -143,9 +141,9 @@ def test_caption_source_objects_override_same_names_and_titles():
     assert names(result['caption_entities']) == ['Karel Čapek']
     record = result['caption_entities'][0]
     assert record == {
-        'provenance': 'caption', 'page_index': 0, 'page_id': p.id,
+        'provenance': 'caption', 'page_id': p.id,
         'name': a.name, 'context': a.context, 'proposed_name': a.proposed_name, 'description': a.description,
-        'source_spans': [{'page_index': 0, 'page_id': p.id, 'region_index': 0,
+        'source_spans': [{'page_id': p.id, 'region_index': 0,
                           'region_id': 'repeated-region', 'line_index': 0, 'line_id': 'repeated-line', 'start': 0, 'end': 11}],
         'cluster': {'name': 'Karel', 'short_description': 'writer', 'description': None, 'provisional': True}}
     assert all(result[k] == [] for k in ['surrounding_entities', 'page_entities', 'document_entities'])
@@ -165,7 +163,7 @@ def test_fallback_keeps_surrounding_whole_page_and_off_page_separate(title):
     assert names(result['surrounding_entities']) == [local.name]
     assert names(result['page_entities']) == [local.name, other.name]
     assert names(result['document_entities']) == [background.name]
-    assert result['document_entities'][0]['source_spans'][0]['page_index'] == 1
+    assert result['document_entities'][0]['source_spans'][0]['line_id'] == off.regions[0].lines[0].id
     assert result['page_entities'][1]['source_spans'][0]['line_index'] == 1
     assert result['surrounding_entities'][0]['provenance'] == 'surrounding'
     assert result['page_entities'][0]['provenance'] == 'page'
@@ -216,7 +214,7 @@ def test_cluster_filtering_membership_deduplication_and_unclustered_homonyms():
     records = select([p, q, r], clusters=[on_page, off_page])['document_entities']
     assert len(records) == 2
     assert records[0]['name'] == 'Person' and records[0]['aliases'] == ['Off', 'Other alias']
-    assert [s['page_index'] for s in records[0]['sources']] == [1, 2]
+    assert names(records[0]['sources']) == ['Off', 'Other alias']
     assert records[1]['name'] == d.name and 'sources' not in records[1]
     assert 'identity' not in json.dumps(records)
     unclustered = select([p, q, r])['document_entities']
@@ -279,26 +277,23 @@ def engine_document():
             p.regions.append(face)
     image = np.zeros((120, 120, 3), dtype=np.uint8)
     from people_gator.core.layout import PeopleGatorDocument
-    doc = PeopleGatorDocument(id='document', page_layouts=[p, q])
-    doc.pages_iterator = lambda: iter([(image, p), (image, q)])
+    doc = PeopleGatorDocument(id='document', page_layouts=[p, q], page_images={p.id: image})
     return doc, regions
 
 
 @pytest.mark.parametrize('mode', ['single', 'sequential'])
 @pytest.mark.parametrize('branch', ['caption', 'fallback', 'mixed'])
-@pytest.mark.parametrize('standalone', [False, True])
-def test_preparation_reuses_sources_and_selection_across_faces_and_images(tmp_path, monkeypatch, mode, branch, standalone):
+def test_preparation_reuses_sources_and_selection_across_faces_and_images(tmp_path, monkeypatch, mode, branch):
     from people_gator.engines import face_assignment as assignment
     doc, regions = engine_document()
     page, other = doc.page_layouts
     image = next(doc.pages_iterator())[0]
-    document = None if standalone else doc
     if branch != 'caption':
         regions[1].graphical_metadata.title = 'Unassigned title'
     if branch == 'fallback':
         regions[0].graphical_metadata.title = 'Unassigned title'
     expected = [assignment.select_entity_context(
-        page, src, src.get_polygon_bounding_box(), src.graphical_metadata.title, document) for src in regions]
+        page, src, src.get_polygon_bounding_box(), src.graphical_metadata.title, doc) for src in regions]
     local = Mock(wraps=page.resolve_text_entities)
     off_page = Mock(wraps=other.resolve_text_entities)
     membership = Mock(wraps=doc.text_entity_membership)
@@ -308,22 +303,22 @@ def test_preparation_reuses_sources_and_selection_across_faces_and_images(tmp_pa
     monkeypatch.setattr(doc, 'text_entity_membership', membership)
     monkeypatch.setattr(assignment, 'caption_mentions', captions)
     engine = make_engine(tmp_path, mode)
-    data = engine.prepare_face_data(image, page, document)
+    data = engine.prepare_face_data(image, page, doc)
     assert len(data) == (4 if mode == 'single' else 2)
     for i, item in enumerate(data):
         assert item.entity_context == expected[i // 2 if mode == 'single' else i]
     assert local.call_count == 1 and captions.call_count == 2
-    assert membership.call_count == (0 if standalone else 1)
-    assert off_page.call_count == (0 if standalone or branch == 'caption' else 1)
+    assert membership.call_count == 1
+    assert off_page.call_count == (0 if branch == 'caption' else 1)
     # Reusing a selection must not alias mutable records between requests.
     key = 'caption_entities' if branch != 'fallback' else 'page_entities'
     data[0].entity_context[key][0]['name'] = 'changed'
-    if branch == 'fallback' and not standalone:
+    if branch == 'fallback':
         data[0].entity_context['document_entities'][0]['name'] = 'changed off-page'
     for i, item in enumerate(data[1:], 1):
         assert item.entity_context == expected[i // 2 if mode == 'single' else i]
     page.text_entities[0].description = 'updated source description'
-    again = engine.prepare_face_data(image, page, document)
+    again = engine.prepare_face_data(image, page, doc)
     assert again[0].entity_context[key][0]['description'] == 'updated source description'
     assert local.call_count == 2  # Reuse ends at the preparation boundary.
 
@@ -342,17 +337,17 @@ def test_multi_selection_keeps_crop_specific_surrounding_evidence(monkeypatch):
 
 
 @pytest.mark.parametrize('page_index', [7, None])
-def test_caption_mapping_uses_known_or_unknown_provenance_without_artificial_chunk(monkeypatch, page_index):
+def test_caption_mapping_uses_page_local_ocr_without_artificial_chunk(monkeypatch, page_index):
     from people_gator.core import utils
     p = page(line('Alice'))
     original = mention(p)
-    index, occurrences = p.resolve_text_entities(page_index)
+    occurrences = [(original, original.resolve_sources(p, page_index))]
     builder = Mock(wraps=utils.page_text)
     monkeypatch.setattr(utils, 'page_text', builder)
     monkeypatch.setattr(utils, 'TextChunk', Mock(side_effect=AssertionError('artificial chunk')), raising=False)
     result = utils.caption_mentions(p, source(), 'Alice', occurrences)
     assert result[0][0] is original
-    assert builder.call_args.args[1] == index == page_index
+    assert builder.call_args.args[1] is None
 
 
 @pytest.mark.parametrize('with_cluster', [False, True])
@@ -362,11 +357,15 @@ def test_mention_evidence_serialization_is_shared_and_independent(with_cluster):
     original = mention(p)
     sources = original.resolve_sources(p, 7)
     cluster = PeopleGatorTextEntityCluster([original], name='Alice', short_description='writer') if with_cluster else None
-    first = original.to_evidence_record(p, 7, sources, 'caption', cluster)
-    second = original.to_evidence_record(p, 7, sources, 'text', cluster)
+    first = original.to_evidence_record(p, sources, 'caption', cluster, page_index=7)
+    second = original.to_evidence_record(p, sources, 'text', cluster, page_index=7)
     assert first == dict(second, provenance='caption')
     assert set(first) == {'provenance', 'page_index', 'page_id', 'name', 'context', 'proposed_name', 'description', 'source_spans'} | ({'cluster'} if with_cluster else set())
     assert first['source_spans'] == [sources[0][0].to_dict()]
+    face_record = original.to_evidence_record(p, sources, 'caption', cluster)
+    assert 'page_index' not in face_record
+    span, = face_record['source_spans']
+    assert span == {key: value for key, value in first['source_spans'][0].items() if key != 'page_index'}
     first['source_spans'][0]['start'] = 999
     if with_cluster:
         assert first['cluster'] == {'name': 'Alice', 'short_description': 'writer', 'description': None, 'provisional': True}
@@ -377,10 +376,18 @@ def test_mention_evidence_serialization_is_shared_and_independent(with_cluster):
 
 @pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
 @pytest.mark.parametrize('caption', [True, False])
-def test_all_engine_modes_exact_requests_and_null_preservation(tmp_path, mode, caption, caplog):
+@pytest.mark.parametrize('multipage', [False, True])
+def test_all_engine_modes_exact_requests_and_null_preservation(tmp_path, mode, caption, multipage, caplog):
+    from people_gator.core.layout import PeopleGatorTextEntityCluster
     from people_gator.engines.face_assignment import FaceAssignmentResult, BatchFaceAssignmentResult
     doc, sources = engine_document()
-    p = doc.page_layouts[0]
+    p, background = doc.page_layouts
+    if multipage:
+        doc.page_layouts = [background, p]
+        cluster = PeopleGatorTextEntityCluster(background.text_entities, name='Background cluster')
+        doc.text_entity_clusters.append(cluster)
+    else:
+        doc.page_layouts = [p]
     if not caption:
         for src in sources:
             src.graphical_metadata.title = 'Unnamed'
@@ -400,6 +407,7 @@ def test_all_engine_modes_exact_requests_and_null_preservation(tmp_path, mode, c
         for key in keys:
             actual, _ = json.JSONDecoder().raw_decode(text.split(key.upper() + ':\n', 1)[1].lstrip())
             assert actual == data[key]
+            assert '"page_index"' not in json.dumps(actual)
         content = request['input'][1]['content']
         from people_gator.engines.llm import encode_image_to_base64
         assert [item['image_url'] for item in content[1:]] == [encode_image_to_base64(image) for image in images]
@@ -428,8 +436,17 @@ def test_all_engine_modes_exact_requests_and_null_preservation(tmp_path, mode, c
             assert data['caption_entities'] == []
             assert names(data['surrounding_entities']) == [f'Caption {"AB"[source_index]}']
             assert names(data['page_entities']) == ['Caption A', 'Caption B', 'Article']
-            assert names(data['document_entities']) == ['Background']
-            assert data['document_entities'][0]['page_index'] == 1
+            if multipage:
+                assert names(data['document_entities']) == ['Background cluster']
+                record, = data['document_entities'][0]['sources']
+                assert record['name'] == 'Background'
+                assert record['source_spans'][0]['end'] == len('Background')
+            else:
+                assert data['document_entities'] == []
+        record, = data['caption_entities'] if caption else data['surrounding_entities']
+        span, = record['source_spans']
+        assert span['line_index'] == source_index
+        assert (span['start'], span['end']) == (0, len(record['name']))
         assert len(images) == (2 if mode == 'single' else 1)
         assert images[-1].shape == (70, 50, 3)
         if mode == 'single':
@@ -744,28 +761,26 @@ def test_real_document_parser_detection_clustering_then_face_context(tmp_path, m
     assert seen == [TextEntityDetectionResult] * 2 + [TextEntityClusteringResult] + [FaceAssignmentResult] * 2
     assert all(engine.process_document.call_args.args[0] is doc for engine in parser.engines)
     assert len(face_requests) == 2
-    for index, data in enumerate(face_requests):
+    for p, data in zip(doc.page_layouts, face_requests):
         record = data['caption_entities'][0]
         assert record['name'] == 'Čapek' and record['cluster']['name'] == 'Karel Čapek'
-        assert record['page_index'] == record['source_spans'][0]['page_index'] == index
+        assert record['page_id'] == record['source_spans'][0]['page_id'] == p.id
+        assert 'page_index' not in json.dumps(record)
         assert data['document_entities'] == []
     assert [region for p in doc.page_layouts for region in p.regions] == original_regions
     assert all(ln.transcription == text for ln, text in ocr)
     assert all(np.count_nonzero(image) == 0 for image in doc.page_images.values())
 
 
-def test_text_only_metadata_evidence_fallback_and_page_only_caller():
-    from people_gator.engines.face_assignment import select_entity_context
+def test_text_only_metadata_evidence_retains_multiline_ocr():
     p = page(line('Karel\nČapek'))
     mention(p)
     # Metadata may add wording absent from OCR; use complete source evidence,
     # never a canonical proposal, while retaining the original source spelling.
     src = source('Portrait of Karel Čapek.')
-    record = select_entity_context(p, src, (0, 0, 50, 50), src.graphical_metadata.title)['caption_entities'][0]
+    record = select([p], src)['caption_entities'][0]
     assert record['name'] == 'Karel\nČapek'
-    assert record['page_index'] is None
     span, = record['source_spans']
-    assert span['page_index'] is None
     assert (span['start'], span['end']) == (0, len(record['name']))
 
 
@@ -878,51 +893,6 @@ def test_usable_caption_references_do_not_borrow_another_lines_title():
 
 
 @pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
-@pytest.mark.parametrize('with_document', [False, True])
-@pytest.mark.parametrize('caption', [False, True])
-def test_later_page_preparation_and_processing_use_document_index_when_available(tmp_path, mode, with_document, caption):
-    from people_gator.engines.face_assignment import FaceAssignmentResult, BatchFaceAssignmentResult
-    doc, sources = engine_document()
-    p, other = doc.page_layouts
-    doc.page_layouts = [other, p]
-    if not caption:
-        for src in sources:
-            src.graphical_metadata.title = 'Unnamed'
-    document = doc if with_document else None
-    expected_index = 1 if with_document else None
-    image, _ = next(doc.pages_iterator())
-    engine = make_engine(tmp_path, mode)
-    before = [mention_fields(m) for m in p.text_entities]
-    prepared = engine.prepare_face_data(image, p, document=document)
-    requests = []
-
-    def predict(data, images, response_model, interactions=None):
-        requests.append(data)
-        return FaceAssignmentResult(name_in_text=None, name_normalized=None) if mode == 'single' else BatchFaceAssignmentResult(faces=[])
-
-    engine.llm_prompter = Mock(side_effect=predict)
-    engine.llm_prompter.process.side_effect = predict
-    engine.llm_prompter.process_parallel.side_effect = lambda data_list, images_list, response_model, interactions=None: [
-        predict(d, i, response_model) for d, i in zip(data_list, images_list)]
-    assert engine.process_page(image, p, document=document) is p
-    assert len(requests) == len(prepared) == (4 if mode == 'single' else 2)
-    for i, (item, data) in enumerate(zip(prepared, requests)):
-        key = 'caption_entities' if caption else 'surrounding_entities'
-        assert names(data[key]) == [f'Caption {"AB"[i // 2 if mode == "single" else i]}']
-        assert data[key] == item.entity_context[key]
-        for record in data[key]:
-            assert record['page_index'] == expected_index
-            span, = record['source_spans']
-            assert span['page_index'] == expected_index
-            assert span['line_index'] == (i // 2 if mode == 'single' else i)
-            assert (span['start'], span['end']) == (0, len(record['name']))
-        if not caption:
-            assert all(record['page_index'] == expected_index for record in data['page_entities'])
-            assert names(data['document_entities']) == (['Background'] if with_document else [])
-    assert [mention_fields(m) for m in p.text_entities] == before
-
-
-@pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
 def test_noncontiguous_caption_lines_in_all_engine_modes(tmp_path, mode):
     from people_gator.core.layout import PeopleGatorTextEntityMention
     from people_gator.engines.face_assignment import FaceAssignmentResult, BatchFaceAssignmentResult
@@ -970,44 +940,14 @@ def test_noncontiguous_caption_reconstruction_keeps_repeated_title_ambiguous():
     assert names(result['page_entities']) == ['Alice', 'Bob', 'Alice', 'Bob']
 
 
-def test_standalone_page_preserves_multiple_local_occurrences_with_unknown_index():
-    from people_gator.engines.face_assignment import select_entity_context
-
-    p = page(line('Alice Smith'), line('Bob Jones'))
-    first, second = mention(p), mention(p, 1)
-    result = select_entity_context(p, source(), (0, 0, 50, 50), None)
-    surrounding = result['surrounding_entities']
-    assert names(surrounding) == [first.name, second.name]
-    for index, record in enumerate(surrounding):
-        assert record['page_index'] is None
-        span, = record['source_spans']
-        assert span['page_index'] is None
-        assert span['line_index'] == index
-        assert (span['start'], span['end']) == (0, len(record['name']))
-
-
-def test_standalone_single_mention_reports_unknown_index():
-    from people_gator.engines.face_assignment import select_entity_context
-
-    p = page(line('Alice Smith'))
-    mention(p)
-    record = select_entity_context(p, source(), (0, 0, 50, 50), None)['surrounding_entities'][0]
-    assert record['page_index'] is None
-    assert record['source_spans'][0]['page_index'] is None
-    assert record['source_spans'][0]['line_index'] == 0
-
-
-def test_standalone_foreign_line_mention_remains_page_evidence():
-    from people_gator.engines.face_assignment import select_entity_context
-
+def test_foreign_line_mention_remains_page_evidence():
     p = page(line('Alice Smith'), line('Bob Jones'))
     mention(p)
     foreign = page(line('Bob Jones'))
     p.text_entities.append(mention(foreign))
-    result = select_entity_context(p, source(), (0, 0, 50, 50), None)
+    result = select([p])
     assert names(result['surrounding_entities']) == ['Alice Smith']
     assert names(result['page_entities']) == ['Alice Smith', 'Bob Jones']
-    assert all(record['page_index'] is None for record in result['page_entities'])
     assert result['page_entities'][1]['source_spans'] == []
 
 

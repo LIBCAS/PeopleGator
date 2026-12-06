@@ -143,6 +143,7 @@ def test_text_only_cross_page_aliases_rerun_and_xml(engine, fmt, tmp_path):
                                                                short_description='Český spisovatel.')
     data = engine.llm_prompter.call_args.kwargs['data']
     assert len(data['context']['sources']) == 2
+    assert [s['page_index'] for s in data['context']['sources']] == [0, 1]
     assert [s['source_spans'][0]['page_index'] for s in data['context']['sources']] == [0, 1]
     wrappers = [m.page_identity for m in members]
     engine.process_document(doc)
@@ -788,26 +789,24 @@ def test_uncertain_write_also_blocks_other_same_name_sources_on_retry(engine):
     engine.db_api_service.create_entity.assert_called_once()
 
 
-def test_page_only_uncertain_write_journal_survives_retry(engine, tmp_path):
+def test_one_page_document_uncertain_write_journal_survives_retry(engine, tmp_path):
     from people_gator.core.checkpoints import load_checkpoint, save_checkpoint
 
     pending = tmp_path / 'pending'
     save_checkpoint(pending, face_only(identity()), {'next_step': 0})
     doc, _ = load_checkpoint(pending)
-    page = doc.page_layouts[0]
-    assert page._entity_linking_journal is None
+    assert doc.entity_linking_journal == []
 
     engine.db_api_service.create_entity.return_value = None
-    assert engine.process_page(page) is page
-    engine.process_page(page)
+    assert engine.process_document(doc) is doc
+    engine.process_document(doc)
     completed = tmp_path / 'completed'
     save_checkpoint(completed, doc, {'next_step': 1})
     restored, _ = load_checkpoint(completed)
-    engine.process_page(restored.page_layouts[0])
+    engine.process_document(restored)
     engine.db_api_service.create_entity.assert_called_once()
 
-    other_page = face_only(identity()).page_layouts[0]
-    engine.process_page(other_page)
+    engine.process_document(face_only(identity()))
     assert engine.db_api_service.create_entity.call_count == 2
 
 

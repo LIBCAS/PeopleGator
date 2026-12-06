@@ -2,7 +2,7 @@ import logging
 
 from abc import ABC, abstractmethod
 
-from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout
+from people_gator.core.layout import PeopleGatorDocument
 
 
 class BaseEngine(ABC):
@@ -32,8 +32,7 @@ class BaseEngine(ABC):
 
 
 class DocumentProcessingEngine(BaseEngine):
-    """Interface for engines that process and return a document."""
-
+    """An engine whose sole external processing entry point is process_document."""
 
     @abstractmethod
     def process_document(self, document: PeopleGatorDocument) -> PeopleGatorDocument:

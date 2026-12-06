@@ -2,6 +2,11 @@
 
 PeopleGator runs configured engines over page images and OCR/layout information. `DocumentParser` constructs the engines from the `[ENGINE_*]` sections of an INI file, in section order.
 
+Invoke every engine through `process_document(document)` with a
+`PeopleGatorDocument`. The engine returns the processed document. For
+single-page input, pass a document containing that page. Methods that process
+individual pages are internal to the engine.
+
 ## Current engines
 
 Each engine is configured in an `[ENGINE_*]` INI section. **Required** means necessary for the documented processing workflow; some required values are used at runtime rather than validated when the configuration is loaded. **—** means no default is defined in the code. Shared LLM settings are repeated so each engine's table is complete.
@@ -994,19 +999,8 @@ the other three lists are empty and the prompt must render only the caption
 entity section. Otherwise render all three fallback sections, **even when
 empty**. Available `caption_text` and `context_text` remain supplied in either
 branch. With no detected mentions all lists are empty and the existing image/
-OCR/caption behavior remains usable. A direct `process_page`/`prepare_face_data`
-call without the optional `document` argument can use page evidence only;
-`process_document(document)` supplies cross-page context in every mode. With a
-document, original page positions are authoritative. Without one, a page's
-original index is inferred only when its valid mapped mentions agree on one
-nonnegative source index. Later pages retain that index in both record and span
-provenance; they are not renumbered to zero. Legacy mentions on the same page
-inherit a known index from those mappings. A legacy-only standalone page has an
-unknown index, serialized as `null`, while original line/character references
-remain usable. Conflicting standalone mapped indices remain page evidence with
-unknown index and no claimed source spans; pass the original document to resolve
-that ambiguity. This concerns face-request records only; stored `SourceSpan`
-objects and the chunker/detection diagnostic contracts are unchanged.
+OCR/caption behavior remains usable. Both face assignment engines use the
+original document to select cross-page evidence in every execution mode.
 
 Caption text retains the existing `graphical_metadata.title` convention, with
 Czech, then English, then the first language value preferred for dictionaries.
@@ -1051,13 +1045,12 @@ Unavailable or invalid mappings have no spatial locality, and the mention remain
 page evidence. Line object identity disambiguates repeated XML IDs.
 
 Each mention record contains `provenance` (`caption`, `surrounding`, `page`,
-`document`), container `page_index`/`page_id`, verbatim `name` and `context`,
-nullable `proposed_name` and `description`, and ordered `source_spans` with the
-original IDs, indices and half-open offsets. When face assignment has document
-context, the mention and each source span report the page's document position.
-With a page alone, both report `page_index: null` and the line IDs and offsets
-remain available. Optional `cluster` contains `name`,
-`short_description`, `description`, and `provisional: true`. Cluster lookup uses
+`document`), `page_id`, verbatim `name` and `context`, nullable `proposed_name`
+and `description`, and ordered `source_spans` with the original page, region
+and line IDs, region and line indices, and half-open offsets. Face assignment
+omits document page indices from both mention records and source spans.
+Optional `cluster` contains `name`, `short_description`, `description`, and
+`provisional: true`. Cluster lookup uses
 **mention object membership**, never name equality or app IDs.
 
 Off-page clusters are represented once, in document/page/mention order, with
@@ -1290,8 +1283,7 @@ response, the receipt stays `uncertain` with no app ID. The failed unit logs tha
 manual app reconciliation is required. Later independent units continue. Retries of
 the same document skip uncertain targets and matching names/aliases and log a warning
 until a caller reconciles the app state. A successful response records `created` and its ID before
-propagation, so interrupted propagation can replay the receipt. Face-only direct
-`process_page` calls retain equivalent receipts on their page object.
+propagation, so interrupted propagation can replay the receipt.
 
 The linker itself has no server idempotency key. Without optional
 [processing checkpoints](CHECKPOINTS.md), receipts do not survive restart/XML

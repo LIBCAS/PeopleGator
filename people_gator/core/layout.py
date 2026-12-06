@@ -860,22 +860,27 @@ class PeopleGatorTextEntityMention:
             resolved.append((SourceSpan(source, start, end), line))
         return resolved
 
-    def to_evidence_record(self, page, page_index, sources, provenance, cluster=None):
+    def to_evidence_record(self, page, sources, provenance, cluster=None, *, page_index: int | None = None):
         """Serialize original mention data and an optional cluster without resolving it again.
 
         Args:
             page: Original source page.
-            page_index: Known source index, or None for unknown standalone provenance.
             sources: Already-resolved source span/line pairs.
             provenance: Evidence label selected by the calling engine.
             cluster: Optional owning cluster whose provisional metadata is included.
+            page_index: Document position to include in the record and source spans, if supplied.
 
         Returns:
             A fresh record, including independent source and optional cluster dictionaries.
         """
-        record = dict(provenance=provenance, page_index=page_index, page_id=page.id,
-                      name=self.name, context=self.context, proposed_name=self.proposed_name,
-                      description=self.description, source_spans=[span.to_dict() for span, _ in sources])
+        include_page_index = page_index is not None
+        record = {'provenance': provenance}
+        if include_page_index:
+            record['page_index'] = page_index
+        record.update(page_id=page.id, name=self.name, context=self.context,
+                      proposed_name=self.proposed_name, description=self.description,
+                      source_spans=[span.to_dict(include_page_index=include_page_index)
+                                    for span, _ in sources])
         if cluster is not None:
             record['cluster'] = dict(name=cluster.name, short_description=cluster.short_description,
                                      description=cluster.description, provisional=True)
@@ -916,7 +921,6 @@ class PeopleGatorPageLayout(AnnoPagePageLayout):
         super().__init__(id, page_size, file=None)
 
         self.text_entities: list[PeopleGatorTextEntityMention] = []
-        self._entity_linking_journal: list[dict] | None = None
 
         self.from_altoxml_ended += altoxml_load_regions
         self.from_pagexml_ended += pagexml_load_regions
@@ -980,12 +984,11 @@ class PeopleGatorPageLayout(AnnoPagePageLayout):
             page_index: Current document position, or None for unknown provenance.
 
         Returns:
-            The page index and ordered mention/source-pair lists.
+            Ordered mention/source pairs.
         """
         mentions = {id(mention): mention for mention in self.text_entities}
-        occurrences = [(mention, mention.resolve_sources(self, page_index))
-                       for mention in mentions.values()]
-        return page_index, occurrences
+        return [(mention, mention.resolve_sources(self, page_index))
+                for mention in mentions.values()]
 
     def to_app_dict(self):
         """Return the app page-layout mapping with text regions and OCR lines."""
@@ -1760,7 +1763,7 @@ def pagexml_postprocess_lines(page_layout, page, page_index):
         custom_by_line[line] = custom
 
     fragments = {}
-    _, occurrences = page_layout.resolve_text_entities(page_index)
+    occurrences = page_layout.resolve_text_entities(page_index)
     for number, (mention, sources) in enumerate(occurrences, start=1):
         if not sources or any(line not in elements for _, line in sources):
             logger.warning("PAGE %s: skipping text mention with invalid source mapping", page_layout.id)
