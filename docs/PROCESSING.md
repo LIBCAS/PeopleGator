@@ -1192,6 +1192,9 @@ The existing Jinja inputs remain `name`, `context`, `entities`. **`context` is n
 a mapping**, containing `name`, `aliases`, `short_description`, `description`,
 `descriptions`, `captions`, and ordered `sources`. Each source contains exact OCR
 name/context, detection/cluster proposals, page provenance and source spans.
+Model requests omit the document page index from both source records and their
+spans. Page IDs, line and region addresses, and character offsets remain available
+in the prompt. Internal source mapping and creation receipts retain page indices.
 `entities` contains hydrated app records with trusted zero-based `item_id`,
 `entity_id`, `entity_type`, `name`, aliases and descriptions. Render mappings with
 `tojson` rather than assuming `context` is a caption string.

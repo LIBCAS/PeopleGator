@@ -272,7 +272,9 @@ def test_detection_resource_typed_response_and_description(populated, resource_e
         assert (mention.name, mention.proposed_name, mention.description) == ('Čapek', 'Karel Čapek', 'spisovatel')
         assert mention.spans
     request = create.call_args.kwargs
-    assert json_section(request['input'][1]['content'][0]['text'], 'OCR_CHUNK').startswith('Čapek 😀')
+    content = request['input'][1]['content']
+    assert [part['type'] for part in content] == ['input_text']
+    assert json_section(content[0]['text'], 'OCR_CHUNK') == 'Čapek 😀\n Karel \nMarie'
     assert request['text']['format']['schema'] == TextEntityDetectionResult.model_json_schema()
     assert not caplog.records
 
@@ -295,7 +297,9 @@ def test_clustering_resource_uses_serialized_records_and_typed_partition(
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
     engine.process_document(doc)
     request = create.call_args.kwargs
-    text = request['input'][1]['content'][0]['text']
+    content = request['input'][1]['content']
+    assert [part['type'] for part in content] == ['input_text']
+    text = content[0]['text']
     system = request['input'][0]['content'][0]['text']
     for phrase in ('Prefer a normalized canonical proposal from a member',
                    'over raw OCR aliases', 'copy it exactly as supplied',
@@ -323,7 +327,7 @@ def test_matching_resource_structured_evidence_and_typed_decisions(
     name = 'Karel Čapek'
     context = dict(name=name, aliases=['Čapek'], description=None, short_description='',
                    descriptions=['spisovatel'], captions=['Čapek 😀'], sources=[
-                       dict(name='Čapek', context='Čapek 😀', page_index=1, source_spans=[])]) if populated else {}
+                       dict(name='Čapek', context='Čapek 😀', source_spans=[])]) if populated else {}
     candidates = [dict(entity_id=f'uuid-{i}', entity_type='person', name=name,
                         aliases=None, description='writer' if i == 0 else 'Czech writer', short_description=None)
                   for i in range(2)] if populated or action == 'select' else []

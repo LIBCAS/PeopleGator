@@ -476,6 +476,18 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             A validated explicit decision; invalid decisions raise safely.
         """
         source = caption if isinstance(caption, dict) else {'captions': [caption] if caption else []}
+        # Creation receipts retain the original indexed evidence. Build model input separately.
+        if source.get('sources'):
+            model_sources = []
+            for record in source['sources']:
+                model_record = {key: value for key, value in record.items() if key != 'page_index'}
+                if record.get('source_spans'):
+                    model_record['source_spans'] = [
+                        {key: value for key, value in span.items() if key != 'page_index'}
+                        for span in record['source_spans']
+                    ]
+                model_sources.append(model_record)
+            source = dict(source, sources=model_sources)
         entities = [dict(entity, item_id=index) for index, entity in enumerate(db_entities)]
         source_has_description = (any(_text(source.get(key)) for key in ('short_description', 'description'))
                                   or any(_text(value) for value in (source.get('descriptions') or [])))

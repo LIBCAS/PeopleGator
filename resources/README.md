@@ -46,8 +46,9 @@ as untrusted evidence and preserve these contracts:
   selecting or creating a person. See the [linking prompt contract](../docs/PROCESSING.md#external-linking-prompt-contract).
 
 All supplied keys are referenced by the compiled templates, including conditional
-face branches, so representative engine contexts render without missing/unused
-key warnings. Prompts do not enforce model behavior: Python retains its existing
+face branches. Face assignment and matching evidence omit document page indices,
+including in nested source spans. Representative engine contexts render without
+missing/unused key warnings. Prompts do not enforce model behavior: Python retains its existing
 structural, source-mapping and reference checks. Assess identification, extraction
 and summary quality against your corpus. No bundled default or resource discovery
 exists.

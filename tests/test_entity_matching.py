@@ -143,8 +143,9 @@ def test_text_only_cross_page_aliases_rerun_and_xml(engine, fmt, tmp_path):
                                                                short_description='Český spisovatel.')
     data = engine.llm_prompter.call_args.kwargs['data']
     assert len(data['context']['sources']) == 2
-    assert [s['page_index'] for s in data['context']['sources']] == [0, 1]
-    assert [s['source_spans'][0]['page_index'] for s in data['context']['sources']] == [0, 1]
+    journal_sources = doc.entity_linking_journal[0]['source']['sources']
+    assert [s['page_index'] for s in journal_sources] == [0, 1]
+    assert [s['source_spans'][0]['page_index'] for s in journal_sources] == [0, 1]
     wrappers = [m.page_identity for m in members]
     engine.process_document(doc)
     assert [m.page_identity for m in members] == wrappers
@@ -888,11 +889,23 @@ def test_documented_external_prompt_renders_new_context_and_typed_provider_schem
     expected_schema = EntityMatchingResult.model_json_schema()
     for key in ('type', 'properties', 'required', 'additionalProperties'):
         assert schema[key] == expected_schema[key]
-    rendered = request['input'][1]['content'][0]['text']
-    assert 'SOURCE EVIDENCE:' in rendered and 'source_spans' in rendered
+    content = request['input'][1]['content']
+    assert [part['type'] for part in content] == ['input_text']
+    rendered = content[0]['text']
+    evidence = json.loads(rendered.split('SOURCE EVIDENCE: ', 1)[1].split('\nCANDIDATES: ', 1)[0])
+    assert '"page_index"' not in json.dumps(evidence)
+    assert len(evidence['sources']) == 2
+    for index, (source, page) in enumerate(zip(evidence['sources'], doc.page_layouts)):
+        mention, = page.text_entities
+        assert source['page_id'] == page.id
+        assert source['name'] == mention.name and source['context'] == mention.context
+        assert source['source_spans'] == [
+            span.to_dict(include_page_index=False) for span, _ in mention.resolve_sources(page, index)
+        ]
     if with_candidates:
         candidate_data = json.loads(rendered.split('CANDIDATES: ', 1)[1])
         assert candidate_data[0]['entity_id'] == 'existing'
+        assert candidate_data[0]['item_id'] == 0
         assert candidate_data[0]['description'] == 'Czech writer'
         assert candidate_data[0]['aliases'] == ['K. Čapek']
     else:
