@@ -15,76 +15,32 @@ import unicodedata
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from people_gator.core.layout import PeopleGatorDocument
+    from pero_ocr.core.layout import TextLine
 
-
-@dataclass(frozen=True)
-class SourceLine:
-    """Document-local OCR address; indices refer to original layout lists.
-
-    IDs are retained verbatim, including None. Indices disambiguate missing or
-    repeated IDs at every level. Keys are meaningful within one source document.
-    """
-
-    page_index: int | None
-    page_id: str | None
-    region_index: int
-    region_id: str | None
-    line_index: int
-    line_id: str | None
-
-
-@dataclass(frozen=True)
-class SourceSpan:
-    """Canonical occurrence key: source address and half-open OCR offsets."""
-
-    source: SourceLine
-    start: int
-    end: int
-
-    def to_dict(self, *, include_page_index: bool = True):
-        """Return the flat OCR address and half-open offsets used in evidence.
-
-        Args:
-            include_page_index: Include the document page position in the address.
-        """
-        source = self.source
-        record = {}
-        if include_page_index:
-            record['page_index'] = source.page_index
-        record.update(page_id=source.page_id, region_index=source.region_index,
-                      region_id=source.region_id, line_index=source.line_index,
-                      line_id=source.line_id, start=self.start, end=self.end)
-        return record
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout
 
 
 @dataclass(frozen=True)
 class ChunkMapping:
     """Half-open chunk interval mapped to OCR, or a synthetic separator.
 
-    source=None explicitly marks inserted text; line_start/line_end are then
+    line=None explicitly marks inserted text; line_start/line_end are then
     None. Otherwise both line offsets address the original transcription.
     """
 
     start: int
     end: int
-    source: SourceLine | None = None
+    line: TextLine | None = None
     line_start: int | None = None
     line_end: int | None = None
 
 
 @dataclass(frozen=True)
 class TextChunk:
-    """Exact chunk text, document-wide index, and ordered complete mappings.
+    """Exact chunk text, original page, and OCR mappings."""
 
-    page_start/page_end address the page's canonical newline-joined text.
-    """
-
-    index: int
     text: str
-    page_index: int
-    page_start: int
-    page_end: int
+    page: PeopleGatorPageLayout
     mappings: tuple[ChunkMapping, ...]
 
     def resolve(self, start: int, end: int) -> tuple[ChunkMapping, ...]:
@@ -102,8 +58,8 @@ class TextChunk:
             raise ValueError("Expected integer offsets 0 <= start <= end <= len(chunk.text)")
         return resolve_mappings(self.mappings, start, end)
 
-    def source_spans(self, start: int, end: int) -> tuple[SourceSpan, ...]:
-        """Return normalized OCR keys for a substring, excluding separators.
+    def source_spans(self, start: int, end: int) -> tuple[tuple[TextLine, int, int], ...]:
+        """Return original OCR line spans for a substring, excluding separators.
 
         Args:
             start: Inclusive chunk character offset.
@@ -125,9 +81,9 @@ def resolve_mappings(mappings, start, end):
         left, right = max(start, item.start), min(end, item.end)
         if left >= right:
             continue
-        line_start = None if item.source is None else item.line_start + left - item.start
-        line_end = None if item.source is None else line_start + right - left
-        result.append(ChunkMapping(left, right, item.source, line_start, line_end))
+        line_start = None if item.line is None else item.line_start + left - item.start
+        line_end = None if item.line is None else line_start + right - left
+        result.append(ChunkMapping(left, right, item.line, line_start, line_end))
     return tuple(result)
 
 
@@ -139,18 +95,18 @@ def mapping_source_spans(mappings):
     """
     spans = []
     for item in mappings:
-        if item.source is None:
+        if item.line is None:
             continue
-        span = SourceSpan(item.source, item.line_start, item.line_end)
-        if spans and spans[-1].source == span.source and spans[-1].end == span.start:
-            span = SourceSpan(span.source, spans.pop().start, span.end)
-        spans.append(span)
+        start = item.line_start
+        if spans and spans[-1][0] is item.line and spans[-1][2] == start:
+            _, start, _ = spans.pop()
+        spans.append((item.line, start, item.line_end))
     return tuple(spans)
 
 
 @dataclass(frozen=True)
 class TextChunkCollection:
-    """Immutable, ordered chunks; indices are contiguous from zero."""
+    """Immutable, ordered chunks."""
 
     chunks: tuple[TextChunk, ...]
 
@@ -191,8 +147,8 @@ class LineAwareTextChunker(TextChunker):
             document: Source document; OCR and annotations remain unchanged.
         """
         chunks = []
-        for page_index, page in enumerate(document.page_layouts):
-            text, mappings, line_ends = page_text(page, page_index)
+        for page in document.page_layouts:
+            text, mappings, line_ends = page_text(page)
             mapping_ends = [item.end for item in mappings]
             start, previous_end = 0, 0
             while start < len(text):
@@ -209,12 +165,11 @@ class LineAwareTextChunker(TextChunker):
                     if item.start >= end:
                         break
                     left, right = max(start, item.start), min(end, item.end)
-                    line_start = None if item.source is None else left - item.start
-                    line_end = None if item.source is None else right - item.start
+                    line_start = None if item.line is None else left - item.start
+                    line_end = None if item.line is None else right - item.start
                     selected.append(ChunkMapping(left - start, right - start,
-                                                 item.source, line_start, line_end))
-                chunks.append(TextChunk(len(chunks), text[start:end], page_index,
-                                        start, end, tuple(selected)))
+                                                 item.line, line_start, line_end))
+                chunks.append(TextChunk(text[start:end], page, tuple(selected)))
                 if end == len(text):
                     break
                 previous_end = end
@@ -222,25 +177,23 @@ class LineAwareTextChunker(TextChunker):
         return TextChunkCollection(tuple(chunks))
 
 
-def page_text(page, page_index, lines=None):
+def page_text(page, lines=None):
     """Build canonical text and mappings in stable OCR reading order.
 
     Args:
         page: Layout with regions and optional reading_order mapping.
-        page_index: Position in the original document page list.
         lines: Optional original line references to retain in OCR reading order.
     """
     line_ids = None if lines is None else {id(line) for line in lines}
-    regions = list(enumerate(page.regions))
     order = page.reading_order or {}
     # Support the upstream object-key convention and XML reader's ID keys.
-    regions.sort(key=lambda pair: _region_rank(pair[1], order))
+    regions = sorted(page.regions, key=lambda region: _region_rank(region, order))
     parts, mappings, line_ends = [], [], []
     offset = 0
-    for region_index, region in regions:
+    for region in regions:
         if region.category not in {None, "text"}:
             continue
-        for line_index, line in enumerate(region.lines):
+        for line in region.lines:
             if line_ids is not None and id(line) not in line_ids:
                 continue
             value = line.transcription
@@ -250,10 +203,8 @@ def page_text(page, page_index, lines=None):
                 parts.append("\n")
                 mappings.append(ChunkMapping(offset, offset + 1))
                 offset += 1
-            source = SourceLine(page_index, page.id, region_index,
-                                region.id, line_index, line.id)
             parts.append(value)
-            mappings.append(ChunkMapping(offset, offset + len(value), source, 0, len(value)))
+            mappings.append(ChunkMapping(offset, offset + len(value), line, 0, len(value)))
             offset += len(value)
             line_ends.append(offset)
     return "".join(parts), mappings, line_ends

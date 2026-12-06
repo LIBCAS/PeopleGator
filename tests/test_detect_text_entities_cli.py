@@ -76,26 +76,19 @@ def test_json_real_xml_and_only_detector(format, option, tmp_path, monkeypatch, 
     assert set(result) == {'document_id', 'pages'}
     assert result['document_id'] is None
     assert len(result['pages']) == 2
-    assert [page['page_index'] for page in result['pages']] == [0, 1]
     assert [len(page['mentions']) for page in result['pages']] == [2, 2]
-    assert all(set(page) == {'page_id', 'page_index', 'mentions'} for page in result['pages'])
-    # Both fixture pages reuse the same ID: original page indices disambiguate them.
+    assert all(set(page) == {'page_id', 'mentions'} for page in result['pages'])
+    # Both fixture pages reuse the same ID and still have separate groups.
     assert result['pages'][0]['page_id'] == result['pages'][1]['page_id']
-    for index, mention in enumerate(
-            mention for page in result['pages'] for mention in page['mentions']):
-        assert set(mention) == {'name', 'proposed_name', 'description', 'context', 'source_spans'}
-        assert mention['proposed_name'] == 'Karel Čapek'
-        assert mention['description'] == 'spisovatel'
-        assert [s['page_index'] for s in mention['source_spans']] == [index // 2] * len(mention['source_spans'])
-        for span in mention['source_spans']:
-            assert set(span) == {'page_id', 'region_id', 'line_id', 'page_index',
-                                 'region_index', 'line_index', 'start', 'end'}
+    for page in result['pages']:
+        for mention in page['mentions']:
+            assert set(mention) == {'name', 'proposed_name', 'description', 'context', 'source_spans'}
+            assert mention['proposed_name'] == 'Karel Čapek'
+            assert mention['description'] == 'spisovatel'
+            assert all(set(span) == {'line_id', 'start', 'end'} for span in mention['source_spans'])
     loaded_page = cli.load_document(directory, alto=format == 'alto').page_layouts[0]
-    region_index = next(i for i, region in enumerate(loaded_page.regions) if region.id == 'r2')
     assert result['pages'][0]['page_id'] == loaded_page.id
-    assert result['pages'][0]['mentions'][0]['source_spans'][0] == {
-        'page_id': loaded_page.id, 'region_id': 'r2', 'line_id': 'l3', 'page_index': 0,
-        'region_index': region_index, 'line_index': 0, 'start': 0, 'end': 5}
+    assert result['pages'][0]['mentions'][0]['source_spans'] == [{'line_id': 'l3', 'start': 0, 'end': 5}]
     multiline = result['pages'][0]['mentions'][1]
     assert multiline['name'] == 'Karel \nMarie'
     assert multiline['context'] == ' Karel \nMarie'
@@ -114,19 +107,18 @@ def test_stdout_and_empty_modes(tmp_path, cli_input, capsys):
     assert cli.main(args) == 0
     output = capsys.readouterr().out
     assert 'Detected 2' in output and 'Čapek' in output and 'chars [0, 5)' in output
-    assert 'region' in output and 'line' in output and 'page' in output
+    assert "line 'l3' chars [0, 5)" in output
     prompter.return_value = {'entities': []}
     assert cli.main(args) == 0
     empty_listing = capsys.readouterr().out
     assert 'No text entity mentions detected.\n' in empty_listing
     assert 'Detected 0 text entity mention(s) across 1 page(s)' in empty_listing
-    assert '[0]: 0 mention(s)' in empty_listing
+    assert ': 0 mention(s)' in empty_listing
     target = tmp_path / 'empty.json'
     assert cli.main(args + ['--output-path', str(target)]) == 0
     empty = json.loads(target.read_text())
     assert empty['document_id'] is None
     assert len(empty['pages']) == 1
-    assert empty['pages'][0]['page_index'] == 0
     assert empty['pages'][0]['mentions'] == []
 
 
@@ -141,15 +133,15 @@ def test_page_with_no_mentions_keeps_original_page_order(tmp_path, cli_input, ca
             '--output-path', str(target)]
     assert cli.main(args) == 0
     result = json.loads(target.read_text(encoding='utf-8'))
-    assert [(p['page_index'], len(p['mentions'])) for p in result['pages']] == [(0, 2), (1, 0)]
+    assert [len(p['mentions']) for p in result['pages']] == [2, 0]
     assert result['pages'][0]['page_id'] == result['pages'][1]['page_id']
     prompter.side_effect = [detected, {'entities': []}]
     assert cli.main(args[:-2]) == 0
     readable = capsys.readouterr().out
     assert 'Detected 2 text entity mention(s) across 2 page(s)' in readable
     assert 'Page ' in readable
-    assert '[0]: 2 mention(s)' in readable
-    assert '[1]: 0 mention(s)' in readable
+    headers = [line for line in readable.splitlines() if line.startswith('Page ')]
+    assert headers == [f"Page {result['pages'][0]['page_id']!r}: {count} mention(s)" for count in (2, 0)]
 
 
 @pytest.mark.parametrize(('format', 'option'), [('alto', '--input-alto-path'), ('page', '--input-xml-path')])
@@ -177,16 +169,13 @@ def test_metadata_order_groups_original_sources_and_empty_pages(format, option, 
     assert payload['document_id'] == 'test'
     empty, middle_page, last = payload['pages']
     assert empty['mentions'] == []
-    assert [p['page_index'] for p in payload['pages']] == [0, 1, 2]
     assert empty['page_id'] == last['page_id'] != middle_page['page_id']
     assert 'Third page' in prompter.call_args_list[0].args[0]['text']
     assert 'x Čapek 😀' in prompter.call_args_list[1].args[0]['text']
     assert 'Marie' in prompter.call_args_list[2].args[0]['text']
     for page, offset in [(middle_page, 2), (last, 0)]:
         span, = page['mentions'][0]['source_spans']
-        assert span['page_id'] == page['page_id']
-        assert span['page_index'] == page['page_index']
-        assert (span['start'], span['end']) == (offset, offset + 5)
+        assert span == dict(line_id='l3', start=offset, end=offset + 5)
 
     metadata.write_text('{"page_order": ["2", "private-metadata"]}')
     assert cli.main(args) == 1
@@ -329,12 +318,11 @@ def test_nullable_detection_metadata_and_missing_ids():
     result = detection_result(doc)
     assert result['document_id'] is None
     assert result['pages'] == [{
-        'page_id': None, 'page_index': 0, 'mentions': result['pages'][0]['mentions']}]
+        'page_id': None, 'mentions': result['pages'][0]['mentions']}]
     assert result['pages'][0]['mentions'][0]['proposed_name'] is None
     assert result['pages'][0]['mentions'][0]['description'] is None
     assert result['pages'][0]['mentions'][0]['source_spans'] == [
-        {'page_id': None, 'region_id': None, 'line_id': None, 'page_index': 0,
-         'region_index': 1, 'line_index': 2, 'start': 3, 'end': 5}]
+        {'line_id': None, 'start': 3, 'end': 5}]
 
 
 @pytest.mark.parametrize('level,debug_visible,info_visible', [
@@ -394,7 +382,6 @@ sys.exit(main(sys.argv[1:]))
     empty = json.loads(output.read_text())
     assert empty['document_id'] is None
     assert len(empty['pages']) == 1
-    assert empty['pages'][0]['page_index'] == 0
     assert empty['pages'][0]['mentions'] == []
 
 
@@ -431,7 +418,6 @@ def test_direct_script_uses_checkout_instead_of_stale_package(tmp_path):
     empty = json.loads(output.read_text())
     assert empty['document_id'] is None
     assert len(empty['pages']) == 1
-    assert empty['pages'][0]['page_index'] == 0
     assert empty['pages'][0]['mentions'] == []
 
 
@@ -459,14 +445,12 @@ def test_all_empty_pages_remain_in_json_and_console(format, option, tmp_path, cl
     listing = capsys.readouterr().out
     assert 'Detected 0 text entity mention(s) across 2 page(s)' in listing
     assert 'No text entity mentions detected.' in listing
-    assert listing.index('[0]: 0 mention(s)') < listing.index('[1]: 0 mention(s)')
     assert listing.count('Page ') == 2
     output = tmp_path / 'empty-pages.json'
     assert cli.main(args + ['--output-path', str(output)]) == 0
     assert capsys.readouterr().out == ''
     result = json.loads(output.read_text(encoding='utf-8'))
     assert set(result) == {'document_id', 'pages'}
-    assert [p['page_index'] for p in result['pages']] == [0, 1]
     assert [p['mentions'] for p in result['pages']] == [[], []]
     assert result['pages'][0]['page_id'] == result['pages'][1]['page_id']
 
@@ -495,7 +479,6 @@ def test_grouping_preserves_missing_duplicate_ids_and_evidence(tmp_path):
     assert set(result) == {'document_id', 'pages'}
     assert result['document_id'] == 'document'
     assert [p['page_id'] for p in result['pages']] == page_ids
-    assert [p['page_index'] for p in result['pages']] == [0, 1, 2, 3]
     assert [len(p['mentions']) for p in result['pages']] == [0, 2, 0, 2]
     for index in (1, 3):
         mentions = result['pages'][index]['mentions']
@@ -504,13 +487,11 @@ def test_grouping_preserves_missing_duplicate_ids_and_evidence(tmp_path):
             assert mention['context'] == 'exact supporting\ncontext'
             assert mention['proposed_name'] == 'canonical proposal'
             assert mention['description'] is None
-            assert [s['page_id'] for s in mention['source_spans']] == [page_ids[index]] * 2
-            assert [s['page_index'] for s in mention['source_spans']] == [index] * 2
-            assert [s['line_index'] for s in mention['source_spans']] == [0, 1]
-            assert [(s['start'], s['end']) for s in mention['source_spans']] == [(2, 7), (0, 5)]
+            assert mention['source_spans'] == [dict(line_id='l', start=2, end=7),
+                                               dict(line_id='l', start=0, end=5)]
     headers = [line for line in readable_result(result).splitlines() if line.startswith('Page ')]
-    assert headers == ["Page None [0]: 0 mention(s)", "Page None [1]: 2 mention(s)",
-                       "Page 'repeated' [2]: 0 mention(s)", "Page 'repeated' [3]: 2 mention(s)"]
+    assert headers == ["Page None: 0 mention(s)", "Page None: 2 mention(s)",
+                       "Page 'repeated': 0 mention(s)", "Page 'repeated': 2 mention(s)"]
     output = tmp_path / 'grouped.json'
     write_json(output, result)
     assert json.loads(output.read_text(encoding='utf-8')) == result

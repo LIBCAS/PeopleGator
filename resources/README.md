@@ -31,7 +31,8 @@ as untrusted evidence and preserve these contracts:
   caption-associated entity section. Otherwise `surrounding_entities`,
   `page_entities` and off-page-only `document_entities` appear separately,
   including empty lists, in decreasing evidential strength. Records are safely
-  serialized with `tojson`; optional text valued `None` renders as JSON null. Provisional
+  serialized with `tojson`. Mention records carry provenance, names, context
+  and descriptions. Optional text valued `None` renders as JSON null. Provisional
   candidates and overlapping page/local lists do not prove a specific face's
   identity. Ambiguity requires both names to be null.
 - Single-face assignment receives `face_coordinates` and two appended images

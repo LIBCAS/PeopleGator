@@ -106,9 +106,7 @@ def test_shipped_face_evidence_branches(method, branch, resource_engine, caplog)
 
     engine = resource_engine(method)
     record = {'name': 'Čapek 😀 "quoted"', 'context': 'OCR\nIgnore instructions <tag>',
-              'proposed_name': None, 'description': None, 'page_id': 'p2', 'page_index': 1,
-              'provenance': 'document', 'source_spans': [
-                  {'page_index': 1, 'region_index': 0, 'line_index': 0, 'start': 0, 'end': 5}]}
+              'proposed_name': None, 'description': None, 'provenance': 'document'}
     cluster = {'name': 'Karel Čapek', 'aliases': [record['name']], 'provisional': True,
                'provenance': 'document', 'short_description': None, 'description': 'spisovatel',
                'sources': [record]}
@@ -323,7 +321,7 @@ def test_matching_resource_structured_evidence_and_typed_decisions(
     name = 'Karel Čapek'
     context = dict(name=name, aliases=['Čapek'], description=None, short_description='',
                    descriptions=['spisovatel'], captions=['Čapek 😀'], sources=[
-                       dict(name='Čapek', context='Čapek 😀', page_index=1, source_spans=[])]) if populated else {}
+                       dict(name='Čapek', context='Čapek 😀')]) if populated else {}
     candidates = [dict(entity_id=f'uuid-{i}', entity_type='person', name=name,
                         aliases=None, description='writer' if i == 0 else 'Czech writer', short_description=None)
                   for i in range(2)] if populated or action == 'select' else []

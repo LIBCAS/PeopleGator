@@ -11,7 +11,7 @@ import configparser
 
 from safe_gpu import safe_gpu
 
-from people_gator.core.layout import PeopleGatorDocument, PeopleGatorFaceRegionLayout, render_to_image
+from people_gator.core.layout import PeopleGatorDocument, render_to_image
 
 
 logger = logging.getLogger(__name__)
@@ -223,16 +223,18 @@ def save_face_prompts(document, output_path):
         output_path: Output directory, relative to the working directory or absolute.
     """
     os.makedirs(output_path, exist_ok=True)
-    for page_index, page in enumerate(document.page_layouts):
+    filename_counts = {}
+    for page in document.page_layouts:
         page_id = quote(str(page.id or "page"), safe="").replace("_", "%5F")
-        for region_index, face in enumerate(page.regions):
-            if not isinstance(face, PeopleGatorFaceRegionLayout):
-                continue
+        for face in page.faces:
             metadata = face.face_metadata
             tag_id = metadata.tag_id if metadata is not None else None
             tag = tag_id or face.id or "face"
             face_id = quote(str(tag), safe="").replace("_", "%5F")
-            filename = f"{page_index}_{page_id}_{region_index}_{face_id}.json"
+            stem = f"{page_id}_{face_id}"
+            count = filename_counts.get(stem, 0) + 1
+            filename_counts[stem] = count
+            filename = f"{stem}_{count}.json" if count > 1 else f"{stem}.json"
             with open(os.path.join(output_path, filename), 'w', encoding='utf-8') as stream:
                 json.dump(metadata.prompts if metadata is not None else [], stream, ensure_ascii=False, indent=4)
 

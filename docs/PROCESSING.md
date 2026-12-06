@@ -248,21 +248,17 @@ All result records are frozen dataclasses and collections use tuples:
 | Record | Fields / semantics |
 | --- | --- |
 | `TextChunkCollection` | Ordered `chunks` tuple. |
-| `TextChunk` | Exact `text`, contiguous document-wide `index` starting at zero, `page_index`, half-open `page_start`/`page_end` in canonical page text, and ordered `mappings`. |
-| `ChunkMapping` | Half-open chunk `start`/`end`; `source` address and original transcription `line_start`/`line_end`. Synthetic newlines have `source=None` and both line offsets `None`. Mappings partition the full chunk text. |
-| `SourceLine` | `page_id`, `region_id`, `line_id` plus zero-based `page_index`, `region_index`, `line_index` in the **original** document lists. Indices distinguish reused or missing IDs; IDs remain verbatim, including `None`. |
-| `SourceSpan` | `source`, `start`, `end` in original OCR text; hashable occurrence key, independent of chunk boundaries. |
+| `TextChunk` | Exact `text`, the original `page`, and ordered `mappings`. |
+| `ChunkMapping` | Half-open chunk `start`/`end`, the original OCR `line`, and half-open transcription `line_start`/`line_end`. Synthetic newlines have `line=None` and both line offsets `None`. Mappings partition the full chunk text. |
 
-`chunk.resolve(start, end)` clips mappings for a substring and retains separators;
-returned chunk offsets remain relative to the full chunk. `chunk.source_spans`
-returns a tuple of canonical `SourceSpan` keys, excluding separators and merging
-adjacent contiguous spans of the same line. Both accept half-open integer offsets
-within the chunk (including empty intervals), rejecting invalid offsets with
-`ValueError`. Multiline matches yield several source spans without searching OCR
-again or guessing coordinates. These keys identify overlap-induced repeats
-within the same unchanged document; downstream consumers must retain their own
-document identity when comparing across documents. Reordering/editing source
-layouts invalidates addresses. Occurrence de-duplication itself is not performed.
+`chunk.resolve(start, end)` clips mappings for a substring and retains separators.
+Returned chunk offsets remain relative to the full chunk. `chunk.source_spans`
+returns a tuple of `(TextLine, start, end)` spans, excluding separators and merging
+adjacent contiguous spans of the same original line. Both accept half-open integer
+offsets within the chunk, including empty intervals, and raise `ValueError` for invalid
+offsets. Multiline matches yield one span per original line interval. Line object
+identity and offsets let consumers recognize overlap-induced repeats even when XML
+IDs are repeated or missing. The chunker leaves de-duplication to its consumers.
 
 Minimal adapter inside the detector, with `engine_config` referring to its
 own ConfigParser engine section (ConfigParser lowercases option keys by default):
@@ -429,7 +425,7 @@ lexicographically.
 
 `PeopleGatorDocument.page_order` stores the resolved source stems separately
 from the original JSON in `source_metadata`. `page_layouts` holds the pages
-in processing order and supplies the zero-based indices for OCR provenance.
+in processing order.
 Documents created from in-memory layouts preserve the given sequence and
 have an empty `page_order` because source filename stems are unavailable.
 Region reading order within each page continues to follow the XML.
@@ -439,7 +435,7 @@ Region reading order within each page continues to follow the XML.
 When export creates a page in PeopleGatorApp, it sends `page_number` as the
 one-based position in the resolved document order. Failed creations and
 existing pages still occupy their positions. Existing pages retain their
-stored page numbers, including null. OCR source indices stay zero-based.
+stored page numbers, including null.
 
 Use the existing CLI to send faces from [PeopleGator-annotated PAGE XML](OUTPUT_FORMATS.md#page-xml)
 to PeopleGatorApp. Configure `[DB_API]` with the destination URL and credentials,
@@ -695,8 +691,8 @@ hyphenation and synthetic inter-line newlines. A mention's ordered `spans` list
 contains `(TextLine, start, end)` tuples with direct references to the original
 lines and half-open transcription offsets. A single-line mention has one tuple
 and a multiline mention has one tuple per original line interval. Synthetic
-separators have no span. Consumers derive page, region and line addresses from
-the source layout when needed. `page_identity` is optional, and `identity_name`
+separators have no span. Consumers use the original line for OCR and spatial
+association. `page_identity` is optional, and `identity_name`
 returns `None` for unresolved mentions. Canonical name and supporting description
 are stored separately as `proposed_name` and `description`.
 
@@ -749,17 +745,16 @@ The directory must contain readable, valid XML pages in the selected format.
 Pages load as one `PeopleGatorDocument`. The optional `--input-metadata-path`
 uses the same [metadata contract](#document-metadata-and-page-order) as the
 processing CLI. JSON and stdout group mentions by original source page, ordered by
-the document's `page_layouts` list. **Every input page is represented**, including
-pages with zero detections. Page IDs can be absent or repeated: the zero-based
-`page_index` disambiguates them. Each page's mentions and each mention's source
-spans retain their existing order and original OCR provenance. Repeated runs
-with the same page order and model results produce the same JSON.
+the document's `page_layouts` list. Every input page has a separate group,
+including pages that share an ID and pages with zero detections. Mentions and
+their source spans retain their original order. Repeated runs with the same page
+order and model results produce the same JSON.
 
-Without `--output-path`, stdout prints the total mention count, then a header
-for each page (ID, index and per-page count), followed by its mentions and
-region/line IDs, indices and half-open offsets. If **no** page has any mentions,
-stdout also prints `No text entity mentions detected.` and retains the zero-count
-page headers. For a document with no input pages, only that message is printed.
+Without `--output-path`, stdout prints the total mention count, then the ID and
+count for each page, followed by its mentions with line IDs and half-open offsets.
+If no page has any mentions, stdout also prints `No text entity mentions detected.`
+and retains the zero-count page headers. For a document with no pages, stdout
+prints only that message.
 
 With `--output-path`, missing parent directories are created and the complete
 UTF-8 JSON file is written via a temporary sibling and atomic replacement.
@@ -773,22 +768,15 @@ run remains intact on failure; the exit status identifies whether this run succe
 The diagnostic JSON contract is **page-grouped**.
 
 The top-level `document_id` comes from metadata when supplied and is otherwise
-null. `pages` is an array of objects with `page_id`,
-`page_index`, and `mentions`. A document with no pages has `"pages": []`;
-a page with no detections has `"mentions": []`. Duplicate or missing page
-IDs are legal, so identify a source page by its `page_index` as well as its
-ID. The former flat, top-level `mentions` field is no longer emitted.
+null. Each object in the `pages` array has the original `page_id` and
+`mentions`. A document with no pages has `"pages": []`. A page with no detections
+has `"mentions": []`.
 
-Within each page, `name` and `context` are exact source evidence;
+Within each page, `name` and `context` are exact source evidence.
 `proposed_name` and `description` are nullable detection metadata. Each
-ordered `source_spans` element retains original page/region/line IDs (which
-may be missing/repeated), original zero-based list indices, and half-open
-`start`/`end` offsets in the OCR line transcription. Synthetic newlines
-have no span. Span-level page fields remain for complete standalone provenance
-even though mentions are grouped under their source page. Layout objects,
-chunk IDs, prompts, credentials and app identities are excluded. This is an
-inspection interface, not ALTO/PAGE annotation export, database persistence or
-document clustering.
+`source_spans` entry contains the original OCR `line_id` and half-open
+`start`/`end` transcription offsets. A line ID can be null or repeated.
+Synthetic newlines have no span. This output is for inspection.
 
 The diagnostic CLI accepts `--logging-level DEBUG|INFO|WARNING|ERROR` (default
 `INFO`), matching the main processing CLI. For example, append
@@ -1009,7 +997,7 @@ When AnnoPage supplies `caption_lines_metadata`, only references to original OCR
 caption view from **only those lines**, in the existing OCR reading order, joined
 by synthetic newlines. Unrelated intervening article lines are excluded, and
 reference-list order or duplicate references cannot reorder or duplicate source
-text. Region/line indices and original character offsets remain unchanged.
+text. The mappings retain the original lines and transcription offsets.
 Locate the assigned title uniquely in that reconstructed view using the same
 whitespace/dehyphenation comparison and character mappings. Every mention span
 must lie completely inside that title occurrence, including single-line and multiline
@@ -1045,11 +1033,9 @@ Unavailable or invalid mappings have no spatial locality, and the mention remain
 page evidence. Line object identity disambiguates repeated XML IDs.
 
 Each mention record contains `provenance` (`caption`, `surrounding`, `page`,
-`document`), `page_id`, verbatim `name` and `context`, nullable `proposed_name`
-and `description`, and ordered `source_spans` with the original page, region
-and line IDs, region and line indices, and half-open offsets. Face assignment
-omits document page indices from both mention records and source spans.
-Optional `cluster` contains `name`, `short_description`, `description`, and
+`document`), verbatim `name` and `context`, and nullable `proposed_name`
+and `description`. The engine uses original OCR spans to select the evidence
+category before rendering. Optional `cluster` contains `name`, `short_description`, `description`, and
 `provisional: true`. Cluster lookup uses
 **mention object membership**, never name equality or app IDs.
 
@@ -1154,7 +1140,9 @@ separate, even when both ultimately resolve to the same app ID.
 
 All decisions use the shared prompter with `raise_on_failure=True` and the strict
 Pydantic class `EntityMatchingResult`. Names, aliases, descriptions and source
-contexts are supplied to the **LLM for semantic assessment**. The external prompt
+contexts are supplied to the **LLM for semantic assessment**. Mention evidence
+contains its provenance, OCR name and context, proposed name, description and
+provisional cluster context. The external prompt
 instructs it to select a supported existing person, create only when the evidence
 justifies a distinct person (or a reliable named source has no candidates), and
 return `unresolved` on insufficient evidence. A retrieval score or vague hit alone

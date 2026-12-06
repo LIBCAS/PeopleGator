@@ -242,7 +242,7 @@ def test_export_every_face_unique_stable_unicode_and_no_xml_changes(tmp_path, fm
             result[path.name] = etree.tostring(root)
         return result
     assert normalized(before_dir) == normalized(after_dir)
-    # Repeated page/face IDs, delimiter collisions, separators and absent metadata.
+    # Repeated page and face IDs, escaped delimiters and absent metadata.
     for page in doc.page_layouts:
         page.id = '../same_page'
         faces = page.faces
@@ -254,6 +254,10 @@ def test_export_every_face_unique_stable_unicode_and_no_xml_changes(tmp_path, fm
     save_face_prompts(doc, out)
     files = sorted(out.glob('*.json'))
     assert len(files) == len(doc.faces)
+    stem = '..%2Fsame%5Fpage_..%2Fface%5Ftag'
+    assert {f.name for f in files} >= {f'{stem}.json', f'{stem}_2.json'}
+    assert json.loads((out / f'{stem}.json').read_text(encoding='utf-8')) == original
+    assert json.loads((out / f'{stem}_2.json').read_text(encoding='utf-8')) == []
     content = {f.name: f.read_text(encoding='utf-8') for f in files}
     lists = [json.loads(value) for value in content.values()]
     assert lists.count(original) == 1
@@ -286,10 +290,10 @@ def test_prompt_filename_uses_tag_region_or_literal_fallback(tmp_path):
     save_face_prompts(PeopleGatorDocument(page_layouts=[page]), tmp_path)
 
     assert {path.name: json.loads(path.read_text()) for path in tmp_path.iterdir()} == {
-        '0_page%5F1_0_tag%5F1.json': [],
-        '0_page%5F1_1_region%5F2.json': [],
-        '0_page%5F1_2_region%5F3.json': [],
-        '0_page%5F1_3_face.json': [],
+        'page%5F1_tag%5F1.json': [],
+        'page%5F1_region%5F2.json': [],
+        'page%5F1_region%5F3.json': [],
+        'page%5F1_face.json': [],
     }
 
 

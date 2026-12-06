@@ -198,7 +198,7 @@ def caption_mentions(page, source_region, caption, occurrences):
         page: Original page in OCR reading order.
         source_region: Image region with optional caption line references.
         caption: Assigned title string or None.
-        occurrences: Ordered original mention/resolved span-line pairs.
+        occurrences: Ordered original mention/resolved OCR spans.
 
     Returns:
         Associated mention/source pairs, without engine-specific prompt data.
@@ -212,7 +212,7 @@ def caption_mentions(page, source_region, caption, occurrences):
                      and line.transcription.strip()]
     located, caption_spans = False, ()
     if caption and _comparison(caption):
-        text, mappings, _ = page_text(page, None, lines=caption_lines or None)
+        text, mappings, _ = page_text(page, lines=caption_lines or None)
         normalized, offsets = normalize_ocr(text, casefold=False)
         matches = [mapping_source_spans(resolve_mappings(mappings, offsets[m.start()][0], offsets[m.end() - 1][1]))
                    for m in re.finditer(r'(?<!\w)' + re.escape(_comparison(caption)) + r'(?!\w)', normalized)]
@@ -222,10 +222,9 @@ def caption_mentions(page, source_region, caption, occurrences):
     for mention, sources in occurrences:
         if caption_lines or located:
             associated = bool(sources) and all(any(
-                span.source.region_index == cap.source.region_index
-                and span.source.line_index == cap.source.line_index
-                and cap.start <= span.start < span.end <= cap.end
-                for cap in caption_spans) for span, _ in sources)
+                line is caption_line and caption_start <= start < end <= caption_end
+                for caption_line, caption_start, caption_end in caption_spans)
+                for line, start, end in sources)
         else:
             mapped = bool(mention.spans)
             evidence = _comparison(mention.context) if isinstance(mention.context, str) else ''

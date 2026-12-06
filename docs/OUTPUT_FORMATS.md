@@ -493,13 +493,15 @@ Markdown fences and invalid JSON; attempts without a response use `null`.
 The prompt includes rendered text parts and their roles, including image labels
 when supplied, without image binary/base64 or request authentication/settings.
 
-Filenames use `<page_index>_<page_id>_<region_index>_<face_tag_or_id>.json`.
-Indices are zero-based positions in the final document/page region lists. IDs are
-percent-encoded (including underscores and path separators); missing IDs use
-`page`/`face`, and missing face tags fall back to region IDs. Indices keep names
-unique even for repeated IDs, missing metadata and equal tags on different pages.
-Names are stable for the same document ordering; rerunning export replaces the
-corresponding files. The exporter does not remove older files from the directory.
+Filenames use `<page_id>_<face_tag_or_id>.json`. A face without a tag
+uses its region ID. Missing page and face IDs fall back to `page` and `face`.
+The exporter percent-encodes each ID, including underscores and path separators.
+Page IDs are expected to be unique to address the source page files. If faces
+would receive the same filename in one export, the first keeps the base name
+and subsequent collisions gain `_2`, `_3` and so on before `.json`. This suffix
+only distinguishes files in that export. The same document and order produce
+the same filenames on rerun, replacing the corresponding files. The exporter
+leaves other files in the directory.
 
 These records are separate debugging artifacts, excluded from ALTO/PAGE XML,
 face `to_dict()` mappings and PeopleGatorApp payloads/imports. Complete trusted

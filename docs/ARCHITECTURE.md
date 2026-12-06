@@ -121,6 +121,21 @@ flowchart TD
 The broader system design also includes occurrences of person names in OCR text. `PeopleGatorTextEntityMention` and `PeopleGatorTextEntityCluster` represent related information in the current document model.
 
 
+## Original object references
+
+Use original objects throughout processing. Store the references an operation
+needs and read their intrinsic attributes directly. At the output boundary,
+derive the identifiers required by the consumer. An exception for stored
+indices, copied IDs or other indirect references requires explicit requester
+approval and a documented purpose, consumer, concrete failure, alternatives and
+reason that direct references are insufficient.
+
+A text chunk holds its original page, and OCR mappings and mention spans hold
+the original line with half-open transcription offsets. These references
+preserve occurrence identity when XML IDs repeat or are missing. Engines use
+the references to select OCR and semantic context for requests. Model responses
+use request-local identifiers for correlation.
+
 ## Repository responsibilities
 
 | Component | Responsibility |

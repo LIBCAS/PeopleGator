@@ -166,7 +166,7 @@ def test_cli_rejects_conflicting_embedding_destinations(tmp_path, monkeypatch, c
 
 
 @pytest.mark.parametrize('metadata_option', ['cli', 'ini'])
-def test_single_file_embedding_and_prompt_order_follow_resolved_pages(tmp_path, monkeypatch, document, metadata_option):
+def test_embedding_order_and_prompt_filenames_follow_resolved_pages(tmp_path, monkeypatch, document, metadata_option):
     from people_gator.core.document_parser import DocumentParser
     from people_gator.core.layout import PeopleGatorPageLayout
     from user_scripts import parse_folder
@@ -210,5 +210,9 @@ def test_single_file_embedding_and_prompt_order_follow_resolved_pages(tmp_path, 
     records = json.loads(output.read_text(encoding='utf-8'))
     assert [item['id'] for item in records] == [
         item.id for face in (first, second) for item in face.embeddings]
-    saved = [json.loads(path.read_text(encoding='utf-8')) for path in sorted(prompts.iterdir())]
-    assert saved == [first.face_metadata.prompts, second.face_metadata.prompts, []]
+    saved = {path.name: json.loads(path.read_text(encoding='utf-8')) for path in prompts.iterdir()}
+    assert saved == {
+        'str%C3%A1nka-2_face-3.json': first.face_metadata.prompts,
+        'page-1_face-1.json': second.face_metadata.prompts,
+        'page-1_face-2.json': [],
+    }

@@ -57,8 +57,6 @@ def test_native_checkpoint_pair(tmp_path, fmt):
     page, lazy_page = doc.page_layouts
     original_mention = page.text_entities[0]
     [(original_line, start, end)] = original_mention.spans
-    region_index, line_index = next((ri, li) for ri, region in enumerate(page.regions)
-                                   for li, line in enumerate(region.lines) if line is original_line)
     region = page.regions[0]
     saved_face = face(page, person, source=region)
     saved_face.face_metadata.prompts.append({'prompt': 'Čapek', 'response': 'raw'})
@@ -86,7 +84,7 @@ def test_native_checkpoint_pair(tmp_path, fmt):
     assert page.faces[0].source_region is page.regions[0]
     assert restored.extra['source_line'] is page.regions[0].lines[0]
     assert restored.extra['source_line'].transcription == region.lines[0].transcription
-    restored_line = page.regions[region_index].lines[line_index]
+    restored_line = next(line for line in page.lines_iterator() if line.id == original_line.id)
     restored_mention = page.text_entities[0]
     assert restored_mention.context == original_mention.context
     assert restored_mention.spans == [(restored_line, start, end)]
@@ -235,7 +233,8 @@ def test_inspect_pair_without_processing(tmp_path, monkeypatch, capsys):
     selected = json.loads(output.read_text())
     assert output.read_text(encoding='utf-8') == json.dumps(selected, ensure_ascii=True, indent=2) + '\n'
     assert selected['clusters'][0]['mentions'] == [0, 1]
-    assert selected['pages'][0]['mentions'][0]['source_spans'][0]['start'] == 0
+    assert selected['pages'][0]['mentions'][0]['source_spans'] == [
+        dict(line_id='l3', start=0, end=len(doc.text_entities[0].name))]
     assert 'ocr' not in selected['pages'][0]
     assert 'regions' not in selected['pages'][0]
     monkeypatch.setattr(sys, 'argv', ['inspect_checkpoint', str(stage / 'checkpoint.json')])
