@@ -78,13 +78,13 @@ def document(fmt='alto', names=('Karel Čapek', 'K. Čapek'), linked=None):
     doc = PeopleGatorDocument(page_layouts=pages)
     for page, name in zip(doc.page_layouts, names):
         first = LineAwareTextChunker(max_chars=10000).chunk_document(
-            PeopleGatorDocument(page_layouts=[page])).chunks[0].mappings[0].source
-        page.regions[first.region_index].lines[first.line_index].transcription = name + ', Czech writer.'
+            PeopleGatorDocument(page_layouts=[page])).chunks[0].mappings[0].line
+        first.transcription = name + ', Czech writer.'
     chunks = LineAwareTextChunker(max_chars=10000).chunk_document(doc).chunks
     members = []
     for page, chunk, name in zip(doc.page_layouts, chunks, names):
-        first = next(m for m in chunk.mappings if m.source is not None)
-        line = page.regions[first.source.region_index].lines[first.source.line_index]
+        first = next(m for m in chunk.mappings if m.line is not None)
+        line = first.line
         m = PeopleGatorTextEntityMention(name, chunk.text[first.start:first.end],
                 [(line, 0, len(name))], proposed_name='Karel Čapek', description='Czech writer')
         page.text_entities.append(m)
@@ -142,9 +142,11 @@ def test_text_only_cross_page_aliases_rerun_and_xml(engine, fmt, tmp_path):
                                                                description='Karel Čapek byl český spisovatel.',
                                                                short_description='Český spisovatel.')
     data = engine.llm_prompter.call_args.kwargs['data']
-    assert len(data['context']['sources']) == 2
-    assert [s['page_index'] for s in data['context']['sources']] == [0, 1]
-    assert [s['source_spans'][0]['page_index'] for s in data['context']['sources']] == [0, 1]
+    sources = data['context']['sources']
+    assert sources == [dict(provenance='text', name=m.name, context=m.context, proposed_name=m.proposed_name,
+                            description=m.description, cluster=dict(name=cluster.name,
+                                short_description=cluster.short_description, description=cluster.description,
+                                provisional=True)) for m in members]
     wrappers = [m.page_identity for m in members]
     engine.process_document(doc)
     assert [m.page_identity for m in members] == wrappers
@@ -889,7 +891,11 @@ def test_documented_external_prompt_renders_new_context_and_typed_provider_schem
     for key in ('type', 'properties', 'required', 'additionalProperties'):
         assert schema[key] == expected_schema[key]
     rendered = request['input'][1]['content'][0]['text']
-    assert 'SOURCE EVIDENCE:' in rendered and 'source_spans' in rendered
+    evidence = json.loads(rendered.split('SOURCE EVIDENCE: ', 1)[1].split('CANDIDATES: ', 1)[0])
+    assert [record['context'] for record in evidence['sources']] == [
+        'Karel Čapek, Czech writer.', 'K. Čapek, Czech writer.']
+    for record in evidence['sources']:
+        assert set(record) == {'provenance', 'name', 'context', 'proposed_name', 'description', 'cluster'}
     if with_candidates:
         candidate_data = json.loads(rendered.split('CANDIDATES: ', 1)[1])
         assert candidate_data[0]['entity_id'] == 'existing'

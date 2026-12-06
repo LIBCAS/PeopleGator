@@ -47,7 +47,7 @@ For changes confined to documentation, run applicable documentation checks and i
 
 ## Text chunking
 
-`tests/test_text_chunking.py` covers factory defaults/validation, `CHUNKING_*` option extraction, source reading order, verbatim Unicode/whitespace, line/page boundaries, hard budgets, overlap and synthetic separators. It verifies that every source character can be mapped back to its original page/region/line/offset, that overlapping windows have stable occurrence keys, and that source layouts remain unchanged. ALTO/PAGE integration fixtures require processing extras; lightweight chunk tests run without the processing stack.
+`tests/test_text_chunking.py` covers factory defaults/validation, `CHUNKING_*` option extraction, source reading order, verbatim Unicode/whitespace, line/page boundaries, hard budgets, overlap and synthetic separators. It verifies that every source character can be mapped back to its original page/region/line/offset, that overlapping windows resolve to the same original line objects and offsets, and that source layouts remain unchanged. ALTO/PAGE integration fixtures require processing extras; lightweight chunk tests run without the processing stack.
 
 ```bash
 python -m pytest -q tests/test_text_chunking.py

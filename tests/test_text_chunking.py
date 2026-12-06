@@ -11,7 +11,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from people_gator.text import (
-    ChunkMapping, LineAwareTextChunker, SourceLine, SourceSpan,
+    ChunkMapping, LineAwareTextChunker,
     TextChunkCollection, TextChunker, text_chunker_factory,
 )
 
@@ -56,23 +56,27 @@ def test_canonical_page_text_filters_original_lines_in_reading_order():
     from people_gator.text.chunking import page_text
     last, middle, first = region('Čapek', id='last'), region('article'), region('Karel', id='first')
     p = page(last, middle, first, reading_order={'first': 0, 'r': 1, 'last': 2})
-    text, mappings, ends = page_text(p, 7, lines=[last.lines[0], first.lines[0], first.lines[0]])
+    text, mappings, ends = page_text(p, lines=[last.lines[0], first.lines[0], first.lines[0]])
     assert text == 'Karel\nČapek' and ends == [5, 11]
-    assert [(m.source.region_index if m.source else None, m.start, m.end) for m in mappings] == [(2, 0, 5), (None, 5, 6), (0, 6, 11)]
-    assert all(m.source.page_index == 7 for m in mappings if m.source)
+    assert [(m.start, m.end) for m in mappings] == [(0, 5), (5, 6), (6, 11)]
+    assert mappings[0].line is first.lines[0]
+    assert mappings[1].line is None
+    assert mappings[2].line is last.lines[0]
 
 
 @pytest.mark.parametrize('start,end,expected', [(0, 0, []), (1, 6, [(11, 14), (20, 21)]), (4, 5, [])])
 def test_direct_mapping_span_resolution_matches_chunk_contract(start, end, expected):
     from people_gator.text.chunking import TextChunk, resolve_mappings, mapping_source_spans
-    a = SourceLine(None, 'repeated', 0, 'r', 0, 'l')
-    b = SourceLine(None, 'repeated', 0, 'r', 1, 'l')
+    a, b = region('abcd', 'ef').lines
+    original_page = page()
     mappings = (ChunkMapping(0, 2, a, 10, 12), ChunkMapping(2, 4, a, 12, 14),
                 ChunkMapping(4, 5), ChunkMapping(5, 7, b, 20, 22))
     direct = mapping_source_spans(resolve_mappings(mappings, start, end))
-    assert direct == TextChunk(9, 'abcd\nef', None, 0, 7, mappings).source_spans(start, end)
-    assert [(span.start, span.end) for span in direct] == expected
-    assert all(span.source.page_index is None for span in direct)
+    assert direct == TextChunk('abcd\nef', original_page, mappings).source_spans(start, end)
+    assert [(start, end) for _, start, end in direct] == expected
+    if direct:
+        assert direct[0][0] is a
+        assert direct[1][0] is b
 
 
 @pytest.mark.parametrize("method", ["LINES", "LINE_AWARE"])
@@ -166,7 +170,9 @@ def test_direct_constructor_invalid(maximum, overlap):
 ])
 @pytest.mark.parametrize("maximum", range(1, 13))
 def test_exhaustive_coverage_and_exact_overlap(texts, maximum):
-    source = document(page(region(*texts)))
+    source_region = region(*texts)
+    source_page = page(source_region)
+    source = document(source_page)
     canonical = "\n".join(text for text in texts if text)
     for overlap in range(maximum):
         chunks = LineAwareTextChunker(maximum, overlap).chunk_document(source).chunks
@@ -174,44 +180,44 @@ def test_exhaustive_coverage_and_exact_overlap(texts, maximum):
         reconstructed = ""
         counts = Counter()
         for index, chunk in enumerate(chunks):
-            assert chunk.index == index
             assert 0 < len(chunk.text) <= maximum
-            assert chunk.text == canonical[chunk.page_start:chunk.page_end]
+            assert chunk.page is source_page
+            window_start = len(reconstructed) - overlap if index else 0
+            assert chunk.text == canonical[window_start:window_start + len(chunk.text)]
             assert chunk.mappings[0].start == 0
             assert chunk.mappings[-1].end == len(chunk.text)
             assert all(a.end == b.start for a, b in zip(chunk.mappings, chunk.mappings[1:]))
             if index:
                 previous = chunks[index - 1]
-                assert chunk.page_start == previous.page_end - overlap
-                assert chunk.page_end > previous.page_end
+                assert len(chunk.text) > overlap
                 assert previous.text[-overlap:] == chunk.text[:overlap] if overlap else True
                 reconstructed += chunk.text[overlap:]
             else:
-                assert chunk.page_start == 0
                 reconstructed += chunk.text
             for mapping in chunk.mappings:
                 value = chunk.text[mapping.start:mapping.end]
-                if mapping.source is None:
+                if mapping.line is None:
                     assert value == "\n"
                     assert mapping.line_start is mapping.line_end is None
                 else:
-                    address = mapping.source
-                    assert (address.page_index, address.region_index) == (0, 0)
-                    original = texts[address.line_index]
+                    assert any(mapping.line is line for line in source_region.lines)
+                    original = mapping.line.transcription
                     assert value == original[mapping.line_start:mapping.line_end]
                     assert len(value) == mapping.line_end - mapping.line_start
-                    counts.update((address.line_index, i) for i in range(mapping.line_start, mapping.line_end))
+                    counts.update((id(mapping.line), i) for i in range(mapping.line_start, mapping.line_end))
         assert reconstructed == canonical
-        assert set(counts) == {(line, offset) for line, text in enumerate(texts) for offset in range(len(text))}
+        assert set(counts) == {(id(line), offset) for line in source_region.lines
+                               for offset in range(len(line.transcription))}
 
 
 def test_line_boundaries_and_page_policy():
     source = document(page(region("abcd", "ef", "gh")), page(region("ij")), page())
     chunks = LineAwareTextChunker(7, 0).chunk_document(source).chunks
     assert [c.text for c in chunks] == ["abcd\nef", "\ngh", "ij"]
-    assert [c.page_index for c in chunks] == [0, 0, 1]
-    assert [(c.page_start, c.page_end) for c in chunks] == [(0, 7), (7, 10), (0, 2)]
-    assert chunks[1].mappings[0].source is None
+    first, second, _ = source.page_layouts
+    assert chunks[0].page is chunks[1].page is first
+    assert chunks[2].page is second
+    assert chunks[1].mappings[0].line is None
 
 
 def test_substring_mapping_and_overlap_keys():
@@ -221,16 +227,18 @@ def test_substring_mapping_and_overlap_keys():
     start = first.text.index("Čapek")
     other_start = second.text.index("Čapek")
     assert first.source_spans(start, start + 5) == second.source_spans(other_start, other_start + 5)
-    all_text = LineAwareTextChunker().chunk_document(document(page(region("Karel", "Čapek")))).chunks[0]
+    original_region = region("Karel", "Čapek")
+    all_text = LineAwareTextChunker().chunk_document(document(page(original_region))).chunks[0]
+    first_line, second_line = original_region.lines
     assert all_text.text == "Karel\nČapek"
     assert all_text.resolve(3, 8) == (
-        ChunkMapping(3, 5, SourceLine(0, "p", 0, "r", 0, "line"), 3, 5),
+        ChunkMapping(3, 5, first_line, 3, 5),
         ChunkMapping(5, 6),
-        ChunkMapping(6, 8, SourceLine(0, "p", 0, "r", 1, "line"), 0, 2),
+        ChunkMapping(6, 8, second_line, 0, 2),
     )
     assert all_text.source_spans(3, 8) == (
-        SourceSpan(SourceLine(0, "p", 0, "r", 0, "line"), 3, 5),
-        SourceSpan(SourceLine(0, "p", 0, "r", 1, "line"), 0, 2),
+        (first_line, 3, 5),
+        (second_line, 0, 2),
     )
     assert all_text.source_spans(5, 6) == ()
     assert all_text.resolve(2, 2) == ()
@@ -238,8 +246,9 @@ def test_substring_mapping_and_overlap_keys():
         with pytest.raises(ValueError):
             all_text.resolve(start, end)
     split = LineAwareTextChunker(4).chunk_document(document(page(region("abcdefgh")))).chunks[1]
-    assert split.source_spans(1, 3)[0].start == 5
-    assert split.source_spans(1, 3)[0].end == 7
+    (line, start, end), = split.source_spans(1, 3)
+    assert line is split.page.regions[0].lines[0]
+    assert (start, end) == (5, 7)
 
 
 def test_empty_irregular_nontext_and_immutability():
@@ -255,13 +264,12 @@ def test_empty_irregular_nontext_and_immutability():
     assert first == chunker.chunk_document(source)
     assert source == original
     assert first.chunks[0].text.startswith(" \t\n")
-    assert first.chunks[0].mappings[0].source.region_index == 3
-    assert first.chunks[0].mappings[0].source.line_index == 5
+    assert first.chunks[0].mappings[0].line is text.lines[5]
     empty_page = page()
     assert chunker.chunk_document(document(page(region()), empty_page)).chunks == ()
 
 
-def test_reading_order_ids_objects_and_stable_addresses():
+def test_reading_order_ids_objects_and_original_line_identity():
     a, b, c = region("A", id="a"), region("B", id="b"), region("C", id="c")
     layout = page(a, b, c, reading_order={"b": 0, "a": 1})
     source = document(layout, page(region("A", id="a")))
@@ -269,9 +277,10 @@ def test_reading_order_ids_objects_and_stable_addresses():
     chunks = LineAwareTextChunker().chunk_document(source).chunks
     assert [c.text for c in chunks] == ["B\nA\nC", "A"]
     assert source == original
-    assert [m.source.region_index for m in chunks[0].mappings if m.source] == [1, 0, 2]
-    assert chunks[0].source_spans(2, 3) != chunks[1].source_spans(0, 1)
-    # Upstream also supports object keys. They must not replace source IDs.
+    mapped_lines = [m.line for m in chunks[0].mappings if m.line is not None]
+    assert [id(line) for line in mapped_lines] == [id(r.lines[0]) for r in (b, a, c)]
+    assert chunks[0].source_spans(2, 3)[0][0] is not chunks[1].source_spans(0, 1)[0][0]
+    # Upstream also supports object keys for reading order.
     class HashableRegion:
         id = "x"
         category = None
@@ -281,10 +290,12 @@ def test_reading_order_ids_objects_and_stable_addresses():
     layout.reading_order = {obj: -1, "b": 0}
     assert LineAwareTextChunker().chunk_document(source).chunks[0].text == "X\nB\nA\nC"
     duplicate_ids = document(page(region("a"), region("a")), page(region("a")),
-                             page(region("a", "a")))
-    spans = [m.source for c in LineAwareTextChunker().chunk_document(duplicate_ids).chunks
-             for m in c.mappings if m.source]
-    assert len(set(spans)) == 5
+                             page(region("a", "a"), id=None))
+    expected_lines = [line for p in duplicate_ids.page_layouts for r in p.regions for line in r.lines]
+    mapped_lines = [m.line for c in LineAwareTextChunker().chunk_document(duplicate_ids).chunks
+                    for m in c.mappings if m.line is not None]
+    assert [id(line) for line in mapped_lines] == [id(line) for line in expected_lines]
+    assert len({id(line) for line in mapped_lines}) == 5
 
 
 def test_import_and_chunking_without_runtime_dependencies(tmp_path):
@@ -321,17 +332,15 @@ def test_real_xml_layouts(format, page_count, tmp_path, runtime_mode):
     first = LineAwareTextChunker().chunk_document(source)
     assert first == LineAwareTextChunker().chunk_document(source)
     assert [c.text for c in first.chunks] == ["Čapek 😀\n Karel \nMarie"] * page_count
-    for chunk in first.chunks:
-        assert [m.source.region_id for m in chunk.mappings if m.source] == ["r2", "r1", "r1"]
-        assert [m.source.line_id for m in chunk.mappings if m.source] == ["l3", "l1", "l2"]
-        for mapping in chunk.mappings:
-            if mapping.source:
-                address = mapping.source
-                p = source.page_layouts[address.page_index]
-                r = p.regions[address.region_index]
-                line = r.lines[address.line_index]
-                assert (address.page_id, address.region_id, address.line_id) == (p.id, r.id, line.id)
-                assert chunk.text[mapping.start:mapping.end] == line.transcription[mapping.line_start:mapping.line_end]
+    for chunk, source_page in zip(first.chunks, source.page_layouts):
+        assert chunk.page is source_page
+        regions = {region.id: region for region in source_page.regions}
+        expected_lines = [regions["r2"].lines[0], *regions["r1"].lines]
+        mappings = [mapping for mapping in chunk.mappings if mapping.line is not None]
+        assert [m.line.id for m in mappings] == ["l3", "l1", "l2"]
+        for mapping, line in zip(mappings, expected_lines):
+            assert mapping.line is line
+            assert chunk.text[mapping.start:mapping.end] == line.transcription[mapping.line_start:mapping.line_end]
     assert snapshots == [(p.id, list(p.regions), [(r.id, [(l.id, l.transcription) for l in r.lines])
                          for r in p.regions]) for p in source.page_layouts]
     assert source.page_images == {}

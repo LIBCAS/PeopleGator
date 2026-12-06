@@ -46,14 +46,14 @@ def _off_page_entities(page, document, membership, occurrences):
     for other_page in document.page_layouts:
         if other_page is page:
             continue
-        for mention, sources in other_page.resolve_text_entities():
+        for mention in other_page.text_entities:
             if id(mention) in seen:
                 continue
             seen.add(id(mention))
             cluster = membership.get(id(mention))
             if cluster is not None and id(cluster) in on_page:
                 continue
-            record = mention.to_evidence_record(other_page, sources, 'document')
+            record = mention.to_evidence_record('document')
             if cluster is None:
                 result.append(record)
             else:
@@ -99,16 +99,16 @@ def select_entity_contexts(page, selections, document: PeopleGatorDocument):
         captions = captions_by_source[caption_key]
         result = {key: [] for key in ('caption_entities', 'surrounding_entities', 'page_entities', 'document_entities')}
         result['caption_entities'] = [
-            mention.to_evidence_record(page, sources, 'caption', membership.get(id(mention)))
-            for mention, sources in captions
+            mention.to_evidence_record('caption', membership.get(id(mention)))
+            for mention, _ in captions
         ]
         if not captions:
             crop = box(*context_bbox)
             for mention, sources in occurrences:
                 cluster = membership.get(id(mention))
-                result['page_entities'].append(mention.to_evidence_record(page, sources, 'page', cluster))
+                result['page_entities'].append(mention.to_evidence_record('page', cluster))
                 if any(Polygon(line.polygon).intersection(crop).area > 0 for _, line in sources):
-                    result['surrounding_entities'].append(mention.to_evidence_record(page, sources, 'surrounding', cluster))
+                    result['surrounding_entities'].append(mention.to_evidence_record('surrounding', cluster))
             if document_entities is None:
                 document_entities = _off_page_entities(page, document, membership, occurrences)
             result['document_entities'] = deepcopy(document_entities)

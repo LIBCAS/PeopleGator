@@ -85,6 +85,26 @@ def test_manual_deduplication_uses_line_objects_with_repeated_ids():
     assert manual.spans == [(second, 0, 5)] and manual.context == 'manual'
 
 
+def test_detection_keeps_original_pages_and_lines_when_ids_repeat_or_are_missing():
+    doc = document('Karel came')
+    for page_id in ('p', None, None):
+        other, = document('Karel came').page_layouts
+        other.id = page_id
+        doc.page_layouts.append(other)
+    detector = engine()
+    detector.llm_prompter = Mock(return_value={'entities': [entity()]})
+
+    assert detector.process_document(doc) is doc
+    detector.process_document(doc)
+
+    for page in doc.page_layouts:
+        mention, = page.text_entities
+        (line, start, end), = mention.spans
+        assert line is page.regions[0].lines[0]
+        assert (start, end) == (0, 5)
+    assert len({id(page.text_entities[0]) for page in doc.page_layouts}) == 4
+
+
 @pytest.mark.parametrize('offsets', [(0,), ([], 5)], ids=['missing-end', 'unhashable-start'])
 def test_malformed_existing_offsets_do_not_interrupt_detection(offsets):
     from people_gator.core.layout import PeopleGatorTextEntityMention

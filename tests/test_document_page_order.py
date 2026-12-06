@@ -77,9 +77,11 @@ def test_loads_metadata_order_with_original_identifiers_and_ocr(xml_input, tmp_p
     assert [page.metadata['people_gator_metadata']['label'] for page in doc.page_layouts] == ['front', 'back']
     chunks = list(text_chunker_factory({}).chunk_document(doc).chunks)
     assert [chunk.text for chunk in chunks] == ['Čapek 😀\n Karel \nMarie', 'Novák 😀\n Karel \nMarie']
-    for index, chunk in enumerate(chunks):
-        assert [(span.source.page_index, span.source.page_id, span.source.line_id, span.start, span.end)
-                for span in chunk.source_spans(0, 5)] == [(index, expected_ids[index], 'l3', 0, 5)]
+    for page, chunk in zip(doc.page_layouts, chunks):
+        assert chunk.page is page
+        (line, start, end), = chunk.source_spans(0, 5)
+        assert line is next(line for line in page.lines_iterator() if line.id == 'l3')
+        assert (start, end) == (0, 5)
 
 
 @pytest.mark.parametrize('metadata', [[], 'text', 1, True, None],

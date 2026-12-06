@@ -121,6 +121,16 @@ flowchart TD
 The broader system design also includes occurrences of person names in OCR text. `PeopleGatorTextEntityMention` and `PeopleGatorTextEntityCluster` represent related information in the current document model.
 
 
+## OCR source ownership
+
+A text chunk uses its original page, and each OCR mapping or mention span uses
+the original line with half-open transcription offsets. These references preserve
+occurrence identity when XML IDs repeat or are missing. Consume regions and pages
+directly where their geometry or layout is needed. Keep only the references needed
+for the operation and derive external identifiers from those objects at the output
+boundary. Engine evidence includes the OCR and semantic context needed for the
+task. Response correlation uses the request's own identifiers.
+
 ## Repository responsibilities
 
 | Component | Responsibility |

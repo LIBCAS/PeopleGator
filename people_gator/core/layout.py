@@ -3,6 +3,7 @@ import logging
 import cv2
 import json
 import numpy as np
+from collections.abc import Iterable
 
 from functools import partial
 from lxml import etree as ET
@@ -811,7 +812,7 @@ class PeopleGatorTextEntityMention:
     def __init__(self,
                  name: str,
                  context: str,
-                 spans: list[tuple[TextLine, int, int]] | None = None,
+                 spans: Iterable[tuple[TextLine, int, int]] | None = None,
                  page_identity: PeopleGatorPageIdentity | None = None,
                  proposed_name: str | None = None,
                  description: str | None = None):
@@ -860,27 +861,15 @@ class PeopleGatorTextEntityMention:
             resolved.append((SourceSpan(source, start, end), line))
         return resolved
 
-    def to_evidence_record(self, page, sources, provenance, cluster=None, *, page_index: int | None = None):
-        """Serialize original mention data and an optional cluster without resolving it again.
+    def to_evidence_record(self, provenance, cluster=None):
+        """Serialize mention evidence and optional provisional cluster metadata.
 
         Args:
-            page: Original source page.
-            sources: Already-resolved source span/line pairs.
             provenance: Evidence label selected by the calling engine.
             cluster: Optional owning cluster whose provisional metadata is included.
-            page_index: Document position to include in the record and source spans, if supplied.
-
-        Returns:
-            A fresh record, including independent source and optional cluster dictionaries.
         """
-        include_page_index = page_index is not None
-        record = {'provenance': provenance}
-        if include_page_index:
-            record['page_index'] = page_index
-        record.update(page_id=page.id, name=self.name, context=self.context,
-                      proposed_name=self.proposed_name, description=self.description,
-                      source_spans=[span.to_dict(include_page_index=include_page_index)
-                                    for span, _ in sources])
+        record = dict(provenance=provenance, name=self.name, context=self.context,
+                      proposed_name=self.proposed_name, description=self.description)
         if cluster is not None:
             record['cluster'] = dict(name=cluster.name, short_description=cluster.short_description,
                                      description=cluster.description, provisional=True)
@@ -1184,14 +1173,6 @@ class PeopleGatorDocument:
             for mention in cluster.text_entities:
                 membership.setdefault(id(mention), cluster)
         return membership
-
-    def text_entity_pages(self):
-        """Locate original mentions in page order; repeated references use their first page."""
-        pages = {}
-        for index, page in enumerate(self.page_layouts):
-            for mention in page.text_entities:
-                pages.setdefault(id(mention), (index, page))
-        return pages
 
     def validate_text_entity_clusters(self, clusters):
         """Validate nonempty, original, disjoint membership without choosing an identity.

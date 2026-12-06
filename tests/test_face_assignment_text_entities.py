@@ -103,15 +103,12 @@ def test_caption_association_returns_original_objects_and_resolved_spans():
     associated = caption_mentions(p, source(), 'Straße', occurrences)
     assert associated[0][1] is occurrences[0][1]
     assert associated[0][0] is original
-    source_span, source_line = associated[0][1][0]
-    assert (source_line, source_span.start, source_span.end) == original.spans[0]
-    assert associated[0][1][0][1] is p.regions[0].lines[0]
-    assert caption_mentions(p, source(), 'STRASSE', occurrences) == []
-    from people_gator.engines.text_entity_detection import match_mention
-    assert match_mention('Straße', 'STRASSE', 'STRASSE') == (0, 6, 0, 6)
+    span, source_line = associated[0][1][0]
+    assert source_line is p.regions[0].lines[0]
+    assert (span.start, span.end) == (0, len(source_line.transcription))
 
 
-def test_fallback_resolves_each_original_occurrence_once(monkeypatch):
+def test_fallback_only_resolves_local_occurrences(monkeypatch):
     from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityCluster
     from people_gator.engines.face_assignment import select_entity_context
     p, q, r = page(line('Local')), page(line('Alias'), line('Homonym')), page(line('Other alias'))
@@ -125,7 +122,7 @@ def test_fallback_resolves_each_original_occurrence_once(monkeypatch):
         spies.append(spy)
     result = select_entity_context(p, source('No title match'), (0, 0, 50, 50), 'No title match', doc)
     assert names(result['surrounding_entities']) == ['Local']
-    assert [spy.call_count for spy in spies] == [1, 1, 1, 1]
+    assert [spy.call_count for spy in spies] == [1, 0, 0, 0]
     assert names(result['document_entities']) == ['Person', 'Homonym']
     assert names(result['document_entities'][0]['sources']) == ['Alias', 'Other alias']
 
@@ -141,10 +138,8 @@ def test_caption_source_objects_override_same_names_and_titles():
     assert names(result['caption_entities']) == ['Karel Čapek']
     record = result['caption_entities'][0]
     assert record == {
-        'provenance': 'caption', 'page_id': p.id,
+        'provenance': 'caption',
         'name': a.name, 'context': a.context, 'proposed_name': a.proposed_name, 'description': a.description,
-        'source_spans': [{'page_id': p.id, 'region_index': 0,
-                          'region_id': 'repeated-region', 'line_index': 0, 'line_id': 'repeated-line', 'start': 0, 'end': 11}],
         'cluster': {'name': 'Karel', 'short_description': 'writer', 'description': None, 'provisional': True}}
     assert all(result[k] == [] for k in ['surrounding_entities', 'page_entities', 'document_entities'])
     assert names(select([p], source('Ada Lovelace', [p.regions[0].lines[2]]))['caption_entities']) == [c.name]
@@ -163,8 +158,6 @@ def test_fallback_keeps_surrounding_whole_page_and_off_page_separate(title):
     assert names(result['surrounding_entities']) == [local.name]
     assert names(result['page_entities']) == [local.name, other.name]
     assert names(result['document_entities']) == [background.name]
-    assert result['document_entities'][0]['source_spans'][0]['line_id'] == off.regions[0].lines[0].id
-    assert result['page_entities'][1]['source_spans'][0]['line_index'] == 1
     assert result['surrounding_entities'][0]['provenance'] == 'surrounding'
     assert result['page_entities'][0]['provenance'] == 'page'
     json.dumps(result, ensure_ascii=False)
@@ -177,7 +170,7 @@ def test_text_only_caption_uses_complete_context_not_proposed_names():
     mention(p, 2)
     result = select([p], source('Left: Karel Čapek.'))
     assert names(result['caption_entities']) == ['Karel Čapek']
-    assert result['caption_entities'][0]['source_spans'][0]['line_index'] == 0
+    assert result['caption_entities'][0]['context'] == 'Left: Karel Čapek.'
     for title in ['Proposed Karel Čapek', 'JoAnn', 'Karel Čapek']:
         assert select([p], source(title))['caption_entities'] == []
     p.regions[0].lines.append(line('Left: Karel Čapek.', y=120))
@@ -194,7 +187,7 @@ def test_multiline_unicode_hyphenation_and_repeated_ids():
     p.text_entities = [m]
     result = select([p], source('Karel Čapek 😀'))
     assert names(result['caption_entities']) == [m.name]
-    assert result['caption_entities'][0]['source_spans'][1]['line_index'] == 1
+    assert result['caption_entities'][0]['context'] == m.context
     assert names(select([p], bbox=(0, 12, 20, 17))['surrounding_entities']) == [m.name]
     # A foreign line's reused XML ID does not make it local.
     m.spans = [(line(first.transcription), 0, 5)]
@@ -232,9 +225,6 @@ def test_empty_locality_and_absent_stages(case):
         del p.text_entities
         with pytest.raises(AttributeError, match='text_entities'):
             select([p, q])
-        from people_gator.core.layout import PeopleGatorDocument
-        with pytest.raises(AttributeError, match='text_entities'):
-            PeopleGatorDocument(page_layouts=[p]).text_entity_pages()
         return
     result = select([p, q])
     assert result['surrounding_entities'] == []
@@ -309,7 +299,7 @@ def test_preparation_reuses_sources_and_selection_across_faces_and_images(tmp_pa
         assert item.entity_context == expected[i // 2 if mode == 'single' else i]
     assert local.call_count == 1 and captions.call_count == 2
     assert membership.call_count == 1
-    assert off_page.call_count == (0 if branch == 'caption' else 1)
+    off_page.assert_not_called()
     # Reusing a selection must not alias mutable records between requests.
     key = 'caption_entities' if branch != 'fallback' else 'page_entities'
     data[0].entity_context[key][0]['name'] = 'changed'
@@ -336,18 +326,17 @@ def test_multi_selection_keeps_crop_specific_surrounding_evidence(monkeypatch):
     assert captions.call_count == 1
 
 
-@pytest.mark.parametrize('page_index', [7, None])
-def test_caption_mapping_uses_page_local_ocr_without_artificial_chunk(monkeypatch, page_index):
+def test_caption_mapping_uses_page_local_ocr_without_artificial_chunk(monkeypatch):
     from people_gator.core import utils
     p = page(line('Alice'))
     original = mention(p)
-    occurrences = [(original, original.resolve_sources(p, page_index))]
+    occurrences = [(original, original.resolve_sources(p, None))]
     builder = Mock(wraps=utils.page_text)
     monkeypatch.setattr(utils, 'page_text', builder)
     monkeypatch.setattr(utils, 'TextChunk', Mock(side_effect=AssertionError('artificial chunk')), raising=False)
     result = utils.caption_mentions(p, source(), 'Alice', occurrences)
     assert result[0][0] is original
-    assert builder.call_args.args[1] is None
+    builder.assert_called_once_with(p, lines=None)
 
 
 @pytest.mark.parametrize('with_cluster', [False, True])
@@ -355,23 +344,16 @@ def test_mention_evidence_serialization_is_shared_and_independent(with_cluster):
     from people_gator.core.layout import PeopleGatorTextEntityCluster
     p = page(line('Alice'))
     original = mention(p)
-    sources = original.resolve_sources(p, 7)
     cluster = PeopleGatorTextEntityCluster([original], name='Alice', short_description='writer') if with_cluster else None
-    first = original.to_evidence_record(p, sources, 'caption', cluster, page_index=7)
-    second = original.to_evidence_record(p, sources, 'text', cluster, page_index=7)
+    first = original.to_evidence_record('caption', cluster)
+    second = original.to_evidence_record('text', cluster)
     assert first == dict(second, provenance='caption')
-    assert set(first) == {'provenance', 'page_index', 'page_id', 'name', 'context', 'proposed_name', 'description', 'source_spans'} | ({'cluster'} if with_cluster else set())
-    assert first['source_spans'] == [sources[0][0].to_dict()]
-    face_record = original.to_evidence_record(p, sources, 'caption', cluster)
-    assert 'page_index' not in face_record
-    span, = face_record['source_spans']
-    assert span == {key: value for key, value in first['source_spans'][0].items() if key != 'page_index'}
-    first['source_spans'][0]['start'] = 999
+    assert set(first) == {'provenance', 'name', 'context', 'proposed_name', 'description'} | (
+        {'cluster'} if with_cluster else set())
     if with_cluster:
         assert first['cluster'] == {'name': 'Alice', 'short_description': 'writer', 'description': None, 'provisional': True}
         first['cluster']['name'] = 'changed'
         assert second['cluster']['name'] == cluster.name == 'Alice'
-    assert second['source_spans'][0]['start'] == original.spans[0][1] == 0
 
 
 @pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
@@ -407,7 +389,9 @@ def test_all_engine_modes_exact_requests_and_null_preservation(tmp_path, mode, c
         for key in keys:
             actual, _ = json.JSONDecoder().raw_decode(text.split(key.upper() + ':\n', 1)[1].lstrip())
             assert actual == data[key]
-            assert '"page_index"' not in json.dumps(actual)
+            for field in ('page_index', 'region_index', 'line_index', 'page_id', 'region_id',
+                          'line_id', 'source_spans'):
+                assert json.dumps(field) + ':' not in json.dumps(actual)
         content = request['input'][1]['content']
         from people_gator.engines.llm import encode_image_to_base64
         assert [item['image_url'] for item in content[1:]] == [encode_image_to_base64(image) for image in images]
@@ -440,13 +424,11 @@ def test_all_engine_modes_exact_requests_and_null_preservation(tmp_path, mode, c
                 assert names(data['document_entities']) == ['Background cluster']
                 record, = data['document_entities'][0]['sources']
                 assert record['name'] == 'Background'
-                assert record['source_spans'][0]['end'] == len('Background')
+                assert record['context'] == 'Background'
             else:
                 assert data['document_entities'] == []
         record, = data['caption_entities'] if caption else data['surrounding_entities']
-        span, = record['source_spans']
-        assert span['line_index'] == source_index
-        assert (span['start'], span['end']) == (0, len(record['name']))
+        assert record['context'] == f'Caption {"AB"[source_index]}'
         assert len(images) == (2 if mode == 'single' else 1)
         assert images[-1].shape == (70, 50, 3)
         if mode == 'single':
@@ -702,7 +684,6 @@ def test_text_only_caption_is_bound_to_original_character_occurrence():
     title = 'caption: Karel and Ada.'
     result = select([p], source(title))
     assert names(result['caption_entities']) == ['Karel', 'Ada']
-    assert [r['source_spans'][0]['start'] for r in result['caption_entities']] == [24, 34]
     # If only the unrelated article occurrence was detected, do not borrow it.
     p.text_entities = p.text_entities[:1]
     assert select([p], source(title))['caption_entities'] == []
@@ -764,8 +745,8 @@ def test_real_document_parser_detection_clustering_then_face_context(tmp_path, m
     for p, data in zip(doc.page_layouts, face_requests):
         record = data['caption_entities'][0]
         assert record['name'] == 'Čapek' and record['cluster']['name'] == 'Karel Čapek'
-        assert record['page_id'] == record['source_spans'][0]['page_id'] == p.id
-        assert 'page_index' not in json.dumps(record)
+        assert p.text_entities[0].spans[0][0] is next(
+            line for line in p.lines_iterator() if line.id == 'l3')
         assert data['document_entities'] == []
     assert [region for p in doc.page_layouts for region in p.regions] == original_regions
     assert all(ln.transcription == text for ln, text in ocr)
@@ -780,8 +761,7 @@ def test_text_only_metadata_evidence_retains_multiline_ocr():
     src = source('Portrait of Karel Čapek.')
     record = select([p], src)['caption_entities'][0]
     assert record['name'] == 'Karel\nČapek'
-    span, = record['source_spans']
-    assert (span['start'], span['end']) == (0, len(record['name']))
+    assert record['context'] == 'Karel\nČapek'
 
 
 @pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
@@ -830,7 +810,6 @@ def test_assigned_captions_sharing_one_ocr_line_select_only_their_characters():
     for title, name in [('Image A: Alice Smith.', 'Alice Smith'), ('Image B: Bob Jones.', 'Bob Jones')]:
         result = select([p], source(title, [p.regions[0].lines[0]]))
         assert names(result['caption_entities']) == [name]
-        assert result['caption_entities'][0]['source_spans'][0]['start'] == text.index(name)
         assert all(result[key] == [] for key in ['surrounding_entities', 'page_entities', 'document_entities'])
 
 
@@ -924,7 +903,7 @@ def test_noncontiguous_caption_lines_in_all_engine_modes(tmp_path, mode):
     assert len(requests) == (4 if mode == 'single' else 2)
     for data in requests:
         assert names(data['caption_entities']) == ['Caption A', 'Caption B', 'Caption A\nCaption B']
-        assert [span['line_index'] for span in data['caption_entities'][-1]['source_spans']] == [0, 2]
+        assert data['caption_entities'][-1]['context'] == 'Caption A\nCaption B'
         assert data['surrounding_entities'] == data['page_entities'] == data['document_entities'] == []
     assert [mention_fields(m) for m in p.text_entities] == before
     assert [ln.transcription for ln in p.regions[0].lines] == ['Caption A', 'Article', 'Caption B']
@@ -948,7 +927,7 @@ def test_foreign_line_mention_remains_page_evidence():
     result = select([p])
     assert names(result['surrounding_entities']) == ['Alice Smith']
     assert names(result['page_entities']) == ['Alice Smith', 'Bob Jones']
-    assert result['page_entities'][1]['source_spans'] == []
+    assert result['page_entities'][1]['context'] == 'Bob Jones'
 
 
 def test_caption_view_retains_region_reading_order_offsets_and_dehyphenation():
@@ -957,7 +936,7 @@ def test_caption_view_retains_region_reading_order_offsets_and_dehyphenation():
     last = line('pek. Image B: Bob Jones.')
     article = line('Ada Lovelace')
     p = page()
-    # Original region indices differ from their OCR reading order.
+    # Layout order differs from OCR reading order.
     p.regions = [NS(id='end', category='text', lines=[last]),
                  NS(id='article', category='text', lines=[article]),
                  NS(id='start', category='text', lines=[first])]
@@ -970,8 +949,6 @@ def test_caption_view_retains_region_reading_order_offsets_and_dehyphenation():
     p.text_entities = [m, bob]
     result = select([p], source('Karel Čapek.', [last, first, line(article.transcription)]))
     assert names(result['caption_entities']) == [m.name]
-    records = result['caption_entities'][0]['source_spans']
-    assert [record['region_index'] for record in records] == [2, 0]
-    assert [(record['start'], record['end']) for record in records] == [(6, len(first.transcription)), (0, 3)]
+    assert result['caption_entities'][0]['context'] == m.context
     assert m.spans == spans
     assert [r.lines[0].transcription for r in p.regions] == [last.transcription, article.transcription, first.transcription]

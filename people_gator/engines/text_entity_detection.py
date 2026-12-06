@@ -222,7 +222,7 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                     # Keep malformed annotations outside the deduplication index.
                     continue
             existing_spans[id(page)] = occurrences
-        for chunk in self.chunker.chunk_document(document).chunks:
+        for number, chunk in enumerate(self.chunker.chunk_document(document).chunks):
             if not chunk.text.strip():
                 continue
             try:
@@ -230,9 +230,9 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                                            response_model=TextEntityDetectionResult)
                 result = TextEntityDetectionResult.model_validate(result)
             except Exception as exc:
-                logger.error('Document %s: text detection page=%d chunk=%d failed (%s); detection stopped',
-                             document.id, chunk.page_index, chunk.index, type(exc).__name__)
-                raise RuntimeError(f'Text detection failed at page {chunk.page_index}, chunk {chunk.index}; '
+                logger.error('Document %s: text detection page=%s chunk=%d failed (%s); detection stopped',
+                             document.id, chunk.page.id, number, type(exc).__name__)
+                raise RuntimeError(f'Text detection failed at page {chunk.page.id}, chunk {number}; '
                                    'check LLM service and response format') from None
             rejected = result._rejected_candidates
             for entity in result.entities:
@@ -246,18 +246,16 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                     if not spans:
                         rejected += 1
                         continue
-                    page = document.page_layouts[chunk.page_index]
-                    line_spans = [(page.regions[span.source.region_index].lines[span.source.line_index],
-                                   span.start, span.end) for span in spans]
-                    occurrence = tuple((id(line), start, end) for line, start, end in line_spans)
+                    page = chunk.page
+                    occurrence = tuple((id(line), start, end) for line, start, end in spans)
                     key = (id(page), occurrence)
                     if key in staged or occurrence in existing_spans[id(page)]:
                         continue
                     staged[key] = (page, PeopleGatorTextEntityMention(
-                        name=chunk.text[start:end], context=chunk.text[a:b], spans=line_spans,
+                        name=chunk.text[start:end], context=chunk.text[a:b], spans=spans,
                         proposed_name=entity.name, description=entity.info))
-            logger.debug('Text detection page=%d chunk=%d entities=%d rejected=%d',
-                         chunk.page_index, chunk.index, len(result.entities), rejected)
+            logger.debug('Text detection page=%s chunk=%d entities=%d rejected=%d',
+                         chunk.page.id, number, len(result.entities), rejected)
         for page, mention in staged.values():
             page.text_entities.append(mention)
         logger.info('Text detection added %d mentions', len(staged))

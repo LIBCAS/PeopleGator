@@ -167,27 +167,18 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
         names.extend(n for c in unit.clusters for m in c.text_entities for n in (m.proposed_name, m.name))
         return _strings(names)
 
-    def _evidence(self, unit, identities, pages, membership):
+    def _evidence(self, unit, identities):
         """Construct matching-specific source payloads from original model references.
 
         Args:
             unit: Original cluster/face reference group.
             identities: Current identities, read before this unit is processed.
-            pages: First source page/index keyed by original mention identity.
-            membership: First owning text cluster keyed by original mention identity.
         """
         names = self._names(unit, identities)
         descriptions = _strings([d for c in unit.clusters for d in (c.short_description, c.description)] +
                                 [m.description for c in unit.clusters for m in c.text_entities])
-        sources = []
-        for cluster in unit.clusters:
-            for mention in cluster.text_entities:
-                if id(mention) not in pages:
-                    continue
-                index, page = pages[id(mention)]
-                record = mention.to_evidence_record(page, mention.resolve_sources(page, index), 'text',
-                                                    membership.get(id(mention)), page_index=index)
-                sources.append(record)
+        sources = [mention.to_evidence_record('text', cluster)
+                   for cluster in unit.clusters for mention in cluster.text_entities]
         return {'name': names[0] if names else '', 'aliases': names[1:],
                 'short_description': next((_text(c.short_description) for c in unit.clusters
                                            if _text(c.short_description)), ''),
@@ -258,8 +249,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                     units.remove(unit)
         # Preserve source order even when several explicit reference groups join.
         cluster_order = {id(c): i for i, c in enumerate(clusters)}
-        face_order = {id(f): (pi, ri) for pi, p in enumerate(document.page_layouts)
-                      for ri, f in enumerate(p.regions)}
+        face_order = {id(face): order for order, face in enumerate(document.faces)}
         for unit in units:
             unit.clusters.sort(key=lambda c: cluster_order[id(c)])
             unit.faces.sort(key=lambda pair: face_order[id(pair[1])])
@@ -279,15 +269,13 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             logger.warning('Database API service is not initialized. Skipping entity matching.')
             return document
         units = self._units(document)
-        pages = document.text_entity_pages()
-        membership = document.text_entity_membership()
         cache = {}
         known = []
         for unit in units:
             identities = unit.identities()
             resolved = [i.peoplegator_id for i in identities if i.peoplegator_id is not None]
             if resolved:
-                source = self._evidence(unit, identities, pages, membership)
+                source = self._evidence(unit, identities)
                 known.extend((source, entity_id) for entity_id in resolved)
         logger.info('Entity matching: %d document identity units', len(units))
         linked = failed = skipped = 0
@@ -306,7 +294,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 self._apply(document, unit, next(iter(protected)))
                 linked += 1
                 continue
-            source = self._evidence(unit, identities, pages, membership)
+            source = self._evidence(unit, identities)
             name = source['name']
             if (not name or not any(c.isalpha() for c in name)
                     or name.casefold() in {'none', 'null', 'unknown', 'unnamed', 'unidentified', 'person'}):

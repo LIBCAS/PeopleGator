@@ -248,21 +248,17 @@ All result records are frozen dataclasses and collections use tuples:
 | Record | Fields / semantics |
 | --- | --- |
 | `TextChunkCollection` | Ordered `chunks` tuple. |
-| `TextChunk` | Exact `text`, contiguous document-wide `index` starting at zero, `page_index`, half-open `page_start`/`page_end` in canonical page text, and ordered `mappings`. |
-| `ChunkMapping` | Half-open chunk `start`/`end`; `source` address and original transcription `line_start`/`line_end`. Synthetic newlines have `source=None` and both line offsets `None`. Mappings partition the full chunk text. |
-| `SourceLine` | `page_id`, `region_id`, `line_id` plus zero-based `page_index`, `region_index`, `line_index` in the **original** document lists. Indices distinguish reused or missing IDs; IDs remain verbatim, including `None`. |
-| `SourceSpan` | `source`, `start`, `end` in original OCR text; hashable occurrence key, independent of chunk boundaries. |
+| `TextChunk` | Exact `text`, the original `page`, and ordered `mappings`. |
+| `ChunkMapping` | Half-open chunk `start`/`end`, the original OCR `line`, and half-open transcription `line_start`/`line_end`. Synthetic newlines have `line=None` and both line offsets `None`. Mappings partition the full chunk text. |
 
-`chunk.resolve(start, end)` clips mappings for a substring and retains separators;
-returned chunk offsets remain relative to the full chunk. `chunk.source_spans`
-returns a tuple of canonical `SourceSpan` keys, excluding separators and merging
-adjacent contiguous spans of the same line. Both accept half-open integer offsets
-within the chunk (including empty intervals), rejecting invalid offsets with
-`ValueError`. Multiline matches yield several source spans without searching OCR
-again or guessing coordinates. These keys identify overlap-induced repeats
-within the same unchanged document; downstream consumers must retain their own
-document identity when comparing across documents. Reordering/editing source
-layouts invalidates addresses. Occurrence de-duplication itself is not performed.
+`chunk.resolve(start, end)` clips mappings for a substring and retains separators.
+Returned chunk offsets remain relative to the full chunk. `chunk.source_spans`
+returns a tuple of `(TextLine, start, end)` spans, excluding separators and merging
+adjacent contiguous spans of the same original line. Both accept half-open integer
+offsets within the chunk, including empty intervals, and raise `ValueError` for invalid
+offsets. Multiline matches yield one span per original line interval. Line object
+identity and offsets let consumers recognize overlap-induced repeats even when XML
+IDs are repeated or missing. The chunker leaves de-duplication to its consumers.
 
 Minimal adapter inside the detector, with `engine_config` referring to its
 own ConfigParser engine section (ConfigParser lowercases option keys by default):
@@ -429,7 +425,7 @@ lexicographically.
 
 `PeopleGatorDocument.page_order` stores the resolved source stems separately
 from the original JSON in `source_metadata`. `page_layouts` holds the pages
-in processing order and supplies the zero-based indices for OCR provenance.
+in processing order.
 Documents created from in-memory layouts preserve the given sequence and
 have an empty `page_order` because source filename stems are unavailable.
 Region reading order within each page continues to follow the XML.
@@ -439,7 +435,7 @@ Region reading order within each page continues to follow the XML.
 When export creates a page in PeopleGatorApp, it sends `page_number` as the
 one-based position in the resolved document order. Failed creations and
 existing pages still occupy their positions. Existing pages retain their
-stored page numbers, including null. OCR source indices stay zero-based.
+stored page numbers, including null.
 
 Use the existing CLI to send faces from [PeopleGator-annotated PAGE XML](OUTPUT_FORMATS.md#page-xml)
 to PeopleGatorApp. Configure `[DB_API]` with the destination URL and credentials,
@@ -695,8 +691,8 @@ hyphenation and synthetic inter-line newlines. A mention's ordered `spans` list
 contains `(TextLine, start, end)` tuples with direct references to the original
 lines and half-open transcription offsets. A single-line mention has one tuple
 and a multiline mention has one tuple per original line interval. Synthetic
-separators have no span. Consumers derive page, region and line addresses from
-the source layout when needed. `page_identity` is optional, and `identity_name`
+separators have no span. Consumers use the original line for OCR and spatial
+association. `page_identity` is optional, and `identity_name`
 returns `None` for unresolved mentions. Canonical name and supporting description
 are stored separately as `proposed_name` and `description`.
 
@@ -1045,11 +1041,9 @@ Unavailable or invalid mappings have no spatial locality, and the mention remain
 page evidence. Line object identity disambiguates repeated XML IDs.
 
 Each mention record contains `provenance` (`caption`, `surrounding`, `page`,
-`document`), `page_id`, verbatim `name` and `context`, nullable `proposed_name`
-and `description`, and ordered `source_spans` with the original page, region
-and line IDs, region and line indices, and half-open offsets. Face assignment
-omits document page indices from both mention records and source spans.
-Optional `cluster` contains `name`, `short_description`, `description`, and
+`document`), verbatim `name` and `context`, and nullable `proposed_name`
+and `description`. The engine uses original OCR spans to select the evidence
+category before rendering. Optional `cluster` contains `name`, `short_description`, `description`, and
 `provisional: true`. Cluster lookup uses
 **mention object membership**, never name equality or app IDs.
 
@@ -1154,7 +1148,9 @@ separate, even when both ultimately resolve to the same app ID.
 
 All decisions use the shared prompter with `raise_on_failure=True` and the strict
 Pydantic class `EntityMatchingResult`. Names, aliases, descriptions and source
-contexts are supplied to the **LLM for semantic assessment**. The external prompt
+contexts are supplied to the **LLM for semantic assessment**. Mention evidence
+contains its provenance, OCR name and context, proposed name, description and
+provisional cluster context. The external prompt
 instructs it to select a supported existing person, create only when the evidence
 justifies a distinct person (or a reliable named source has no candidates), and
 return `unresolved` on insufficient evidence. A retrieval score or vague hit alone
