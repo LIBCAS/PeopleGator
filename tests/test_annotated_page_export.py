@@ -157,7 +157,7 @@ def test_replay_looks_up_every_face_and_creates_missing_person_once(run_cli, nam
     connector.get.side_effect = get
     connector.post.side_effect = post
     connector.put.side_effect = put
-    other_ids = {'wikidata': 'Q155855', 'unknown': 'ignore'}
+    other_ids = {'wikidata_id': 'Q155855', 'nlcr_authority_id': 'jk01021023', 'viaf': '123'}
     faces = {
         'p1': [face_xml('first', PERSON_ID, name, other_ids),
                face_xml('second', PERSON_ID, 'Different recorded name'),
@@ -169,7 +169,8 @@ def test_replay_looks_up_every_face_and_creates_missing_person_once(run_cli, nam
         document = run(faces)
         assert next(f for f in document.faces if f.id == 'first').face_metadata.page_identity.identity.name == name
         creation = call.put(f'{API}/entities/{PERSON_ID}', json={
-            'entity_type': 'person', 'name': '' if name is None else name, 'wikidata_id': 'Q155855'})
+            'entity_type': 'person', 'name': '' if name is None else name,
+            'wikidata_id': 'Q155855', 'nlcr_authority_id': 'jk01021023'})
         export_calls = [c for c in connector.method_calls
                         if '/entities' in c.args[0] or c.args[0] == API + '/faces']
         face_calls = [c for c in export_calls if c.args[0] == API + '/faces']
@@ -236,3 +237,111 @@ def test_failed_put_skips_only_the_affected_face(run_cli, caplog):
         ('linked', EXISTING_ID), ('unlinked', None), ('legacy', 'invalid-uuid')]
     assert 'Failed to resolve entity' in caplog.text
     assert 'Created face skipped' not in caplog.text
+
+
+@pytest.mark.parametrize('outcome', ['confirmed', 'not_found', 'invalid'])
+def test_export_only_refreshes_linked_text_once_and_exports_on_lookup_failure(run_cli, outcome, caplog):
+    connector, run = run_cli
+    record = {
+        'entity_id': PERSON_ID, 'entity_type': 'person', 'name': 'Confirmed name',
+        'description': 'Confirmed description', 'short_description': 'Confirmed summary',
+        'wikidata_id': 'Q155855', 'nlcr_authority_id': None,
+    }
+    source_id_to_payload = {}
+
+    def text_region(page_id):
+        entry = {
+            'mention_id': 'occurrence-1', 'type': 'person', 'name': 'OCR name', 'start': 0, 'end': 8,
+            'page_identity': {
+                'tag_id': 'person-' + page_id, 'mods_id': 'MODS_PERSON-' + page_id,
+                'record_identifier': 'record-' + page_id, 'confidence': .9,
+                'identity': {'name': 'Stale name', 'peoplegator_id': PERSON_ID,
+                             'description': 'Old description', 'short_description': 'Old summary',
+                             'other_ids': {'wikidata_id': 'Q1'}},
+            },
+        }
+        custom = escape(json.dumps({'text_entities': [entry]}), quote=True)
+        return ('<TextRegion id="ocr"><Coords points="0,0 30,0 30,16 0,16"/>'
+                f'<TextLine id="line" custom="{custom}"><Coords points="1,1 29,1 29,12 1,12"/>'
+                '<Baseline points="1,9 29,9"/><TextEquiv><Unicode>OCR name</Unicode></TextEquiv>'
+                '</TextLine></TextRegion>')
+
+    def get(url, params=None):
+        if url == API + '/documents/lookup':
+            return response(200, {'source_id': 'app-document'})
+        if url == API + '/pages/lookup':
+            return response(200, {'source_id': SOURCE_IDS[params['page_id']]})
+        if url == API + '/face-models':
+            return response(200, {'items': []})
+        assert url == f'{API}/entities/{PERSON_ID}'
+        if outcome == 'not_found':
+            return response(404)
+        return response(200, record if outcome == 'confirmed' else dict(record, entity_type='organization'))
+
+    def post(url, json):
+        assert url == API + '/text-mentions'
+        source_id_to_payload[json['source_id']] = json
+        return response(201, dict(json, mention_id=EXISTING_ID))
+
+    connector.get.side_effect = get
+    connector.post.side_effect = post
+    connector.put.return_value = response(200, {})
+    with caplog.at_level(logging.WARNING):
+        document = run({page_id: [text_region(page_id)] for page_id in SOURCE_IDS})
+
+    assert connector.get.call_args_list.count(call(f'{API}/entities/{PERSON_ID}')) == 1
+    cluster, = document.text_entity_clusters
+    assert len(cluster.text_entities) == 2
+    for page, mention in zip(document.page_layouts, cluster.text_entities, strict=True):
+        assert mention.page_identity.identity is cluster.identity
+        assert mention.page_identity.tag_id == 'person-' + page.id
+        assert mention.page_identity.mods_id == 'MODS_PERSON-' + page.id
+        assert mention.page_identity.record_identifier == 'record-' + page.id
+        assert mention.page_identity.confidence == .9
+        assert mention.spans == [(page.regions[0].lines[0], 0, 8)]
+        assert source_id_to_payload[SOURCE_IDS[page.id]] == {
+            'name': 'OCR name', 'context': None, 'entity_id': PERSON_ID,
+            'source_id': SOURCE_IDS[page.id], 'entity_link_state': 'automatic',
+        }
+    if outcome == 'confirmed':
+        assert cluster.identity.name == 'Confirmed name'
+        assert cluster.identity.description == 'Confirmed description'
+        assert cluster.identity.short_description == 'Confirmed summary'
+        assert cluster.identity.other_ids == {'wikidata_id': 'Q155855'}
+    else:
+        assert cluster.identity.name == 'Stale name'
+        assert cluster.identity.description == 'Old description'
+        assert cluster.identity.short_description == 'Old summary'
+        assert cluster.identity.other_ids == {'wikidata_id': 'Q1'}
+        assert 'linked text identity refresh' in caplog.text.lower()
+
+
+def test_app_face_import_uses_full_authority_keys():
+    from people_gator.core.document_parser import import_document
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout
+
+    page = PeopleGatorPageLayout('p1', (32, 32))
+    document = PeopleGatorDocument(id='doc', name='Document', library='library', page_layouts=[page])
+    service = Mock()
+    service.get_document_info.return_value = {'source_id': 'app-document'}
+    service.get_page_info.return_value = {'source_id': SOURCE_IDS['p1']}
+    service.get_faces_for_page.return_value = {'items': [{
+        'identifier': 'face_1', 'entity_id': PERSON_ID, 'confidence': .9,
+        'bounding_box': {'x': 3, 'y': 3, 'width': 10, 'height': 11},
+        'keypoints': [{'type': key, 'x': x, 'y': y}
+                      for key, (x, y) in zip(POINT_NAMES, POINTS, strict=True)],
+    }]}
+    service.get_entity_info.return_value = {
+        'entity_id': PERSON_ID, 'entity_type': 'person', 'name': 'Canonical name',
+        'description': 'Confirmed details', 'short_description': 'Confirmed summary',
+        'wikidata_id': 'Q155855', 'nlcr_authority_id': 'jk01021023',
+    }
+
+    assert import_document(document, service) is document
+
+    portrait, = page.faces
+    identity = portrait.face_metadata.page_identity.identity
+    assert (identity.peoplegator_id, identity.name) == (PERSON_ID, 'Canonical name')
+    assert (identity.description, identity.short_description) == ('Confirmed details', 'Confirmed summary')
+    assert identity.other_ids == {'wikidata_id': 'Q155855', 'nlcr_authority_id': 'jk01021023'}
+    service.get_entity_info.assert_called_once_with(PERSON_ID)

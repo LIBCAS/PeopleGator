@@ -2,6 +2,7 @@ import cv2
 import logging
 
 from http import HTTPStatus
+from typing import Literal
 from urllib.parse import urljoin
 from uuid import UUID
 
@@ -12,6 +13,31 @@ from people_gator.core.layout import PeopleGatorFaceRegionLayout, PeopleGatorIde
 
 
 logger = logging.getLogger(__name__)
+
+
+class AppPersonResponse(BaseModel):
+    """Confirmed person fields shared by the app's GET, POST and PATCH entity responses."""
+
+    entity_id: str = Field(strict=True, pattern=r"\S")
+    entity_type: Literal["person"]
+    name: str = Field(strict=True, pattern=r"\S")
+    description: str | None
+    short_description: str | None
+    wikidata_id: str | None
+    nlcr_authority_id: str | None
+
+    def authority_ids(self):
+        """Return the confirmed authority fields, including explicit nulls."""
+        return {"wikidata_id": self.wikidata_id, "nlcr_authority_id": self.nlcr_authority_id}
+
+    def to_identity(self, other_ids):
+        """Decode confirmed person fields into an identity.
+
+        Args:
+            other_ids: Authority dictionary to store on the identity.
+        """
+        return PeopleGatorIdentity(self.name, self.entity_id, other_ids,
+                                   description=self.description, short_description=self.short_description)
 
 
 class FaceModelResponse(BaseModel):
@@ -1074,8 +1100,10 @@ class DatabaseApiService:
             "entity_type": "person",
             "name": identity.name if identity.name is not None else "",
         }
-        if identity.other_ids and identity.other_ids.get("wikidata"):
-            payload["wikidata_id"] = identity.other_ids["wikidata"]
+        if identity.other_ids:
+            for key in ("wikidata_id", "nlcr_authority_id"):
+                if identity.other_ids.get(key):
+                    payload[key] = identity.other_ids[key]
 
         response = self.connector.put(url, json=payload)
         if response.status_code not in (HTTPStatus.CREATED, HTTPStatus.OK):

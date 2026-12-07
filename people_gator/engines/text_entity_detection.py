@@ -8,7 +8,10 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, PrivateAttr, ValidationError, field_validator, model_validator
 
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
-from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityMention
+from people_gator.core.layout import (
+    PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorPageIdentity, PeopleGatorTextEntityMention,
+    new_text_identity_ids,
+)
 from people_gator.text import text_chunker_factory
 from people_gator.text.chunking import normalize_ocr
 
@@ -251,12 +254,15 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                     key = (id(page), occurrence)
                     if key in staged or occurrence in existing_spans[id(page)]:
                         continue
-                    staged[key] = (page, PeopleGatorTextEntityMention(
-                        name=chunk.text[start:end], context=chunk.text[a:b], spans=spans,
-                        proposed_name=entity.name, description=entity.info))
+                    detected_mention = PeopleGatorTextEntityMention(
+                        name=chunk.text[start:end], context=chunk.text[a:b], spans=spans)
+                    identity = PeopleGatorIdentity(entity.name, None, description=entity.info)
+                    staged[key] = (page, detected_mention, identity)
             logger.debug('Text detection page=%s chunk=%d entities=%d rejected=%d',
                          chunk.page.id, number, len(result.entities), rejected)
-        for page, mention in staged.values():
+        for page, mention, identity in staged.values():
+            tag_id, mods_id = new_text_identity_ids(page)
+            mention.page_identity = PeopleGatorPageIdentity(tag_id, mods_id, identity)
             page.text_entities.append(mention)
         logger.info('Text detection added %d mentions', len(staged))
         return document

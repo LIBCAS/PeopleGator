@@ -60,19 +60,24 @@ class Position:
 
 
 class PeopleGatorIdentity:
-    """A proposed person name, optional app ID, and external authority IDs."""
+    """Canonical person information and optional app and authority identifiers."""
 
-    def __init__(self, name: str|None, peoplegator_id: str|None, other_ids: dict[str, str]|None = None):
-        """Store a proposed name and optional app/external identifiers.
+    def __init__(self, name: str|None, peoplegator_id: str|None, other_ids: dict[str, str]|None = None,
+                 *, description: str | None = None, short_description: str | None = None):
+        """Store canonical person information and optional app/external identifiers.
 
         Args:
             name: Proposed person name, or None when unknown.
             peoplegator_id: App person identifier, or None when unresolved.
             other_ids: External authority-to-identifier mapping, or None.
+            description: Optional detailed person description.
+            short_description: Optional concise person description.
         """
         self.name: str|None = name
         self.peoplegator_id: str|None = peoplegator_id
         self.other_ids: dict[str, str]|None = other_ids
+        self.description = description
+        self.short_description = short_description
 
     def __repr__(self):
         """Return a diagnostic representation of the stored fields.
@@ -81,6 +86,51 @@ class PeopleGatorIdentity:
             A diagnostic string; it may contain document or person data.
         """
         return f"PeopleGatorIdentity(name={self.name}, peoplegator_id={self.peoplegator_id}, other_ids={self.other_ids})"
+
+    def has_same_person_fields(self, other):
+        """Compare person values stored in two identity snapshots.
+
+        Args:
+            other: Person identity to compare with this one.
+        """
+        return (self.name == other.name and self.description == other.description
+                and self.short_description == other.short_description and self.other_ids == other.other_ids)
+
+    @staticmethod
+    def reconcile_authority_ids(identities, confirmed=None):
+        """Combine authority values while protecting entries the app has not confirmed.
+
+        Args:
+            identities: Original person identities supplying local authority values.
+            confirmed: App authority fields present in the response. A null clears that field.
+
+        Returns:
+            The reconciled authority dictionary or None when no values remain.
+
+        Raises:
+            ValueError: Two local values disagree for a field the app has not confirmed.
+        """
+        confirmed = confirmed if confirmed is not None else {}
+        result = {key: value for key, value in confirmed.items() if value is not None}
+        for identity in identities:
+            for key, value in (identity.other_ids or {}).items():
+                if key in confirmed:
+                    continue
+                if key in result and result[key] != value:
+                    raise ValueError("Conflicting local authority IDs")
+                result[key] = value
+        return result or None
+
+    def update_person_fields(self, source):
+        """Apply another snapshot's person fields to this identity object.
+
+        Args:
+            source: Person identity supplying the complete person fields.
+        """
+        self.name = source.name
+        self.description = source.description
+        self.short_description = source.short_description
+        self.other_ids = source.other_ids.copy() if source.other_ids is not None else None
 
     def to_altoxml(self, mods, mods_namespace):
         """Append the personal name and authority IDs to a MODS element.
@@ -93,11 +143,16 @@ class PeopleGatorIdentity:
 
     def to_dict(self):
         """Return a serializable mapping of the stored fields."""
-        return {
+        data = {
             "name": self.name,
             "peoplegator_id": self.peoplegator_id,
-            "other_ids": self.other_ids
+            "other_ids": self.other_ids,
         }
+        if self.description is not None:
+            data["description"] = self.description
+        if self.short_description is not None:
+            data["short_description"] = self.short_description
+        return data
 
     @classmethod
     def from_dict(cls, data: dict):
@@ -110,7 +165,8 @@ class PeopleGatorIdentity:
         peoplegator_id: str|None = data.get("peoplegator_id")
         other_ids: dict[str, str]|None = data.get("other_ids")
 
-        return cls(name=name, peoplegator_id=peoplegator_id, other_ids=other_ids)
+        return cls(name=name, peoplegator_id=peoplegator_id, other_ids=other_ids,
+                   description=data.get("description"), short_description=data.get("short_description"))
     
     @staticmethod
     def _add_name_element(mods, mods_namespace, name: str|None, peoplegator_id: str|None, other_ids: dict[str, str]|None = None):
@@ -771,14 +827,13 @@ class PeopleGatorFaceRegionLayout(RegionLayout):
 
         source_region = find_source_region_by_bounding_box(page_layout, (x, y, x + width, y + height))
 
-        identity_name = None
-        peoplegator_id = None
-
+        identity = PeopleGatorIdentity(None, None)
         if db_entity is not None:
-            identity_name = db_entity.get("name")
-            peoplegator_id = db_entity.get("entity_id")
-
-        identity = PeopleGatorIdentity(name=identity_name, peoplegator_id=peoplegator_id)
+            authority_ids = {key: db_entity[key] for key in ("wikidata_id", "nlcr_authority_id")
+                             if db_entity.get(key) is not None}
+            identity = PeopleGatorIdentity(
+                db_entity.get("name"), db_entity.get("entity_id"), authority_ids or None,
+                description=db_entity.get("description"), short_description=db_entity.get("short_description"))
 
         person_region_id = get_next_region_id(page_layout, prefix="person")
         page_identity = PeopleGatorPageIdentity(tag_id=person_region_id,
@@ -811,25 +866,19 @@ class PeopleGatorTextEntityMention:
                  name: str,
                  context: str,
                  spans: Iterable[tuple[TextLine, int, int]] | None = None,
-                 page_identity: PeopleGatorPageIdentity | None = None,
-                 proposed_name: str | None = None,
-                 description: str | None = None):
-        """Initialize an OCR mention and its optional identity and detection metadata.
+                 page_identity: PeopleGatorPageIdentity | None = None):
+        """Initialize an OCR mention with its original evidence and optional identity.
 
         Args:
             name: Original OCR name of the person in this occurrence.
             context: Original surrounding OCR text.
             spans: Ordered original lines with inclusive start and exclusive end offsets.
-            page_identity: Optional page-local metadata for a linked identity.
-            proposed_name: Optional canonical detection name, separate from OCR.
-            description: Optional detection context in the source language.
+            page_identity: Optional page-local wrapper for the person identity.
         """
         self.name = name
         self.context = context
         self.spans: list[tuple[TextLine, int, int]] = list(spans) if spans is not None else []
         self.page_identity = page_identity
-        self.proposed_name = proposed_name
-        self.description = description
 
     def validated_spans(self, page):
         """Return validated original OCR spans for this occurrence.
@@ -859,11 +908,17 @@ class PeopleGatorTextEntityMention:
         Args:
             cluster: Optional owning cluster whose provisional metadata is included.
         """
+        identity = self.page_identity.identity if self.page_identity is not None else None
         record = dict(name=self.name, context=self.context,
-                      proposed_name=self.proposed_name, description=self.description)
+                      proposed_name=identity.name if identity is not None else None,
+                      description=identity.description if identity is not None else None)
         if cluster is not None:
-            record['cluster'] = dict(name=cluster.name, short_description=cluster.short_description,
-                                     description=cluster.description, provisional=True)
+            consolidated = cluster.identity
+            record['cluster'] = dict(
+                name=consolidated.name if consolidated is not None else None,
+                short_description=consolidated.short_description if consolidated is not None else None,
+                description=consolidated.description if consolidated is not None else None,
+                provisional=True)
         return record
 
     @property
@@ -996,28 +1051,28 @@ class PeopleGatorPageLayout(AnnoPagePageLayout):
 
 
 class PeopleGatorTextEntityCluster:
-    """Document-wide mention group with a proposed name and optional app identity."""
+    """Document-wide group of original mentions and their consolidated identity."""
 
     def __init__(self,
                  text_entities: list[PeopleGatorTextEntityMention],
-                 identity: PeopleGatorIdentity | None = None,
-                 name: str|None = None,
-                 description: str|None = None,
-                 short_description: str|None = None):
+                 identity: PeopleGatorIdentity | None = None):
         """Initialize PeopleGatorTextEntityCluster from the supplied settings and data.
 
         Args:
             text_entities: Text mentions belonging to this identity cluster.
-            identity: Optional shared app identity; None before linking.
-            name: Proposed person name, or None when unknown.
-            description: Optional long person or cluster description.
-            short_description: Optional concise evidence-based description.
+            identity: Consolidated person identity, which can be unlinked or absent.
         """
         self.text_entities: list[PeopleGatorTextEntityMention] = text_entities
         self.identity: PeopleGatorIdentity | None = identity
-        self.name: str|None = name
-        self.description: str|None = description
-        self.short_description: str|None = short_description
+
+    def member_identities(self):
+        """Return the existing person identities of the original members."""
+        return [mention.page_identity.identity for mention in self.text_entities
+                if mention.page_identity is not None and mention.page_identity.identity is not None]
+
+    def linked_member_identities(self):
+        """Return the existing linked person identities of the cluster's members."""
+        return [identity for identity in self.member_identities() if identity.peoplegator_id is not None]
 
     def __repr__(self):
         """Return a diagnostic representation of the stored fields.
@@ -1025,7 +1080,7 @@ class PeopleGatorTextEntityCluster:
         Returns:
             A diagnostic string; it may contain document or person data.
         """
-        return f"PeopleGatorTextEntityCluster(name={self.name}, identity_id={self.identity.peoplegator_id if self.identity else None}, num_entities={len(self.text_entities)})"
+        return f"PeopleGatorTextEntityCluster(identity={self.identity!r}, num_entities={len(self.text_entities)})"
 
 
 class PageOrderError(ValueError):
@@ -1336,7 +1391,6 @@ class PeopleGatorDocument:
             alto_version: ALTO writer version; defaults to ALTO v4.4.
         """
         if self.page_layouts:
-            self.distribute_text_entity_identities()
             parser = ET.XMLParser(remove_blank_text=True)
 
             for page_layout in self.page_layouts:
@@ -1389,20 +1443,18 @@ class PeopleGatorDocument:
         self._apply_page_metadata()
 
     def to_pagexml(self, output_dir):
-        """Write PAGE files after distributing shared text identities.
+        """Write PAGE files with the current text mention identity snapshots.
 
         Args:
             output_dir: Existing directory for generated output files.
         """
-        if self.page_layouts:
-            self.distribute_text_entity_identities()
-            for page_layout in self.page_layouts:
-                output_path = os.path.join(output_dir, f"{page_layout.id}.xml")
-                page_layout.to_pagexml(output_path)
-                logger.debug("Document %s: wrote PAGE page %s", self.id, page_layout.id)
+        for page_layout in self.page_layouts:
+            output_path = os.path.join(output_dir, f"{page_layout.id}.xml")
+            page_layout.to_pagexml(output_path)
+            logger.debug("Document %s: wrote PAGE page %s", self.id, page_layout.id)
 
     def build_text_entity_clusters(self, drop_mentions_identities=False, create_clusters_without_identity=False):
-        """Group text mentions by app identity and optionally detach their identities.
+        """Rebuild linked groups and share an existing identity when snapshots agree.
 
         Args:
             drop_mentions_identities: Whether to detach mention identities after clustering; defaults to False.
@@ -1425,43 +1477,139 @@ class PeopleGatorDocument:
                     clusters.append(cluster)
                     identity_to_cluster[identity_id] = cluster
 
-                if drop_mentions_identities and text_entity.page_identity:
-                    text_entity.page_identity.identity = None
-
+        consistent = []
+        for identity_id, cluster in identity_to_cluster.items():
+            identity = cluster.identity
+            if identity_id is not None and any(not identity.has_same_person_fields(mention.page_identity.identity)
+                                               for mention in cluster.text_entities):
+                logger.warning("Text cluster has inconsistent linked snapshots; original identities preserved")
+                cluster.identity = None
+                continue
+            if drop_mentions_identities:
+                for mention in cluster.text_entities:
+                    if mention.page_identity is not None:
+                        mention.page_identity.identity = None
+            elif identity_id is not None:
+                consistent.append(cluster)
         self.text_entity_clusters = clusters
+        if consistent:
+            self.distribute_text_entity_identities(consistent)
 
-    def distribute_text_entity_identities(self, clusters=None):
-        """Propagate resolved IDs without replacing protected links or local metadata.
+    def linked_text_clusters(self, entity_id):
+        """Return clusters whose only linked app ID is the supplied one.
+
+        Args:
+            entity_id: Confirmed PeopleGatorApp person identifier.
+        """
+        clusters = []
+        for cluster in self.text_entity_clusters:
+            ids = {identity.peoplegator_id for identity in cluster.linked_member_identities()}
+            if cluster.identity is not None and cluster.identity.peoplegator_id is not None:
+                ids.add(cluster.identity.peoplegator_id)
+            if ids == {entity_id}:
+                clusters.append(cluster)
+        return clusters
+
+    def _face_identity_wrappers(self):
+        """Return the original page wrappers of faces with person identities."""
+        wrappers = []
+        for face in self.faces:
+            metadata = face.face_metadata
+            wrapper = metadata.page_identity if metadata is not None else None
+            if wrapper is not None and wrapper.identity is not None:
+                wrappers.append(wrapper)
+        return wrappers
+
+    def distribute_confirmed_text_identity(self, clusters, confirmed, authority_ids, face_wrappers=()):
+        """Reconcile a confirmed app person and share the actual identity throughout the document.
+
+        Args:
+            clusters: Existing and newly linked clusters for this app person.
+            confirmed: Person fields confirmed by the app.
+            authority_ids: Authority fields supplied by the app, including explicit nulls.
+            face_wrappers: Original page wrappers of faces resolved together with the text.
+
+        Returns:
+            Whether the confirmed person was distributed without a protected conflict.
+        """
+        entity_id = confirmed.peoplegator_id
+        existing = [cluster.identity for cluster in clusters if cluster.identity is not None]
+        snapshots = existing + [person for cluster in clusters for person in cluster.member_identities()]
+        people = set(snapshots)
+        wrappers = list(face_wrappers)
+        wrappers.extend(wrapper for wrapper in self._face_identity_wrappers()
+                        if wrapper.identity in people or wrapper.identity.peoplegator_id == entity_id)
+        snapshots.extend(wrapper.identity for wrapper in wrappers)
+        if any(identity.peoplegator_id not in (None, entity_id) for identity in snapshots):
+            logger.warning('Text cluster has conflicting protected IDs; distribution skipped')
+            return False
+        try:
+            confirmed.other_ids = PeopleGatorIdentity.reconcile_authority_ids(snapshots, authority_ids)
+        except ValueError:
+            logger.warning('Confirmed identity distribution deferred due to conflicting authority IDs; '
+                           'existing snapshots preserved')
+            return False
+
+        identity = next((person for person in existing if person.peoplegator_id == entity_id), None)
+        if identity is None:
+            identity = existing[0] if existing else confirmed
+        identity.update_person_fields(confirmed)
+        identity.peoplegator_id = entity_id
+        if not self.distribute_text_entity_identities(clusters, shared_identity=identity):
+            return False
+        for wrapper in wrappers:
+            wrapper.identity = identity
+        return True
+
+    def distribute_text_entity_identities(self, clusters=None, *, shared_identity=None):
+        """Share resolved cluster identities through the original page wrappers.
 
         Args:
             clusters: Optional subset of original clusters; None uses all clusters.
+            shared_identity: A single app-confirmed identity already reconciled for these clusters.
 
-        Unresolved/conflicting clusters remain unchanged. New page wrappers get
-        unique nonblank XML identifiers. Existing identity objects, names, external
-        IDs and page-local provenance are retained; only missing app IDs are filled.
+        Distinct linked IDs are protected. Unconfirmed cluster data cannot
+        overwrite a different linked snapshot even when the IDs agree.
+
+        Returns:
+            Whether every requested cluster was distributed.
         """
-        pages = {id(m): page for page in self.page_layouts for m in page.text_entities}
+        distributed = True
+        pages = {mention: page for page in self.page_layouts for mention in page.text_entities}
+        faces_by_identity = {}
+        if shared_identity is None:
+            for wrapper in self._face_identity_wrappers():
+                faces_by_identity.setdefault(wrapper.identity, []).append(wrapper)
         for cluster in self.text_entity_clusters if clusters is None else clusters:
-            identity = cluster.identity
+            identity = shared_identity if shared_identity is not None else cluster.identity
             if identity is None or identity.peoplegator_id is None:
+                distributed = False
                 continue
-            protected = {m.page_identity.identity.peoplegator_id for m in cluster.text_entities
-                         if m.page_identity and m.page_identity.identity
-                         and m.page_identity.identity.peoplegator_id is not None}
-            if protected - {identity.peoplegator_id}:
+            linked = cluster.linked_member_identities()
+            if any(person.peoplegator_id != identity.peoplegator_id for person in linked):
                 logger.warning('Text cluster has conflicting protected IDs; distribution skipped')
+                distributed = False
                 continue
+            if shared_identity is None:
+                if any(not identity.has_same_person_fields(person) for person in linked):
+                    logger.warning('Text cluster has inconsistent linked snapshots; distribution skipped')
+                    distributed = False
+                    continue
+                for person in set(cluster.member_identities()) - {identity}:
+                    for wrapper in faces_by_identity.get(person, ()):
+                        wrapper.identity = identity
+            cluster.identity = identity
             for mention in cluster.text_entities:
                 if mention.page_identity is None:
-                    page = pages.get(id(mention))
+                    page = pages.get(mention)
                     if page is None:
+                        distributed = False
                         continue
                     tag_id, mods_id = new_text_identity_ids(page)
                     mention.page_identity = PeopleGatorPageIdentity(tag_id, mods_id, identity)
-                elif mention.page_identity.identity is None:
+                else:
                     mention.page_identity.identity = identity
-                elif mention.page_identity.identity.peoplegator_id is None:
-                    mention.page_identity.identity.peoplegator_id = identity.peoplegator_id
+        return distributed
 
 
 def new_text_identity_ids(page):
@@ -1678,7 +1826,7 @@ def pagexml_validate_mention_identity(data):
     identity = data["identity"]
     if not isinstance(identity, dict):
         raise ValueError("Invalid PAGE mention nested identity")
-    for field in ("name", "peoplegator_id"):
+    for field in ("name", "peoplegator_id", "description", "short_description"):
         if not isinstance(identity.get(field), (str, type(None))):
             raise ValueError("Invalid PAGE mention nested identity field")
     other_ids = identity.get("other_ids")

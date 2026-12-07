@@ -13,7 +13,7 @@ from people_gator.engines import (
 )
 from people_gator.core.services import DateTimeService, UuidService
 from people_gator.core.connector import AuthenticationError
-from people_gator.core.db import DatabaseApiService, FaceModelListResponse
+from people_gator.core.db import AppPersonResponse, DatabaseApiService, FaceModelListResponse
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +70,8 @@ class DocumentParser:
         if import_from_app and self.db_api_service is not None and not resume_from_checkpoint:
             logger.info("Importing document %s from PeopleGatorApp", document.id)
             document = import_document(document, self.db_api_service)
+        if self.db_api_service is not None:
+            refresh_linked_text_identities(document, self.db_api_service)
 
         directory = self.config.get('PARSE_FOLDER', 'PROCESSING_CHECKPOINTS', fallback='').strip()
         run_dir = None
@@ -165,6 +167,44 @@ def load_engines(config, device, config_path, db_api_service=None):
             logger.info('Engine for section %s could not be created.', section_name)
 
     return engines
+
+
+def refresh_linked_text_identities(document: PeopleGatorDocument, db_api_service: DatabaseApiService):
+    """Refresh existing linked text groups once per app person before processing or export.
+
+    Args:
+        document: Original document with loaded or previously processed text clusters.
+        db_api_service: Authenticated app client used for entity details.
+    """
+    groups = {}
+    for cluster in document.text_entity_clusters:
+        ids = {identity.peoplegator_id for identity in cluster.linked_member_identities()}
+        if cluster.identity is not None and cluster.identity.peoplegator_id is not None:
+            ids.add(cluster.identity.peoplegator_id)
+        if not ids:
+            continue
+        if len(ids) != 1:
+            logger.warning("Conflicting protected IDs; linked text identity refresh skipped")
+            continue
+        entity_id, = ids
+        try:
+            UUID(entity_id)
+        except (ValueError, AttributeError, TypeError):
+            logger.warning("Invalid app ID; linked text identity refresh skipped")
+            continue
+        groups.setdefault(entity_id, []).append(cluster)
+
+    for entity_id, clusters in groups.items():
+        try:
+            person = AppPersonResponse.model_validate(db_api_service.get_entity_info(entity_id))
+            if person.entity_id != entity_id:
+                raise ValueError("Entity detail returned a different app ID")
+        except Exception as exc:
+            logger.warning("Linked text identity refresh failed (%s); existing snapshots preserved",
+                           type(exc).__name__)
+            continue
+
+        document.distribute_confirmed_text_identity(clusters, person.to_identity(None), person.authority_ids())
 
 
 def import_document(document: PeopleGatorDocument, db_api_service: DatabaseApiService) -> PeopleGatorDocument:

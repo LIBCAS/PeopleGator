@@ -8,7 +8,7 @@ import unicodedata
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 from rapidfuzz.fuzz import partial_token_sort_ratio
 
-from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityCluster
+from people_gator.core.layout import PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorTextEntityCluster
 from people_gator.engines.base import DocumentProcessingEngine
 from people_gator.engines.llm import LLMBasedEngine, LLMResponseError
 from people_gator.text.chunking import is_valid_text
@@ -58,7 +58,9 @@ def _names(mention):
     Args:
         mention: Existing source mention, without a separate NER entity object.
     """
-    canonical = mention.proposed_name if mention.proposed_name and mention.proposed_name.strip() else mention.name
+    identity = mention.page_identity.identity if mention.page_identity is not None else None
+    proposal = identity.name if identity is not None else None
+    canonical = proposal if proposal and proposal.strip() else mention.name
     return canonical, mention.name
 
 
@@ -140,14 +142,20 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
 
     @staticmethod
     def _singleton(mention):
-        """Keep original metadata and any protected identity in a singleton.
+        """Create a consolidated identity for an unlinked singleton.
 
         Args:
             mention: Original mention object; never mutated.
         """
-        identity = mention.page_identity.identity if mention.page_identity else None
-        return PeopleGatorTextEntityCluster([mention], identity, name=_names(mention)[0],
-                                            description=mention.description)
+        identity = mention.page_identity.identity if mention.page_identity is not None else None
+        name, _ = _names(mention)
+        if identity is None:
+            consolidated = PeopleGatorIdentity(name, None)
+        else:
+            consolidated = PeopleGatorIdentity(
+                name, None, other_ids=identity.other_ids.copy() if identity.other_ids is not None else None,
+                description=identity.description, short_description=identity.short_description)
+        return PeopleGatorTextEntityCluster([mention], consolidated)
 
     @staticmethod
     def _protected(document):
@@ -182,9 +190,11 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
         records = []
         for index, mention in enumerate(mentions, start=1):
             canonical, alias = _names(mention)
+            identity = mention.page_identity.identity if mention.page_identity is not None else None
             records.append(dict(index=index, name=canonical,
                                 aliases=[] if alias == canonical else [alias],
-                                description=mention.description, context=mention.context))
+                                description=identity.description if identity is not None else None,
+                                context=mention.context))
         try:
             result = self.llm_prompter({'entities': json.dumps(records, ensure_ascii=False)},
                                        response_model=TextEntityClusteringResult)
@@ -214,10 +224,10 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
                 if not name_key or name_key not in observed:
                     self.logger.debug('Rejected text clustering partition: Unsupported cluster name')
                     raise ValueError('Unsupported cluster name')
-                clusters.append(PeopleGatorTextEntityCluster(
-                    members, name=resolved.name,
-                    description=resolved.long_description or resolved.short_description,
-                    short_description=resolved.short_description))
+                identity = PeopleGatorIdentity(
+                    resolved.name, None, description=resolved.long_description or resolved.short_description,
+                    short_description=resolved.short_description)
+                clusters.append(PeopleGatorTextEntityCluster(members, identity))
             return clusters
         except (ValidationError, ValueError):
             self.logger.warning('Rejected text clustering partition; retaining %d singletons', len(mentions))
@@ -241,8 +251,9 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
         for mention in mentions:
             if id(mention) in covered:
                 continue
-            if mention.page_identity is not None:
-                staged.append(self._singleton(mention))
+            identity = mention.page_identity.identity if mention.page_identity is not None else None
+            if identity is not None and identity.peoplegator_id is not None:
+                staged.append(PeopleGatorTextEntityCluster([mention], identity))
             else:
                 candidates.append(mention)
         groups = self._candidate_groups(candidates)

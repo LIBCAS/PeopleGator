@@ -305,7 +305,10 @@ def test_module_help_and_nonzero_process(tmp_path):
 
 
 def test_nullable_detection_metadata_and_missing_ids():
-    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout, PeopleGatorTextEntityMention
+    from people_gator.core.layout import (
+        PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorPageIdentity, PeopleGatorPageLayout,
+        PeopleGatorTextEntityMention,
+    )
     from pero_ocr.core.layout import RegionLayout, TextLine
     from user_scripts.detect_text_entities import detection_result
 
@@ -456,7 +459,10 @@ def test_all_empty_pages_remain_in_json_and_console(format, option, tmp_path, cl
 
 
 def test_grouping_preserves_missing_duplicate_ids_and_evidence(tmp_path):
-    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout, PeopleGatorTextEntityMention
+    from people_gator.core.layout import (
+        PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorPageIdentity, PeopleGatorPageLayout,
+        PeopleGatorTextEntityMention,
+    )
     from pero_ocr.core.layout import RegionLayout, TextLine
     from user_scripts.detect_text_entities import detection_result, readable_result, write_json
 
@@ -472,7 +478,7 @@ def test_grouping_preserves_missing_duplicate_ids_and_evidence(tmp_path):
             for name in ('Karel\nČapek', '😀 Marie'):
                 page.text_entities.append(PeopleGatorTextEntityMention(
                     name, 'exact supporting\ncontext', [(first, 2, 7), (second, 0, 5)],
-                    proposed_name='canonical proposal'))
+                    PeopleGatorPageIdentity('tag', 'mods', PeopleGatorIdentity('canonical proposal', None))))
         pages.append(page)
     document = PeopleGatorDocument(id='document', page_layouts=pages)
     result = detection_result(document)

@@ -264,7 +264,8 @@ def test_detection_resource_typed_response_and_description(populated, resource_e
     assert len(page.text_entities) == int(populated)
     if populated:
         mention, = page.text_entities
-        assert (mention.name, mention.proposed_name, mention.description) == ('Čapek', 'Karel Čapek', 'spisovatel')
+        identity = mention.page_identity.identity
+        assert (mention.name, identity.name, identity.description) == ('Čapek', 'Karel Čapek', 'spisovatel')
         assert mention.spans
     request = create.call_args.kwargs
     assert json_section(request['input'][1]['content'][0]['text'], 'OCR_CHUNK').startswith('Čapek 😀')
@@ -276,12 +277,15 @@ def test_detection_resource_typed_response_and_description(populated, resource_e
 def test_clustering_resource_uses_serialized_records_and_typed_partition(
         split, resource_engine, monkeypatch, caplog):
     from people_gator.engines import llm
-    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityMention
+    from people_gator.core.layout import (
+        PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorPageIdentity, PeopleGatorTextEntityMention,
+    )
     from people_gator.engines.text_entity_clustering import TextEntityClusteringResult
     engine = resource_engine('TEXT_ENTITY_CLUSTERING')
-    members = [PeopleGatorTextEntityMention(name, f'{name}\nOCR 😀', proposed_name='Karel Čapek',
-                                          description=description)
-               for name, description in [('Karel Čapek', 'spisovatel'), ('KAREL ČAPEK', None)]]
+    members = [PeopleGatorTextEntityMention(
+        name, f'{name}\nOCR 😀', page_identity=PeopleGatorPageIdentity(
+            'tag', 'mods', PeopleGatorIdentity('Karel Čapek', None, description=description)))
+        for name, description in [('Karel Čapek', 'spisovatel'), ('KAREL ČAPEK', None)]]
     doc = PeopleGatorDocument(page_layouts=[NS(text_entities=members)])
     payload = {'clusters': [dict(name='Karel Čapek', short_description=None,
                                  long_description=None, entity_indices=indices)
@@ -299,7 +303,7 @@ def test_clustering_resource_uses_serialized_records_and_typed_partition(
                    'Only to break ties'):
         assert phrase in system
     records = json.JSONDecoder().raw_decode(text.split('Input records (JSON):\n', 1)[1])[0]
-    assert records == [dict(index=i, name='Karel Čapek', aliases=aliases, description=m.description,
+    assert records == [dict(index=i, name='Karel Čapek', aliases=aliases, description=m.page_identity.identity.description,
                             context=m.context) for i, (m, aliases) in enumerate(
                                 zip(members, [[], ['KAREL ČAPEK']]), 1)]
     assert isinstance(records, list)  # The pre-serialized input must not be double-encoded.
@@ -457,7 +461,8 @@ def test_parse_folder_config_deployment_retains_engine_order_and_source_mapping(
     assert members == [p.text_entities[0] for p in document.page_layouts]
     for member, page in zip(members, document.page_layouts, strict=True):
         assert any(member.spans[0][0] is line for region in page.regions for line in region.lines)
-    assert all(m.name == 'Čapek' and m.identity_name is None for m in members)
+    assert all(m.name == 'Čapek' and m.page_identity.identity.name == 'Karel Čapek' for m in members)
+    assert all(m.page_identity.identity.peoplegator_id is None for m in members)
     assert create.call_count == 3
     assert json_section(create.call_args_list[0].kwargs['input'][1]['content'][0]['text'], 'OCR_CHUNK').startswith('Čapek 😀')
     assert 'entity_indices' in create.call_args.kwargs['text']['format']['schema']['$defs']['TextEntityClusterResult']['properties']

@@ -106,7 +106,12 @@ flowchart TD
     F -->|"source_region"| S
     F -->|"face_metadata"| M["PeopleGatorFaceMetadata"]
     M -->|"page_identity"| I["PeopleGatorPageIdentity"]
-    I -->|"identity"| N["PeopleGatorIdentity"]
+    P -->|"OCR occurrences"| T["PeopleGatorTextEntityMention"]
+    D -->|"clusters"| C["PeopleGatorTextEntityCluster"]
+    C -->|"original members"| T
+    T -->|"page_identity"| I
+    C -->|"consolidated identity"| N["PeopleGatorIdentity"]
+    I -->|"identity"| N
     N -.->|"optional peoplegator_id"| E["Person entity (PeopleGatorApp)"]
 ```
 
@@ -116,9 +121,10 @@ flowchart TD
 | Page layout | Page ID, image size, regions, text-entity mentions |
 | Face region | Polygon, confidence, source-region reference, optional embedding records |
 | Face metadata | Five landmarks, MODS/tag identifiers, provenance, page identity |
-| Person identity | Proposed name, optional app entity ID, other identifiers |
-
-The broader system design also includes occurrences of person names in OCR text. `PeopleGatorTextEntityMention` and `PeopleGatorTextEntityCluster` represent related information in the current document model.
+| Text mention | Verbatim OCR name and context, ordered original line spans, optional page identity |
+| Text cluster | Original mention references and consolidated identity |
+| Page identity | Page-local XML identifiers, provenance and a person identity reference |
+| Person identity | Canonical name, optional descriptions, optional app entity ID and external authority identifiers |
 
 
 ## Original object references
@@ -140,7 +146,7 @@ use request-local identifiers for correlation.
 
 | Component | Responsibility |
 | --- | --- |
-| `DocumentParser` and import/export functions (`people_gator/core/document_parser.py`) | Document import/export policies, configured engine orchestration and checkpoint boundaries; not engine-specific algorithms or direct HTTP transport. |
+| `DocumentParser` and import/export functions (`people_gator/core/document_parser.py`) | Document import/export, the pre-engine refresh of existing linked text identities, configured engine orchestration and checkpoints. |
 | Data models (`people_gator/core/layout.py` and other existing model modules) | Data representation, operations on their own data, relevant serialization (including ALTO/PAGE I/O) and existing layout/rendering functionality; not external service orchestration. |
 | `people_gator/core/checkpoints.py` | Native Pickle/JSON checkpoint save and load. |
 | `user_scripts/inspect_checkpoint.py` | Read-only CLI for selected JSON diagnostics from a checkpoint. |
@@ -153,7 +159,7 @@ use request-local identifiers for correlation.
 | `people_gator/engines/entity_matching.py` | Candidate lookup, LLM identity decisions and Czech description consolidation. Decides when to create an entity or update its descriptions through the app API. |
 | `people_gator/engines/llm.py` | Shared required-prompt validation, template/data key diagnostics, prompt assembly and structured LLM responses. |
 | `Connector` (`people_gator/core/connector.py`) | HTTP transport, authenticated session and token refresh; not domain-specific entity, processing or export decisions. |
-| `DatabaseApiService` (`people_gator/core/db.py`) | Individual PeopleGatorApp API operations, endpoint URLs, request payload construction and response/error interpretation; not import/export orchestration, decisions about whether to create a person, entity matching or engine algorithms. |
+| Database API (`people_gator/core/db.py`) | Individual PeopleGatorApp operations, endpoint URLs, request payloads and response interpretation, including the shared person fields returned by entity operations. |
 | `user_scripts/parse_folder.py` | Local processing entry point. |
 | `processing_api/api.py`, `client.py`, `worker.py` | Processing job API, CLI client and worker based on DocAPI. |
 
@@ -165,4 +171,4 @@ use request-local identifiers for correlation.
 - [PeopleGatorApp](https://github.com/DCGM/PeopleGatorApp) provides the person/face database API and the interface for reviewing and correcting assigned identities.
 - The configured YOLO and LLM engines supply detection and contextual identification.
 
-The pipeline links source-mapped text mentions and document-level clusters with faces and person identities. Engine ordering, candidate selection, prompt inputs, validation and standalone detection are described in [Processing](PROCESSING.md); ALTO/PAGE, in-memory and app persistence boundaries are described in [Output formats](OUTPUT_FORMATS.md). Optional [checkpoints](CHECKPOINTS.md) preserve post-engine document state. Text-mention XML import/serialization and cluster persistence remain planned work.
+The pipeline links source-mapped text mentions and document-level clusters with faces and person identities. Engine ordering, candidate selection, prompt inputs, validation and standalone detection are described in [Processing](PROCESSING.md); ALTO/PAGE, in-memory and app persistence boundaries are described in [Output formats](OUTPUT_FORMATS.md). Optional [checkpoints](CHECKPOINTS.md) preserve post-engine document state. PAGE persists text occurrences and their page identities. Checkpoints also preserve cluster membership.

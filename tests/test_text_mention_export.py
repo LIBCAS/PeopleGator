@@ -34,9 +34,9 @@ def document():
 
 def mention(name=' K. Čapek ', context='K. Čapek\npíše.', entity_id=ENTITY):
     from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorPageIdentity, PeopleGatorTextEntityMention
-    identity = PeopleGatorPageIdentity('person', 'MODS_PERSON', PeopleGatorIdentity('Canonical name', entity_id))
-    return PeopleGatorTextEntityMention(name, context, page_identity=identity,
-        proposed_name='Normalized name', description=PRIVATE)
+    identity = PeopleGatorIdentity('Canonical name', entity_id, description=PRIVATE)
+    wrapper = PeopleGatorPageIdentity('person', 'MODS_PERSON', identity)
+    return PeopleGatorTextEntityMention(name, context, page_identity=wrapper)
 
 
 @pytest.fixture
@@ -70,13 +70,13 @@ def test_every_occurrence_uses_page_source_and_preserves_data(document, service)
     import numpy as np
 
     from people_gator.core.document_parser import export_document
-    from people_gator.core.layout import PeopleGatorTextEntityCluster
+    from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorTextEntityCluster
     from pero_ocr.core.layout import RegionLayout, TextLine
 
     first, second, third = mention(), mention(), mention(context=None)
     document.page_layouts[0].text_entities = [first, second]
     document.page_layouts[1].text_entities = [third]
-    document.text_entity_clusters = [PeopleGatorTextEntityCluster([first, second, third], name='Canonical name')]
+    document.text_entity_clusters = [PeopleGatorTextEntityCluster([first, second, third], PeopleGatorIdentity('Canonical name', None))]
     members = [first, second, third]
     for page in document.page_layouts:
         polygon = np.array([(1, 1), (29, 1), (29, 10), (1, 10)])

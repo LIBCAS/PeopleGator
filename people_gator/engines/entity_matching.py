@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, mo
 
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
 from people_gator.engines.llm import LLMRequestError, LLMResponseError
+from people_gator.core.db import AppPersonResponse
 from people_gator.core.utils import assigned_caption, caption_mentions
 from people_gator.text.chunking import is_valid_text
 from people_gator.core.layout import PeopleGatorDocument, PeopleGatorIdentity
@@ -162,9 +163,9 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             unit: Original cluster/face reference group.
             identities: Current distinct identities; never cached across propagation.
         """
-        names = [c.name for c in unit.clusters]
+        names = [c.identity.name for c in unit.clusters if c.identity is not None]
         names.extend(i.name for i in identities)
-        names.extend(n for c in unit.clusters for m in c.text_entities for n in (m.proposed_name, m.name))
+        names.extend(m.name for c in unit.clusters for m in c.text_entities)
         return _strings(names)
 
     def _evidence(self, unit, aliases):
@@ -174,15 +175,18 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             unit: Original cluster/face reference group.
             aliases: Other names for the source, excluding its main proposal.
         """
-        descriptions = _strings([d for c in unit.clusters for d in (c.short_description, c.description)] +
-                                [m.description for c in unit.clusters for m in c.text_entities])
+        consolidated = [cluster.identity for cluster in unit.clusters if cluster.identity is not None]
         sources = [mention.to_evidence_record(cluster)
                    for cluster in unit.clusters for mention in cluster.text_entities]
+        mention_descriptions = [source['description'] for source in sources]
+        descriptions = _strings([d for identity in consolidated
+                                 for d in (identity.short_description, identity.description)] +
+                                mention_descriptions)
         return {'aliases': aliases,
-                'short_description': next((_text(c.short_description) for c in unit.clusters
-                                           if _text(c.short_description)), ''),
-                'description': next((_text(c.description) for c in unit.clusters if _text(c.description)),
-                                    '\n'.join(_strings(m.description for c in unit.clusters for m in c.text_entities))),
+                'short_description': next((_text(i.short_description) for i in consolidated
+                                           if _text(i.short_description)), ''),
+                'description': next((_text(i.description) for i in consolidated if _text(i.description)),
+                                    '\n'.join(_strings(mention_descriptions))),
                 'descriptions': descriptions, 'sources': sources,
                 'captions': _strings(assigned_caption(f.source_region) for _, f in unit.faces)}
 
@@ -291,8 +295,10 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 skipped += 1
                 continue
             if protected:
-                self._apply(document, unit, next(iter(protected)))
-                linked += 1
+                if self._apply(document, unit, next(iter(protected))):
+                    linked += 1
+                else:
+                    skipped += 1
                 continue
             names = self._names(unit, identities)
             name = names[0] if names else ''
@@ -313,9 +319,19 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 continue
             completed = next((r for r in receipts if r['state'] == 'created'), None)
             if completed is not None:
-                self._apply(document, unit, completed['entity_id'])
-                known.append((names, completed['entity_id']))
-                linked += 1
+                entity_id = completed['entity_id']
+                detail = None
+                if unit.clusters:
+                    try:
+                        detail = self.db_api_service.get_entity_info(entity_id)
+                    except Exception as exc:
+                        logger.warning('Completed create replay could not refresh person fields (%s)',
+                                       type(exc).__name__)
+                if self._apply(document, unit, entity_id, detail):
+                    linked += 1
+                else:
+                    skipped += 1
+                known.append((names, entity_id))
                 continue
             source = self._evidence(unit, names[1:])
             operation = 'candidate retrieval'
@@ -333,6 +349,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                     continue
                 if decision.action == 'select':
                     entity = candidates[decision.item_id]
+                    person_record = entity
                 else:
                     receipt_source = dict(source, name=name, sources=[
                         dict(mention, provenance='text') for mention in source['sources']
@@ -354,6 +371,10 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                     entity = dict(entity_type='person', entity_id=created['entity_id'], name=name,
                                   aliases=source['aliases'], description=decision.description,
                                   short_description=decision.short_description)
+                    person_record = created
+                    entity.update({key: created[key] for key in
+                                   ('aliases', 'description', 'short_description', 'wikidata_id', 'nlcr_authority_id')
+                                   if key in created})
                     record.update(state='created', entity_id=entity['entity_id'])
                     logger.debug('Entity unit %d: created an entity', position)
             except Exception as exc:
@@ -385,12 +406,16 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             # Propagation is outside the recoverable request boundary: broken
             # document state must still fail fast. Successful create receipts can
             # replay on retry without repeating the POST.
-            self._apply(document, unit, entity['entity_id'])
             if decision.action == 'select':
-                self._update_descriptions(position, entity, decision)
+                updated = self._update_descriptions(position, entity, decision)
+                if updated is not None:
+                    person_record = entity | updated
+            if self._apply(document, unit, entity['entity_id'], person_record):
+                linked += 1
+            else:
+                skipped += 1
             cache[entity['entity_id']] = entity
             known.append((names, entity['entity_id']))
-            linked += 1
         log_summary = logger.warning if failed or skipped else logger.info
         log_summary('Entity matching summary: %d processed; %d linked; %d failed; %d skipped',
                     len(units), linked, failed, skipped)
@@ -406,19 +431,20 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
         """
         changes = {key: value for key, value in (
             ('short_description', decision.short_description), ('description', decision.description)
-        ) if value and value != entity[key]}
+        ) if value and value != entity.get(key)}
         if not changes:
             return
         try:
             updated = self.db_api_service.update_entity_descriptions(entity['entity_id'], **changes)
         except Exception as exc:
-            logger.warning('Entity unit %d: description update failed (%s); identity linked',
+            logger.warning('Entity unit %d: description update failed (%s); retaining confirmed candidate fields',
                            position, type(exc).__name__)
             return
-        if updated is None:
-            logger.warning('Entity unit %d: description update failed; identity linked', position)
+        if not isinstance(updated, dict) or any(updated.get(key) != value for key, value in changes.items()):
+            logger.warning('Entity unit %d: description update failed; retaining confirmed candidate fields', position)
             return
-        entity.update(changes)
+        entity.update({key: updated[key] for key in changes})
+        return updated
 
     def _candidates(self, names, descriptions, known, cache):
         """Retrieve and hydrate unique candidates; failures never become zero hits.
@@ -452,8 +478,9 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                         or any(detail.get(k) is not None and not isinstance(detail[k], str)
                                for k in ('description', 'short_description'))):
                     raise _MatchingValidationError('invalid candidate details response')
-                cache[entity_id] = {k: detail.get(k) for k in
-                                    ('entity_id', 'entity_type', 'name', 'aliases', 'description', 'short_description')}
+                cache[entity_id] = {key: detail[key] for key in (
+                    'entity_id', 'entity_type', 'name', 'aliases', 'description', 'short_description',
+                    'wikidata_id', 'nlcr_authority_id') if key in detail}
             result.append(cache[entity_id])
         return result
 
@@ -528,19 +555,70 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
         return result
 
     @staticmethod
-    def _apply(document, unit, entity_id):
-        """Apply one successful app ID while retaining local objects and metadata.
+    def _apply(document, unit, entity_id, record=None):
+        """Reconcile and apply a resolved app link to the original identity objects.
 
         Args:
             document: Original document for page-local identity allocation.
             unit: Explicitly or contextually reconciled original references.
-            entity_id: Successfully resolved/created app identifier.
+            entity_id: Successfully resolved or created app identifier.
+            record: Confirmed entity response, when available.
+
+        Returns:
+            Whether the resolved link was applied locally.
         """
-        for identity in unit.identities():
+        if record is not None:
+            clusters = document.linked_text_clusters(entity_id)
+            clusters.extend(cluster for cluster in unit.clusters if cluster not in clusters)
+            if clusters:
+                try:
+                    person = AppPersonResponse.model_validate(record)
+                    if person.entity_id != entity_id:
+                        raise ValueError('Entity response returned a different app ID')
+                except ValueError as exc:
+                    logger.warning('Matching could not confirm person fields (%s); preserving local evidence',
+                                   type(exc).__name__)
+                else:
+                    face_wrappers = [face.face_metadata.page_identity for _, face in unit.faces]
+                    return document.distribute_confirmed_text_identity(
+                        clusters, person.to_identity(None), person.authority_ids(), face_wrappers)
+
+        targets = {}
+        if unit.clusters:
+            snapshots = [cluster.identity for cluster in unit.clusters if cluster.identity is not None]
+            snapshots.extend(identity for cluster in unit.clusters for identity in cluster.member_identities())
+            try:
+                local_authorities = PeopleGatorIdentity.reconcile_authority_ids(snapshots)
+            except ValueError:
+                logger.warning('Matching distribution deferred due to conflicting authority IDs; '
+                               'existing snapshots preserved')
+                return False
+
+            for cluster in unit.clusters:
+                identity = cluster.identity
+                linked = cluster.linked_member_identities()
+                if identity is None:
+                    if linked:
+                        identity = linked[0]
+                    else:
+                        mention = cluster.text_entities[0]
+                        member = mention.page_identity.identity if mention.page_identity is not None else None
+                        name = member.name if member is not None else None
+                        identity = PeopleGatorIdentity(name or mention.name, entity_id)
+                if linked and (identity.other_ids != local_authorities
+                               or any(not identity.has_same_person_fields(i) for i in linked)):
+                    logger.warning('Text cluster has inconsistent linked snapshots; distribution skipped')
+                    return False
+                targets[cluster] = identity
+
+            for cluster, identity in targets.items():
+                identity.other_ids = local_authorities.copy() if local_authorities is not None else None
+                identity.peoplegator_id = entity_id
+                cluster.identity = identity
+            if not document.distribute_text_entity_identities(clusters=unit.clusters):
+                return False
+        for _, face in unit.faces:
+            identity = face.face_metadata.page_identity.identity
             if identity.peoplegator_id is None:
                 identity.peoplegator_id = entity_id
-        for cluster in unit.clusters:
-            if cluster.identity is None:
-                cluster.identity = PeopleGatorIdentity(cluster.name or next(
-                    (m.proposed_name or m.name for m in cluster.text_entities), None), entity_id)
-        document.distribute_text_entity_identities(clusters=unit.clusters)
+        return True

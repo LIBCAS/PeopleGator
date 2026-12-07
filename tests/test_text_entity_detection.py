@@ -49,11 +49,15 @@ def test_single_line_metadata_and_idempotence():
     assert (mention.name, mention.context) == ('Karel', 'Karel came')
     line = doc.page_layouts[0].regions[0].lines[0]
     assert mention.spans == [(line, 0, 5)]
-    assert not {'line', 'span', 'source_spans', 'text'} & vars(mention).keys()
-    assert (mention.proposed_name, mention.description, mention.identity_name) == ('Karel Čapek', 'spisovatel', None)
+    assert not {'line', 'span', 'source_spans', 'text', 'proposed_name', 'description'} & vars(mention).keys()
+    wrapper = mention.page_identity
+    proposed = wrapper.identity
+    assert (proposed.name, proposed.description, proposed.peoplegator_id) == ('Karel Čapek', 'spisovatel', None)
+    assert proposed.short_description is proposed.other_ids is None
     repr(mention)
     detector.process_document(doc)
-    assert len(doc.page_layouts[0].text_entities) == 1
+    assert doc.page_layouts[0].text_entities == [mention]
+    assert mention.page_identity is wrapper and wrapper.identity is proposed
     doc.build_text_entity_clusters()
     assert doc.text_entity_clusters == []
     identity = PeopleGatorIdentity('Manual', 'id')
@@ -155,7 +159,7 @@ def test_multiline_and_original_offsets():
     assert mention.context == '😀 Karel\nČapek came'
     detector.process_document(doc)
     assert doc.page_layouts[0].text_entities == [mention]
-    assert mention.identity_name is None
+    assert mention.page_identity.identity.peoplegator_id is None
     repr(mention)
 
 
@@ -370,7 +374,7 @@ def test_engine_passes_response_class_and_consumes_typed_result():
     detector.process_document(doc)
     assert detector.llm_prompter.call_args.args[0] == {'text': 'Karel came'}
     assert detector.llm_prompter.call_args.kwargs['response_model'] is TextEntityDetectionResult
-    assert doc.page_layouts[0].text_entities[0].proposed_name == 'Karel Čapek'
+    assert doc.page_layouts[0].text_entities[0].page_identity.identity.name == 'Karel Čapek'
 
 
 def test_conflicting_metadata_first_wins_and_long_line_offsets():
@@ -385,12 +389,18 @@ def test_conflicting_metadata_first_wins_and_long_line_offsets():
     detector.llm_prompter = Mock(side_effect=predict)
     detector.process_document(doc)
     mentions = doc.page_layouts[0].text_entities
-    assert [(m.spans[0][1:], m.proposed_name) for m in mentions] == [((6, 10), 'Zeus'), ((20, 28), 'Sherlock')]
+    assert [(m.spans[0][1:], m.page_identity.identity.name) for m in mentions] == [((6, 10), 'Zeus'), ((20, 28), 'Sherlock')]
+    assert [m.page_identity.tag_id for m in mentions] == ['person_text_001', 'person_text_002']
+    assert [m.page_identity.mods_id for m in mentions] == ['MODS_PERSON_TEXT_0001', 'MODS_PERSON_TEXT_0002']
+    assert all(m.page_identity.identity.peoplegator_id is None for m in mentions)
 
 
 def test_multiline_identity_helpers():
-    from people_gator.core.layout import PeopleGatorTextEntityMention, PeopleGatorTextEntityCluster, PeopleGatorIdentity
-    doc = document()
+    from people_gator.core.layout import (
+        PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorPageLayout, PeopleGatorTextEntityCluster,
+        PeopleGatorTextEntityMention,
+    )
+    doc = PeopleGatorDocument(page_layouts=[PeopleGatorPageLayout('p0')])
     mention = PeopleGatorTextEntityMention('name', 'context')
     identity = PeopleGatorIdentity('Resolved later', 'id')
     doc.page_layouts[0].text_entities.append(mention)

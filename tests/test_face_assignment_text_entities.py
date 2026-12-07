@@ -36,13 +36,14 @@ def page(*lines):
 
 
 def mention(page, li=0, name=None, context=None):
-    from people_gator.core.layout import PeopleGatorTextEntityMention
+    from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorPageIdentity, PeopleGatorTextEntityMention
     ln = page.regions[0].lines[li]
     name = name or ln.transcription
     start = ln.transcription.index(name)
+    identity = PeopleGatorIdentity('Proposed ' + name, None, description='source description')
+    wrapper = PeopleGatorPageIdentity('tag', 'mods', identity)
     m = PeopleGatorTextEntityMention(name, context or ln.transcription,
-                                    [(ln, start, start + len(name))],
-                                    proposed_name='Proposed ' + name, description='source description')
+                                    [(ln, start, start + len(name))], wrapper)
     page.text_entities.append(m)
     return m
 
@@ -109,11 +110,11 @@ def test_caption_association_returns_original_objects_and_resolved_spans():
 
 
 def test_fallback_only_resolves_local_occurrences(monkeypatch):
-    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityCluster
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorTextEntityCluster
     from people_gator.engines.face_assignment import select_entity_context
     p, q, r = page(line('Local')), page(line('Alias'), line('Homonym')), page(line('Other alias'))
     a, b, c, d = mention(p), mention(q), mention(q, 1), mention(r)
-    cluster = PeopleGatorTextEntityCluster([b, d], name='Person')
+    cluster = PeopleGatorTextEntityCluster([b, d], PeopleGatorIdentity('Person', None))
     doc = PeopleGatorDocument(page_layouts=[p, q, r], text_entity_clusters=[cluster])
     spies = []
     for m in [a, b, c, d]:
@@ -127,17 +128,17 @@ def test_fallback_only_resolves_local_occurrences(monkeypatch):
 
 
 def test_caption_source_objects_override_same_names_and_titles():
-    from people_gator.core.layout import PeopleGatorTextEntityCluster
+    from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorTextEntityCluster
     p = page(line('Karel Čapek'), line('Karel Čapek', y=80), line('Ada Lovelace', y=100))
     a, b, c = [mention(p, i) for i in range(3)]
     off = page(line('Off page'))
     mention(off)
-    cluster = PeopleGatorTextEntityCluster([a], name='Karel', short_description='writer')
+    cluster = PeopleGatorTextEntityCluster([a], PeopleGatorIdentity('Karel', None, short_description='writer'))
     result = select([p, off], source('Karel Čapek', [p.regions[0].lines[0]]), [cluster])
     assert names(result['caption_entities']) == ['Karel Čapek']
     record = result['caption_entities'][0]
     assert record == {
-        'name': a.name, 'context': a.context, 'proposed_name': a.proposed_name, 'description': a.description,
+        'name': a.name, 'context': a.context, 'proposed_name': a.page_identity.identity.name, 'description': a.page_identity.identity.description,
         'cluster': {'name': 'Karel', 'short_description': 'writer', 'description': None, 'provisional': True}}
     assert all(result[k] == [] for k in ['surrounding_entities', 'page_entities'])
     assert names(select([p], source('Ada Lovelace', [p.regions[0].lines[2]]))['caption_entities']) == [c.name]
@@ -191,13 +192,13 @@ def test_multiline_unicode_hyphenation_and_repeated_ids():
 
 
 def test_fallback_keeps_identical_occurrences_and_cross_page_cluster_summary():
-    from people_gator.core.layout import PeopleGatorTextEntityCluster
+    from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorTextEntityCluster
     p = page(line('Ada'), line('Ada', y=20), line('Ada', y=80))
     q = page(line('Off-page alias'))
     first, second, third = [mention(p, i) for i in range(3)]
     background = mention(q)
-    cluster = PeopleGatorTextEntityCluster([first, background], name='Ada Lovelace',
-                                           short_description='Mathematician', description='Wrote notes')
+    cluster = PeopleGatorTextEntityCluster([first, background], PeopleGatorIdentity(
+        'Ada Lovelace', None, short_description='Mathematician', description='Wrote notes'))
     result = select([p, q], clusters=[cluster])
     assert names(result['surrounding_entities']) == [first.name, second.name]
     assert names(result['page_entities']) == [third.name]
@@ -299,7 +300,7 @@ def test_preparation_reuses_sources_and_selection_across_faces_and_images(tmp_pa
     data[0].entity_context[key][0]['name'] = 'changed'
     for i, item in enumerate(data[1:], 1):
         assert item.entity_context == expected[i // 2 if mode == 'single' else i]
-    page.text_entities[0].description = 'updated source description'
+    page.text_entities[0].page_identity.identity.description = 'updated source description'
     again = engine.prepare_face_data(image, page, doc)
     assert again[0].entity_context[key][0]['description'] == 'updated source description'
     assert local.call_count == 2  # Reuse ends at the preparation boundary.
@@ -333,10 +334,11 @@ def test_caption_mapping_uses_page_local_ocr_without_artificial_chunk(monkeypatc
 
 @pytest.mark.parametrize('with_cluster', [False, True])
 def test_mention_evidence_serialization_is_shared_and_independent(with_cluster):
-    from people_gator.core.layout import PeopleGatorTextEntityCluster
+    from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorTextEntityCluster
     p = page(line('Alice'))
     original = mention(p)
-    cluster = PeopleGatorTextEntityCluster([original], name='Alice', short_description='writer') if with_cluster else None
+    cluster = PeopleGatorTextEntityCluster(
+        [original], PeopleGatorIdentity('Alice', None, short_description='writer')) if with_cluster else None
     first = original.to_evidence_record(cluster)
     second = original.to_evidence_record(cluster)
     assert first == second
@@ -345,22 +347,22 @@ def test_mention_evidence_serialization_is_shared_and_independent(with_cluster):
     if with_cluster:
         assert first['cluster'] == {'name': 'Alice', 'short_description': 'writer', 'description': None, 'provisional': True}
         first['cluster']['name'] = 'changed'
-        assert second['cluster']['name'] == cluster.name == 'Alice'
+        assert second['cluster']['name'] == cluster.identity.name == 'Alice'
 
 
 @pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
 @pytest.mark.parametrize('caption', [True, False])
 @pytest.mark.parametrize('multipage', [False, True])
 def test_all_engine_modes_exact_requests_and_null_preservation(mode, caption, multipage, caplog, monkeypatch):
-    from people_gator.core.layout import PeopleGatorTextEntityCluster, PeopleGatorTextEntityMention
+    from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorTextEntityCluster, PeopleGatorTextEntityMention
     from people_gator.engines import llm
     from people_gator.engines.face_assignment import FaceAssignmentResult, BatchFaceAssignmentResult
     doc, sources = engine_document()
     p, background = doc.page_layouts
     if multipage:
         doc.page_layouts = [background, p]
-        cluster = PeopleGatorTextEntityCluster([p.text_entities[0], *background.text_entities],
-                                               name='Cross-page cluster')
+        cluster = PeopleGatorTextEntityCluster(
+            [p.text_entities[0], *background.text_entities], PeopleGatorIdentity('Cross-page cluster', None))
         background.text_entities.extend(PeopleGatorTextEntityMention(f'Background {n}', '')
                                         for n in range(2000))
         doc.text_entity_clusters.append(cluster)

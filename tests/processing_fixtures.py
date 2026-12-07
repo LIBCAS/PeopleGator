@@ -13,7 +13,8 @@ def responses_result(status, output_text='', *, incomplete_details=None, usage=N
 
 def mention_fields(mention):
     """Snapshot source evidence while retaining the original line and identity references."""
+    identity = mention.page_identity.identity if mention.page_identity is not None else None
     return (
         mention.name, mention.context, tuple(mention.spans),
-        mention.proposed_name, mention.description, mention.page_identity,
+        identity.to_dict() if identity is not None else None, mention.page_identity,
     )

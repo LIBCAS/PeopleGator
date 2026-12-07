@@ -8,7 +8,7 @@ PeopleGator tests cover document loading, processing engines, identity linking, 
 | --- | --- |
 | Document loading and processing | ALTO/PAGE input, metadata, engine selection/order, empty pages and errors |
 | Face detection and assignment | Regions, coordinates, landmarks, image/OCR/caption evidence, single/batch modes and ambiguous results |
-| Text processing | Reading order and OCR source spans, detection, clustering, identity propagation and unchanged original evidence |
+| Text processing | Reading order and OCR source spans, detection, clustering, identity creation, object sharing after linking and unchanged original OCR evidence |
 | LLM and database integration | Prompt/schema validation, retries and failures, candidate decisions, protected IDs and partial app writes |
 | Output and recovery | ALTO/PAGE round trips, linked text-mention export, diagnostic JSON, checkpoint pairs and stage-by-stage resume |
 | Deployment | Dependency extras, installed entry points, worker subprocess outcomes, logging and documentation |
@@ -89,7 +89,9 @@ These tests use mocked Responses results. They verify source-grounded structure 
 
 ## Document text clustering
 
-`tests/test_text_entity_clustering.py` verifies name/alias fuzzy candidates, thresholds, contextual homonym separation and request-local complete partitions. It also checks strict response membership, singleton behavior, deterministic order, protected/pre-linked clusters, staged failure atomicity and preservation of original mentions/source spans. ALTO/PAGE integration uses mocked model output, with no app or GPU inference.
+`tests/test_text_entity_clustering.py` verifies name/alias fuzzy candidates, thresholds, contextual homonym separation and request-local complete partitions. It also checks strict response membership, singleton behavior, deterministic order, protected/pre-linked clusters, unlinked wrappers, consolidated identity creation,
+singleton metadata retention, staged failure atomicity and preservation of original
+mention identities and source spans. ALTO/PAGE integration uses mocked model output, with no app or GPU inference.
 
 ```bash
 python -m pytest -q tests/test_text_entity_clustering.py tests/test_text_entity_detection.py
@@ -114,6 +116,16 @@ python -m pytest -q tests/test_face_assignment_text_entities.py
 ```bash
 python -m pytest -q tests/test_entity_matching.py tests/test_entity_matching_failures.py
 ```
+
+PAGE and export-only regressions exercise identical-but-stale and conflicting
+multi-page snapshots, one lookup per linked app ID, unchanged wrapper and OCR
+information, and continued export after a failed lookup. Matching regressions
+assert identity object sharing with existing faces and the person fields
+confirmed by create, selection and description updates. They exercise faces
+that share an original member identity, separate clusters for the same app
+person, and consistent PAGE snapshots after a later description update. Authority regressions
+cover supported app fields in PAGE, MODS, import and export, confirmed nulls,
+missing fields, and conflicts that defer local application without reposting.
 
 Mocked decisions establish correctness of linking structure and error isolation, not identity accuracy or app database deduplication.
 
