@@ -66,6 +66,11 @@ class EntityMatchingResult(BaseModel):
     reason: str
     short_description: str
     description: str
+    first_name: str | None
+    middle_names: str | None
+    surname: str | None
+    birth_date: str | None
+    death_date: str | None
     model_config = ConfigDict(extra='forbid', strict=True, revalidate_instances='always')
 
     @field_validator('reason')
@@ -106,6 +111,10 @@ class EntityMatchingResult(BaseModel):
                              'candidate',
                              type(self).__name__)
                 raise ValueError('Unresolved decisions must not specify a candidate')
+            if any(value is not None for value in (
+                self.first_name, self.middle_names, self.surname, self.birth_date, self.death_date
+            )):
+                raise ValueError('Unresolved decisions must leave structured person fields null')
         elif not self.source_is_person or not _text(self.name):
             logger.debug('Response model %s rejected the decision: Linking requires a named person source',
                          type(self).__name__)
@@ -168,6 +177,21 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
         names.extend(m.name for c in unit.clusters for m in c.text_entities)
         return _strings(names)
 
+    @staticmethod
+    def _structured_evidence(identity):
+        """Render the parsed names and life dates used by matching.
+
+        Args:
+            identity: The original person identity, when known.
+        """
+        return {
+            'first_name': identity.first_name if identity is not None else None,
+            'middle_names': identity.middle_names if identity is not None else None,
+            'surname': identity.surname if identity is not None else None,
+            'birth_date': identity.birth_date if identity is not None else None,
+            'death_date': identity.death_date if identity is not None else None,
+        }
+
     def _evidence(self, unit, aliases):
         """Construct matching-specific source payloads from original model references.
 
@@ -176,19 +200,33 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             aliases: Other names for the source, excluding its main proposal.
         """
         consolidated = [cluster.identity for cluster in unit.clusters if cluster.identity is not None]
-        sources = [mention.to_evidence_record(cluster)
-                   for cluster in unit.clusters for mention in cluster.text_entities]
+        sources = []
+        for cluster in unit.clusters:
+            cluster_fields = self._structured_evidence(cluster.identity)
+            for mention in cluster.text_entities:
+                record = mention.to_evidence_record(cluster)
+                identity = mention.page_identity.identity if mention.page_identity is not None else None
+                record.update(self._structured_evidence(identity))
+                record['cluster'].update(cluster_fields)
+                sources.append(record)
         mention_descriptions = [source['description'] for source in sources]
         descriptions = _strings([d for identity in consolidated
                                  for d in (identity.short_description, identity.description)] +
                                 mention_descriptions)
-        return {'aliases': aliases,
-                'short_description': next((_text(i.short_description) for i in consolidated
-                                           if _text(i.short_description)), ''),
-                'description': next((_text(i.description) for i in consolidated if _text(i.description)),
-                                    '\n'.join(_strings(mention_descriptions))),
-                'descriptions': descriptions, 'sources': sources,
-                'captions': _strings(assigned_caption(f.source_region) for _, f in unit.faces)}
+        source = {
+            'aliases': aliases,
+            'short_description': next((_text(i.short_description) for i in consolidated
+                                       if _text(i.short_description)), ''),
+            'description': next((_text(i.description) for i in consolidated if _text(i.description)),
+                                '\n'.join(_strings(mention_descriptions))),
+            'descriptions': descriptions,
+            'sources': sources,
+            'captions': _strings(assigned_caption(f.source_region) for _, f in unit.faces),
+        }
+        if not unit.clusters and unit.faces:
+            _, face = unit.faces[0]
+            source.update(self._structured_evidence(face.face_metadata.page_identity.identity))
+        return source
 
     def _units(self, document):
         """Gather clusters once, group shared objects and reconcile unique captions.
@@ -323,7 +361,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 detail = None
                 if unit.clusters:
                     try:
-                        detail = self.db_api_service.get_entity_info(entity_id)
+                        detail = self.db_api_service.get_person_info(entity_id)
                     except Exception as exc:
                         logger.warning('Completed create replay could not refresh person fields (%s)',
                                        type(exc).__name__)
@@ -361,9 +399,11 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                     }
                     pending.append(record)  # Journal before POST: its success may be unknowable.
                     operation = 'entity creation'
-                    created = self.db_api_service.create_entity(
+                    created = self.db_api_service.create_person(
                         name=name, aliases=source['aliases'], description=record['description'],
-                        short_description=record['short_description'])
+                        short_description=record['short_description'],
+                        first_name=decision.first_name, middle_names=decision.middle_names,
+                        surname=decision.surname, birth_date=decision.birth_date, death_date=decision.death_date)
                     if (not isinstance(created, dict) or not _text(created.get('entity_id'))
                             or created.get('entity_type', 'person') != 'person'
                             or created.get('name', name) != name):
@@ -373,7 +413,8 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                                   short_description=decision.short_description)
                     person_record = created
                     entity.update({key: created[key] for key in
-                                   ('aliases', 'description', 'short_description', 'wikidata_id', 'nlcr_authority_id')
+                                   ('aliases', 'description', 'short_description', 'wikidata_id', 'nlcr_authority_id',
+                                    'first_name', 'middle_names', 'surname', 'birth_date', 'death_date')
                                    if key in created})
                     record.update(state='created', entity_id=entity['entity_id'])
                     logger.debug('Entity unit %d: created an entity', position)
@@ -407,9 +448,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             # document state must still fail fast. Successful create receipts can
             # replay on retry without repeating the POST.
             if decision.action == 'select':
-                updated = self._update_descriptions(position, entity, decision)
-                if updated is not None:
-                    person_record = entity | updated
+                person_record = entity = self._update_person(position, entity, decision)
             if self._apply(document, unit, entity['entity_id'], person_record):
                 linked += 1
             else:
@@ -421,29 +460,37 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                     len(units), linked, failed, skipped)
         return document
 
-    def _update_descriptions(self, position, entity, decision):
-        """Persist changed descriptions without undoing a successful link.
+    def _update_person(self, position, entity, decision):
+        """Persist changed person fields and return the most recent confirmed record.
 
         Args:
             position: Document unit index used in safe diagnostics.
-            entity: Selected candidate record shared with the existing run cache.
+            entity: Selected candidate record in the existing run cache.
             decision: Validated matching result.
         """
         changes = {key: value for key, value in (
             ('short_description', decision.short_description), ('description', decision.description)
         ) if value and value != entity.get(key)}
+        for key, value in (
+            ('first_name', decision.first_name), ('middle_names', decision.middle_names),
+            ('surname', decision.surname), ('birth_date', decision.birth_date), ('death_date', decision.death_date)
+        ):
+            if value is not None and value != entity.get(key):
+                changes[key] = value
         if not changes:
-            return
+            return entity
         try:
-            updated = self.db_api_service.update_entity_descriptions(entity['entity_id'], **changes)
+            updated = self.db_api_service.update_person(entity['entity_id'], **changes)
+            person = AppPersonResponse.model_validate(updated)
+            if person.entity_id != entity['entity_id']:
+                raise _MatchingValidationError('person update returned a different app ID')
+            if (not isinstance(updated.get('aliases'), (list, type(None)))
+                    or any(not isinstance(alias, str) for alias in (updated.get('aliases') or []))):
+                raise _MatchingValidationError('invalid person update aliases')
         except Exception as exc:
-            logger.warning('Entity unit %d: description update failed (%s); retaining confirmed candidate fields',
+            logger.warning('Entity unit %d: person update failed (%s); retaining confirmed candidate fields',
                            position, type(exc).__name__)
-            return
-        if not isinstance(updated, dict) or any(updated.get(key) != value for key, value in changes.items()):
-            logger.warning('Entity unit %d: description update failed; retaining confirmed candidate fields', position)
-            return
-        entity.update({key: updated[key] for key in changes})
+            return entity
         return updated
 
     def _candidates(self, names, descriptions, known, cache):
@@ -456,7 +503,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             cache: Validated app records already read during this run.
         """
         queries = _strings([*names, *descriptions])
-        response = self.db_api_service.search_entities(query=queries)
+        response = self.db_api_service.search_people(query=queries)
         if not isinstance(response, dict) or not isinstance(response.get('items'), list):
             raise _MatchingValidationError('invalid candidate search response')
         ids = []
@@ -470,7 +517,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
         result = []
         for entity_id in dict.fromkeys(ids):
             if entity_id not in cache:
-                detail = self.db_api_service.get_entity_info(entity_id)
+                detail = self.db_api_service.get_person_info(entity_id)
                 if (not isinstance(detail, dict) or detail.get('entity_id') != entity_id
                         or not _text(detail.get('name')) or not _text(detail.get('entity_type'))
                         or not isinstance(detail.get('aliases', []), (list, type(None)))
@@ -478,9 +525,12 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                         or any(detail.get(k) is not None and not isinstance(detail[k], str)
                                for k in ('description', 'short_description'))):
                     raise _MatchingValidationError('invalid candidate details response')
-                cache[entity_id] = {key: detail[key] for key in (
-                    'entity_id', 'entity_type', 'name', 'aliases', 'description', 'short_description',
-                    'wikidata_id', 'nlcr_authority_id') if key in detail}
+                if detail['entity_type'] == 'person':
+                    try:
+                        AppPersonResponse.model_validate(detail)
+                    except ValidationError:
+                        raise _MatchingValidationError('invalid candidate details response') from None
+                cache[entity_id] = detail
             result.append(cache[entity_id])
         return result
 
@@ -500,7 +550,9 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
         entities = [
             dict(item_id=index, entity_type=entity['entity_type'], name=entity['name'],
                  aliases=entity.get('aliases'), description=entity.get('description'),
-                 short_description=entity.get('short_description'))
+                 short_description=entity.get('short_description'), first_name=entity.get('first_name'),
+                 middle_names=entity.get('middle_names'), surname=entity.get('surname'),
+                 birth_date=entity.get('birth_date'), death_date=entity.get('death_date'))
             for index, entity in enumerate(db_entities)
         ]
         source_has_description = (any(_text(source.get(key)) for key in ('short_description', 'description'))
@@ -562,7 +614,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             document: Original document for page-local identity allocation.
             unit: Explicitly or contextually reconciled original references.
             entity_id: Successfully resolved or created app identifier.
-            record: Confirmed entity response, when available.
+            record: Confirmed person response, when available.
 
         Returns:
             Whether the resolved link was applied locally.
@@ -570,18 +622,17 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
         if record is not None:
             clusters = document.linked_text_clusters(entity_id)
             clusters.extend(cluster for cluster in unit.clusters if cluster not in clusters)
-            if clusters:
-                try:
-                    person = AppPersonResponse.model_validate(record)
-                    if person.entity_id != entity_id:
-                        raise ValueError('Entity response returned a different app ID')
-                except ValueError as exc:
-                    logger.warning('Matching could not confirm person fields (%s); preserving local evidence',
-                                   type(exc).__name__)
-                else:
-                    face_wrappers = [face.face_metadata.page_identity for _, face in unit.faces]
-                    return document.distribute_confirmed_text_identity(
-                        clusters, person.to_identity(None), person.authority_ids(), face_wrappers)
+            try:
+                person = AppPersonResponse.model_validate(record)
+                if person.entity_id != entity_id:
+                    raise ValueError('Person response returned a different app ID')
+            except ValueError as exc:
+                logger.warning('Matching could not confirm person fields (%s); preserving local evidence',
+                               type(exc).__name__)
+            else:
+                face_wrappers = [face.face_metadata.page_identity for _, face in unit.faces]
+                return document.distribute_confirmed_text_identity(
+                    clusters, person.to_identity(None), person.authority_ids(), face_wrappers)
 
         targets = {}
         if unit.clusters:

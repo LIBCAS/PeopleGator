@@ -178,11 +178,14 @@ identity.
 | `context.aliases`, `context.captions` | arrays of strings | Other source names and captions from original source regions. |
 | `context.short_description`, `context.description` | strings | Main short and long source descriptions. Empty when unavailable. |
 | `context.descriptions` | array of strings | Distinct description strings from consolidated cluster identities and individual mention identities. |
-| `context.sources` | array of objects | Ordered text-occurrence records with `name`, `context`, nullable `proposed_name` and `description`, and a provisional `cluster` summary as above. |
+| `context.sources` | array of objects | Ordered text-occurrence records with OCR `name` and `context`, nullable `proposed_name` and `description`, and five nullable structured attributes from the original mention’s identity. |
+| `context.sources[].cluster` | object | Provisional summary with the consolidated identity’s name, short and long descriptions, five nullable structured attributes, and `provisional: true`. |
+| `context.first_name`, `context.middle_names`, `context.surname`, `context.birth_date`, `context.death_date` | strings or null | In face-only matching, structured evidence from the named face’s existing identity. |
 | `entities[].item_id` | integer | Zero-based request-local candidate identifier. |
 | `entities[].entity_type`, `entities[].name` | strings | App candidate type and exact name. Selection requires type `person`. |
 | `entities[].aliases` | array of strings or null | Other candidate names. |
 | `entities[].short_description`, `entities[].description` | strings or null | Candidate facts used for comparison and description consolidation. |
+| `entities[].first_name`, `entities[].middle_names`, `entities[].surname`, `entities[].birth_date`, `entities[].death_date` | strings or null | Structured evidence from the hydrated app person. |
 
 | Response field | Type | Description |
 | --- | --- | --- |
@@ -192,6 +195,17 @@ identity.
 | `name` | string or null | Exact candidate name for selection, exact source name for creation, null for unresolved. |
 | `reason` | string | Nonblank explanation grounded in supplied evidence. |
 | `short_description`, `description` | strings | Short and long Czech descriptions from supported facts for select or create. Both must be nonempty when descriptive evidence exists. Use empty strings for unresolved or absent facts. |
+| `first_name`, `middle_names`, `surname`, `birth_date`, `death_date` | strings or null | Required consolidated values. All five are null for unresolved decisions. |
+
+The five structured attributes have the same names at each evidence level.
+An absent identity supplies null structured evidence. Selection combines the
+source and selected app record only. It fills missing attributes and increases
+date precision only when compatible. Existing non-null values survive missing,
+conflicting or less precise evidence. Creation uses source evidence only.
+Dates use `YYYY-MM-DD`, `YYYY-MM` or `YYYY`, at the supported precision. Unknown
+name parts and unknown or unparseable dates use null. Incomplete years and date
+ranges use null when the evidence supplies no supported date.
 
 The engine uses `item_id` to resolve the selected candidate to its internal app
-ID and checks the exact candidate name and type. The request has no images.
+ID and checks the exact candidate name and type. Requests contain no images,
+persistent app candidate IDs or layout addresses.

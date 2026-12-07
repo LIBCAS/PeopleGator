@@ -246,6 +246,8 @@ def test_export_only_refreshes_linked_text_once_and_exports_on_lookup_failure(ru
         'entity_id': PERSON_ID, 'entity_type': 'person', 'name': 'Confirmed name',
         'description': 'Confirmed description', 'short_description': 'Confirmed summary',
         'wikidata_id': 'Q155855', 'nlcr_authority_id': None,
+        'first_name': 'Confirmed', 'middle_names': None, 'surname': 'name',
+        'birth_date': '1875-03', 'death_date': '1938',
     }
     source_id_to_payload = {}
 
@@ -273,7 +275,7 @@ def test_export_only_refreshes_linked_text_once_and_exports_on_lookup_failure(ru
             return response(200, {'source_id': SOURCE_IDS[params['page_id']]})
         if url == API + '/face-models':
             return response(200, {'items': []})
-        assert url == f'{API}/entities/{PERSON_ID}'
+        assert url == f'{API}/people/{PERSON_ID}'
         if outcome == 'not_found':
             return response(404)
         return response(200, record if outcome == 'confirmed' else dict(record, entity_type='organization'))
@@ -289,7 +291,7 @@ def test_export_only_refreshes_linked_text_once_and_exports_on_lookup_failure(ru
     with caplog.at_level(logging.WARNING):
         document = run({page_id: [text_region(page_id)] for page_id in SOURCE_IDS})
 
-    assert connector.get.call_args_list.count(call(f'{API}/entities/{PERSON_ID}')) == 1
+    assert connector.get.call_args_list.count(call(f'{API}/people/{PERSON_ID}')) == 1
     cluster, = document.text_entity_clusters
     assert len(cluster.text_entities) == 2
     for page, mention in zip(document.page_layouts, cluster.text_entities, strict=True):
@@ -305,6 +307,7 @@ def test_export_only_refreshes_linked_text_once_and_exports_on_lookup_failure(ru
         }
     if outcome == 'confirmed':
         assert cluster.identity.name == 'Confirmed name'
+        assert cluster.identity.birth_date == '1875-03' and cluster.identity.death_date == '1938'
         assert cluster.identity.description == 'Confirmed description'
         assert cluster.identity.short_description == 'Confirmed summary'
         assert cluster.identity.other_ids == {'wikidata_id': 'Q155855'}

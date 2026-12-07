@@ -365,6 +365,8 @@ def test_llm_success_after_retry(processing, monkeypatch, caplog):
 @pytest.mark.parametrize("count", [0, 1, 3])
 def test_matching_candidates_preserve_identity(processing, count, caplog):
     from people_gator.engines.entity_matching import EntityMatchingEngine
+    from processing_fixtures import UNKNOWN_PERSON_FIELDS
+    from test_entity_matching import candidate
 
     from anno_page.core.layout import AnnoPageRegionLayout
     from anno_page.core.metadata import GraphicalObjectMetadata
@@ -377,18 +379,17 @@ def test_matching_candidates_preserve_identity(processing, count, caplog):
     page = processing.PeopleGatorPageLayout("P1", (100, 100))
     page.regions = [face]
     engine = object.__new__(EntityMatchingEngine)
-    candidates = [{"entity_id": str(i), "entity_type": "person", "name": "private-name",
-                   "description": "Czech writer", "aliases": []} for i in range(count)]
+    candidates = [candidate(str(i), "private-name", aliases=[]) for i in range(count)]
     engine.db_api_service = Mock()
-    engine.db_api_service.search_entities.return_value = {"items": candidates}
-    engine.db_api_service.get_entity_info.side_effect = lambda i: candidates[int(i)]
-    engine.db_api_service.create_entity.return_value = {"entity_id": "new"}
+    engine.db_api_service.search_people.return_value = {"items": candidates}
+    engine.db_api_service.get_person_info.side_effect = lambda i: candidates[int(i)]
+    engine.db_api_service.create_person.return_value = {"entity_id": "new"}
     action = "create" if count == 0 else "select" if count == 1 else "unresolved"
     engine.llm_prompter = Mock(return_value=dict(
         action=action, source_is_person=True, item_id=0 if count == 1 else None,
         name="private-name" if count != 3 else None, reason="Supplied source evidence",
         short_description="Český spisovatel." if count == 1 else "",
-        description="Byl českým spisovatelem." if count == 1 else ""))
+        description="Byl českým spisovatelem." if count == 1 else "", **UNKNOWN_PERSON_FIELDS))
     document = processing.PeopleGatorDocument(page_layouts=[page])
     with caplog.at_level(logging.DEBUG):
         assert engine.process_document(document) is document
@@ -618,7 +619,7 @@ def test_database_lookup_only_logs_failure_response_text(processing, caplog, sta
         assert record.getMessage().endswith("; API response: " + body)
     elif status == 404:
         record, = caplog.records
-        assert record.levelno == logging.DEBUG
+        assert record.levelno == logging.WARNING
         assert "lookup returned no usable record (HTTP 404" in record.getMessage()
         assert body not in record.getMessage()
     else:
@@ -736,3 +737,69 @@ def test_database_invalid_json_logs_operation_and_preserves_exception(processing
     assert "for page page-2 of document doc-1" in caplog.text
     assert "API response: private-invalid-response-body" in caplog.text
     assert "private-exception" not in caplog.text
+
+
+@pytest.mark.parametrize('operation', ['login', 'refresh'])
+@pytest.mark.parametrize('failure', ['transport', 'invalid-json', 'invalid-shape', 'missing-token'])
+def test_authentication_response_failures_keep_behavior_and_log_safely(processing, caplog, operation, failure):
+    import requests
+    from people_gator.core.connector import Connector
+
+    connector = Connector('private-user', 'private-password', 'login', 'refresh', [], login=False)
+    connector.refresh_token = 'private-token'
+    connector.session = Mock()
+    error = None
+    if failure == 'transport':
+        error = requests.ConnectionError('private request')
+        connector.session.post.side_effect = error
+    else:
+        response = Mock(status_code=200)
+        connector.session.post.return_value = response
+        if failure == 'invalid-json':
+            error = ValueError('private response')
+            response.json.side_effect = error
+        else:
+            response.json.return_value = [] if failure == 'invalid-shape' else {}
+
+    authenticate = connector.login if operation == 'login' else connector.refresh
+    if error is not None:
+        with pytest.raises(type(error)) as caught:
+            authenticate()
+        assert caught.value is error
+    elif failure == 'invalid-shape':
+        with pytest.raises(AttributeError):
+            authenticate()
+    else:
+        authenticate()
+        assert connector.access_token is None
+    assert any(operation in record.message and record.levelno >= logging.WARNING for record in caplog.records)
+    assert 'private' not in caplog.text
+
+
+@pytest.mark.parametrize('retry_fails', [False, True])
+def test_expired_token_and_failed_retry_are_logged(processing, caplog, retry_fails):
+    import requests
+    from people_gator.core.connector import Connector
+
+    connector = Connector('user', 'password', 'login', 'refresh', [], login=False)
+    connector.refresh_token = 'old-private-token'
+    connector.session = Mock()
+    connector.session.post.return_value = Mock(status_code=200, json=Mock(return_value={
+        'access_token': 'new-private-access', 'refresh_token': 'new-private-refresh',
+    }))
+    failure = requests.ConnectionError('private URL')
+    success = Mock(status_code=200)
+    connector.session.get.side_effect = [Mock(status_code=401), failure if retry_fails else success]
+
+    if retry_fails:
+        with pytest.raises(requests.ConnectionError) as caught:
+            connector.get('https://example.invalid')
+        assert caught.value is failure
+        assert any('HTTP operation get failed' in record.message and record.levelno >= logging.WARNING
+                   for record in caplog.records)
+    else:
+        assert connector.get('https://example.invalid') is success
+    assert any('returned 401' in record.message and record.levelno >= logging.WARNING for record in caplog.records)
+    assert connector.session.get.call_count == 2
+    connector.session.post.assert_called_once()
+    assert 'private' not in caplog.text

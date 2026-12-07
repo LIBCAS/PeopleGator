@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 class AppPersonResponse(BaseModel):
-    """Confirmed person fields shared by the app's GET, POST and PATCH entity responses."""
+    """Confirmed fields shared by the app's GET, POST and PATCH person responses."""
 
     entity_id: str = Field(strict=True, pattern=r"\S")
     entity_type: Literal["person"]
@@ -25,6 +25,11 @@ class AppPersonResponse(BaseModel):
     short_description: str | None
     wikidata_id: str | None
     nlcr_authority_id: str | None
+    first_name: str | None
+    middle_names: str | None
+    surname: str | None
+    birth_date: str | None
+    death_date: str | None
 
     def authority_ids(self):
         """Return the confirmed authority fields, including explicit nulls."""
@@ -37,7 +42,9 @@ class AppPersonResponse(BaseModel):
             other_ids: Authority dictionary to store on the identity.
         """
         return PeopleGatorIdentity(self.name, self.entity_id, other_ids,
-                                   description=self.description, short_description=self.short_description)
+                                   description=self.description, short_description=self.short_description,
+                                   first_name=self.first_name, middle_names=self.middle_names, surname=self.surname,
+                                   birth_date=self.birth_date, death_date=self.death_date)
 
 
 class FaceModelResponse(BaseModel):
@@ -92,6 +99,25 @@ class DatabaseApiService:
         route = "/".join(args)
         return urljoin(self.api_url, route)
 
+    @staticmethod
+    def _search_params(query, operation):
+        """Prepare the search text parameters shared by entity and person search.
+
+        Args:
+            query: Search text or a sequence of unique nonblank search terms.
+            operation: Service method name for diagnostics.
+        """
+        if not isinstance(query, str):
+            if not isinstance(query, (list, tuple)) or any(not isinstance(q, str) for q in query):
+                logger.debug("Database operation %s: request rejected locally; expected text or a sequence of text terms",
+                             operation)
+                raise ValueError("Search requires text or a sequence of text terms")
+            query = list(dict.fromkeys(q.strip() for q in query if q.strip()))
+            if not query:
+                logger.debug("Database operation %s: request rejected locally; no nonblank search term", operation)
+                raise ValueError("Search requires at least one nonblank term")
+        return {"query.text": query}
+
     def search_entities(self, query, route="/api/v1/search-entities", response_model=None):
         """Search entities through the PeopleGatorApp API.
 
@@ -107,15 +133,7 @@ class DatabaseApiService:
             ValueError: If an otherwise successful response contains invalid JSON.
         """
         url = self.compose_url(route)
-        if not isinstance(query, str):
-            if not isinstance(query, (list, tuple)) or any(not isinstance(q, str) for q in query):
-                logger.debug("Database operation search_entities: request rejected locally; expected text or a sequence of text terms")
-                raise ValueError("Search requires text or a sequence of text terms")
-            query = list(dict.fromkeys(q.strip() for q in query if q.strip()))
-            if not query:
-                logger.debug("Database operation search_entities: request rejected locally; no nonblank search term")
-                raise ValueError("Search requires at least one nonblank term")
-        params = {"query.text": query}
+        params = self._search_params(query, "search_entities")
         response = self.connector.get(url, params=params)
 
         if response.status_code != HTTPStatus.OK:
@@ -269,6 +287,72 @@ class DatabaseApiService:
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
 
+        return result
+
+    def search_people(self, query, response_model=None):
+        """Search person records using the app's text query parameters.
+
+        Args:
+            query: Name or a sequence of search terms.
+            response_model: Optional Pydantic response class. None returns decoded JSON.
+        """
+        params = self._search_params(query, "search_people")
+        response = self.connector.get(self.compose_url("/api/v1/search-people"), params=params)
+        return self._decode_person_response(response, "search_people", response_model)
+
+    def get_person_info(self, entity_id, response_model=None):
+        """Retrieve a complete person record by its app ID.
+
+        Args:
+            entity_id: App person identifier.
+            response_model: Optional Pydantic response class. None returns decoded JSON.
+        """
+        response = self.connector.get(self.compose_url("/api/v1/people", entity_id))
+        return self._decode_person_response(response, "get_person_info", response_model)
+
+    def update_person(self, entity_id, **changes):
+        """Patch a person and return the app's complete response.
+
+        Args:
+            entity_id: App person identifier.
+            **changes: Supplied person PATCH fields. Omission preserves a value and None clears it.
+        """
+        response = self.connector.patch(self.compose_url("/api/v1/people", entity_id), json=changes)
+        return self._decode_person_response(response, "update_person", None)
+
+    @staticmethod
+    def _decode_person_response(response, operation, response_model):
+        """Decode the HTTP 200 response of a person search, lookup or update.
+
+        Args:
+            response: Connector response.
+            operation: Service method name for diagnostics.
+            response_model: Optional Pydantic response class.
+
+        Returns:
+            Decoded JSON or the requested model. None on status or model failure.
+
+        Raises:
+            ValueError: If a successful response contains invalid JSON.
+        """
+        if response.status_code != HTTPStatus.OK:
+            logger.warning("Database operation %s failed (HTTP %s); expected %d",
+                           operation, response.status_code, HTTPStatus.OK)
+            return None
+        try:
+            result = response.json()
+        except ValueError:
+            logger.error("Database operation %s: invalid JSON response (HTTP %s)", operation, response.status_code)
+            raise
+        if response_model:
+            try:
+                result = response_model(**result)
+            except Exception as exc:
+                logger.error("Database operation %s: invalid response model (%s, HTTP %s)",
+                             operation, type(exc).__name__, response.status_code)
+                return None
+        elif not isinstance(result, dict):
+            logger.warning("Database operation %s: unusable response object (HTTP %s)", operation, response.status_code)
         return result
 
     def create_document(self, document_id, document_name, library, route="/api/v1/documents", response_model=None):
@@ -680,11 +764,10 @@ class DatabaseApiService:
         response = self.connector.get(url, params=params)
 
         if response.status_code != HTTPStatus.OK:
-            log = logger.debug if response.status_code == HTTPStatus.NOT_FOUND else logger.warning
-            log("Database operation get_document_info lookup returned no usable record (HTTP %s; expected %d) "
-                "[GET documents endpoint] for document %s in library %s%s",
-                response.status_code, HTTPStatus.OK, document_id, library,
-                "" if response.status_code == HTTPStatus.NOT_FOUND else f"; API response: {response.text}")
+            logger.warning("Database operation get_document_info lookup returned no usable record (HTTP %s; expected %d) "
+                           "[GET documents endpoint] for document %s in library %s%s",
+                           response.status_code, HTTPStatus.OK, document_id, library,
+                           "" if response.status_code == HTTPStatus.NOT_FOUND else f"; API response: {response.text}")
             return None
 
         try:
@@ -733,11 +816,10 @@ class DatabaseApiService:
         response = self.connector.get(url, params=params)
 
         if response.status_code != HTTPStatus.OK:
-            log = logger.debug if response.status_code == HTTPStatus.NOT_FOUND else logger.warning
-            log("Database operation get_page_info lookup returned no usable record (HTTP %s; expected %d) [GET "
-                "pages endpoint] for page %s of document %s%s",
-                response.status_code, HTTPStatus.OK, page_id, document_id,
-                "" if response.status_code == HTTPStatus.NOT_FOUND else f"; API response: {response.text}")
+            logger.warning("Database operation get_page_info lookup returned no usable record (HTTP %s; expected %d) "
+                           "[GET pages endpoint] for page %s of document %s%s",
+                           response.status_code, HTTPStatus.OK, page_id, document_id,
+                           "" if response.status_code == HTTPStatus.NOT_FOUND else f"; API response: {response.text}")
             return None
 
         try:

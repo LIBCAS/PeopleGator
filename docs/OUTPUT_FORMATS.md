@@ -411,14 +411,17 @@ consistent person snapshots. Page-local XML identifiers, provenance and OCR
 occurrence fields stay on the original wrappers and mentions.
 Conflicting linked app IDs block distribution.
 
-The app-connected processing workflow refreshes known linked text people before
-engines or export. PAGE output writes the resulting in-memory snapshots and
+The app-connected processing workflow refreshes known linked text people once
+per app ID through the person endpoint before engines or export. Successful
+matching and refresh synchronize the complete confirmed person fields, including
+parsed names and life dates as returned by the app. Independently resolved
+faces keep their original page wrappers. PAGE output writes the resulting
+in-memory snapshots and
 keeps locally available snapshots when a refresh fails. When creating a missing
 app person for a recorded face, app export sends the supported authority IDs
 `wikidata_id` and `nlcr_authority_id` when present.
 
-This is the handoff for step 7 of #33. The PAGE writer can persist member
-occurrences, their spans and page identities. The app exporter handles linked and
+The PAGE writer can persist member occurrences, their spans and page identities. The app exporter handles linked and
 unlinked occurrences through its separate export path. Face output can use
 resolved IDs through its existing fields. Recoverable
 entity-matching unit failures return the document with that unit unresolved, so

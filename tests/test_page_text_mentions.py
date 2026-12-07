@@ -707,20 +707,23 @@ def test_app_processing_refreshes_loaded_clusters_before_engines(
             raise ConnectionError('private response')
         response = dict(entity_id=entity_id, entity_type='person', name='Confirmed ' + entity_id,
                         description='Current details', short_description='Current summary',
-                        wikidata_id='Q42', nlcr_authority_id=None)
+                        wikidata_id='Q42', nlcr_authority_id=None, first_name='Jan',
+                        middle_names='Josef', surname='Novák', birth_date='1875-03-15', death_date=None)
         if entity_id == first_id and outcome == 'missing_field':
             del response['nlcr_authority_id']
         return response
 
     parser = DocumentParser(ConfigParser(), 'cpu', str(tmp_path))
     parser.db_api_service = Mock()
-    parser.db_api_service.get_entity_info.side_effect = detail
+    parser.db_api_service.get_person_info.side_effect = detail
 
     def observe(current):
         assert current is document
         assert consistent.identity is shared and face_wrapper.identity is shared
         assert all(m.page_identity.identity is shared for m in consistent.text_entities)
         assert face_wrapper.identity.name == 'Confirmed ' + second_id
+        assert (shared.first_name, shared.middle_names, shared.surname) == ('Jan', 'Josef', 'Novák')
+        assert (shared.birth_date, shared.death_date) == ('1875-03-15', None)
         if outcome != 'confirmed':
             assert conflicting.identity is None
             assert all(wrapper.identity is person for wrapper, person in zip(before, snapshots, strict=True))
@@ -745,7 +748,7 @@ def test_app_processing_refreshes_loaded_clusters_before_engines(
     assert 'private response' not in caplog.text
 
     document.to_pagexml(str(output_dir))
-    assert parser.db_api_service.get_entity_info.call_args_list == [call(first_id), call(second_id)]
+    assert parser.db_api_service.get_person_info.call_args_list == [call(first_id), call(second_id)]
     assert sorted(p.name for p in output_dir.iterdir()) == ['p0.xml', 'p1.xml']
 
 
@@ -792,10 +795,11 @@ def test_refresh_shares_same_app_person_across_separate_clusters(annotated_page,
     doc = PeopleGatorDocument(page_layouts=[annotated_page], text_entity_clusters=clusters)
     parser = DocumentParser(ConfigParser(), 'cpu', str(tmp_path))
     parser.db_api_service = Mock()
-    parser.db_api_service.get_entity_info.return_value = {
+    parser.db_api_service.get_person_info.return_value = {
         'entity_id': entity_id, 'entity_type': 'person', 'name': 'Confirmed name',
         'description': 'Confirmed details', 'short_description': 'Confirmed summary',
         'wikidata_id': 'Q42', 'nlcr_authority_id': None,
+        'first_name': 'Jan', 'middle_names': None, 'surname': 'Novák', 'birth_date': '1875', 'death_date': '1938-01',
     }
 
     parser.process_document(doc)
@@ -808,7 +812,7 @@ def test_refresh_shares_same_app_person_across_separate_clusters(annotated_page,
     assert portrait.face_metadata.page_identity is face_wrapper and face_wrapper.identity is original
     assert original.other_ids == {'wikidata_id': 'Q42', 'viaf': '123', 'isni': '456'}
     assert original.description == 'Confirmed details'
-    parser.db_api_service.get_entity_info.assert_called_once_with(entity_id)
+    parser.db_api_service.get_person_info.assert_called_once_with(entity_id)
     output = serialized_page(annotated_page)
     assert [entry['page_identity']['identity']
             for custom in line_customs(output) for entry in custom.get('text_entities', [])

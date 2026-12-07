@@ -11,7 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from processing_fixtures import responses_result
+from processing_fixtures import UNKNOWN_PERSON_FIELDS, responses_result
 
 
 @pytest.fixture(autouse=True)
@@ -188,11 +188,11 @@ def test_matching_multiple_faces_text_only_and_unrelated_units(tmp_path, monkeyp
     config = ConfigParser()
     config.read_dict({'ENGINE': {'PROMPT_TEMPLATE_PATH': str(prompt)}})
     db = Mock()
-    db.search_entities.return_value = {'items': []}
+    db.search_people.return_value = {'items': []}
     engine = EntityMatchingEngine(config['ENGINE'], 'cpu', str(tmp_path), db_api_service=db)
     raw = '{bad Čapek' if fail else json.dumps(dict(
         action='unresolved', source_is_person=True, item_id=None, name=None,
-        reason='No matching evidence.', short_description='', description=''))
+        reason='No matching evidence.', short_description='', description='', **UNKNOWN_PERSON_FIELDS))
     create = Mock(return_value=responses_result(status='completed', output_text=raw))
     install_provider(monkeypatch, create)
     assert engine.process_document(doc) is doc
@@ -203,7 +203,7 @@ def test_matching_multiple_faces_text_only_and_unrelated_units(tmp_path, monkeyp
     assert all('Ada Lovelace' not in r['prompt'] for r in b.face_metadata.prompts)
     assert unnamed.face_metadata.prompts == protected.face_metadata.prompts == []
     assert create.call_count == (3 if fail else 2)
-    db.create_entity.assert_not_called()
+    db.create_person.assert_not_called()
 
 
 @pytest.mark.parametrize('fmt', ['alto', 'page'])

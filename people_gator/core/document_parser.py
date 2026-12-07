@@ -174,7 +174,7 @@ def refresh_linked_text_identities(document: PeopleGatorDocument, db_api_service
 
     Args:
         document: Original document with loaded or previously processed text clusters.
-        db_api_service: Authenticated app client used for entity details.
+        db_api_service: Authenticated app client used for person details.
     """
     groups = {}
     for cluster in document.text_entity_clusters:
@@ -196,9 +196,9 @@ def refresh_linked_text_identities(document: PeopleGatorDocument, db_api_service
 
     for entity_id, clusters in groups.items():
         try:
-            person = AppPersonResponse.model_validate(db_api_service.get_entity_info(entity_id))
+            person = AppPersonResponse.model_validate(db_api_service.get_person_info(entity_id))
             if person.entity_id != entity_id:
-                raise ValueError("Entity detail returned a different app ID")
+                raise ValueError("Person detail returned a different app ID")
         except Exception as exc:
             logger.warning("Linked text identity refresh failed (%s); existing snapshots preserved",
                            type(exc).__name__)
