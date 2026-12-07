@@ -37,7 +37,7 @@ def test_create_person_posts_supplied_fields(service, birth_date, death_date):
         "wikidata_id": "Q155147",
         "nlcr_authority_id": "jk01021023",
     }
-    created = {"entity_id": "new", **fields}
+    created = {"entity_id": "new", "entity_type": "person", **fields}
     service.connector.post.return_value = Mock(status_code=201)
     service.connector.post.return_value.json.return_value = created
 

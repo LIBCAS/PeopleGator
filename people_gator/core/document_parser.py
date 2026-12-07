@@ -242,14 +242,23 @@ def import_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
 
         for db_face in db_faces['items']:
             db_entity = None
-            if db_face["entity_id"] is not None:
-                db_entity = db_api_service.get_entity_info(db_face["entity_id"])
+            try:
+                entity_id = db_face["entity_id"]
+            except KeyError:
+                logger.warning("App face import received a face record without an entity reference")
+                raise
+            if entity_id is not None:
+                db_entity = db_api_service.get_entity_info(entity_id)
                 if not db_entity:
                     logger.warning("Document %s page %s: app face import skipped; linked entity lookup returned no usable record",
                                    document.id, page_layout.id)
                     continue
 
-            face_region = PeopleGatorFaceRegionLayout.from_app_dict(db_face, db_entity, page_layout)
+            try:
+                face_region = PeopleGatorFaceRegionLayout.from_app_dict(db_face, db_entity, page_layout)
+            except (KeyError, TypeError, IndexError, ValueError, AttributeError) as exc:
+                logger.warning("App face import received an unusable face or entity record (%s)", type(exc).__name__)
+                raise
             page_layout.regions.append(face_region)
             logger.debug("Document %s page %s: imported face %s", document.id, page_layout.id, face_region.id)
 

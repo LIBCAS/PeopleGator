@@ -359,12 +359,11 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             if completed is not None:
                 entity_id = completed['entity_id']
                 detail = None
-                if unit.clusters:
-                    try:
-                        detail = self.db_api_service.get_person_info(entity_id)
-                    except Exception as exc:
-                        logger.warning('Completed create replay could not refresh person fields (%s)',
-                                       type(exc).__name__)
+                try:
+                    detail = self.db_api_service.get_person_info(entity_id)
+                except Exception as exc:
+                    logger.warning('Completed create replay could not refresh person fields (%s)',
+                                   type(exc).__name__)
                 if self._apply(document, unit, entity_id, detail):
                     linked += 1
                 else:
@@ -387,7 +386,6 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                     continue
                 if decision.action == 'select':
                     entity = candidates[decision.item_id]
-                    person_record = entity
                 else:
                     receipt_source = dict(source, name=name, sources=[
                         dict(mention, provenance='text') for mention in source['sources']
@@ -405,18 +403,15 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                         first_name=decision.first_name, middle_names=decision.middle_names,
                         surname=decision.surname, birth_date=decision.birth_date, death_date=decision.death_date)
                     if (not isinstance(created, dict) or not _text(created.get('entity_id'))
-                            or created.get('entity_type', 'person') != 'person'
-                            or created.get('name', name) != name):
+                            or created.get('entity_type') != 'person'
+                            or created.get('name') != name):
                         raise _MatchingValidationError('invalid entity create response')
-                    entity = dict(entity_type='person', entity_id=created['entity_id'], name=name,
-                                  aliases=source['aliases'], description=decision.description,
-                                  short_description=decision.short_description)
-                    person_record = created
-                    entity.update({key: created[key] for key in
-                                   ('aliases', 'description', 'short_description', 'wikidata_id', 'nlcr_authority_id',
-                                    'first_name', 'middle_names', 'surname', 'birth_date', 'death_date')
-                                   if key in created})
-                    record.update(state='created', entity_id=entity['entity_id'])
+                    try:
+                        confirmed = AppPersonResponse.model_validate(created)
+                    except ValidationError:
+                        raise _MatchingValidationError('invalid entity create response') from None
+                    entity = created
+                    record.update(state='created', entity_id=confirmed.entity_id)
                     logger.debug('Entity unit %d: created an entity', position)
             except Exception as exc:
                 failed += 1
@@ -448,8 +443,8 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             # document state must still fail fast. Successful create receipts can
             # replay on retry without repeating the POST.
             if decision.action == 'select':
-                person_record = entity = self._update_person(position, entity, decision)
-            if self._apply(document, unit, entity['entity_id'], person_record):
+                entity = self._update_person(position, entity, decision)
+            if self._apply(document, unit, entity['entity_id'], entity):
                 linked += 1
             else:
                 skipped += 1
@@ -525,11 +520,10 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                         or any(detail.get(k) is not None and not isinstance(detail[k], str)
                                for k in ('description', 'short_description'))):
                     raise _MatchingValidationError('invalid candidate details response')
-                if detail['entity_type'] == 'person':
-                    try:
-                        AppPersonResponse.model_validate(detail)
-                    except ValidationError:
-                        raise _MatchingValidationError('invalid candidate details response') from None
+                try:
+                    AppPersonResponse.model_validate(detail)
+                except ValidationError:
+                    raise _MatchingValidationError('invalid candidate details response') from None
                 cache[entity_id] = detail
             result.append(cache[entity_id])
         return result

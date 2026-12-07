@@ -16,19 +16,18 @@ from test_entity_matching import (
 )
 
 
-@pytest.mark.parametrize('bad, entity_type, reason', [
-    ({'item_id': 1}, 'person', 'invalid/unavailable candidate index'),
-    ({'name': 'private-wrong-name'}, 'person', 'candidate name mismatch'),
-    ({}, 'organization', 'non-person candidate'),
+@pytest.mark.parametrize('bad, reason', [
+    ({'item_id': 1}, 'invalid/unavailable candidate index'),
+    ({'name': 'private-wrong-name'}, 'candidate name mismatch'),
     ({'action': 'create', 'item_id': None, 'name': 'private-wrong-name'},
-     'person', 'invalid create proposal'),
-    ({'action': 'unsupported-private-action'}, 'person', 'invalid/unusable LLM decision schema'),
+     'invalid create proposal'),
+    ({'action': 'unsupported-private-action'}, 'invalid/unusable LLM decision schema'),
 ])
-def test_unit_12_safe_validation_reason_and_later_success(engine, caplog, bad, entity_type, reason):
+def test_unit_12_safe_validation_reason_and_later_success(engine, caplog, bad, reason):
     doc = face_only(*(identity('private-manual', f'manual-{i}') for i in range(12)),
                     identity('private-proposal'), identity('private-later'))
     before = [deepcopy(f.face_metadata.to_dict()) for f in doc.faces]
-    hit = candidate(entity_id='first-hit', name='private-candidate', entity_type=entity_type)
+    hit = candidate(entity_id='first-hit', name='private-candidate')
     later_hit = dict(hit, entity_id='existing', entity_type='person')
     engine.db_api_service.search_people.side_effect = [{'items': [hit]}, {'items': [later_hit]}]
     engine.db_api_service.get_person_info.side_effect = [hit, later_hit]
@@ -44,7 +43,7 @@ def test_unit_12_safe_validation_reason_and_later_success(engine, caplog, bad, e
     assert f'Entity unit 12: LLM decision failed (_MatchingValidationError): {reason}' in caplog.text
     if bad.get('action') != 'create':
         assert 'candidate_count=1' in caplog.text
-    if reason in ('candidate name mismatch', 'non-person candidate'):
+    if reason == 'candidate name mismatch':
         assert 'candidate_index=0' in caplog.text
     assert '14 processed; 13 linked; 1 failed; 0 skipped' in caplog.text
     assert 'private-' not in caplog.text
@@ -86,7 +85,8 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
                               short_description='Francouzský malíř.', description='Byl francouzským malířem.')
     error = ConnectionError('private-credential private-OCR private-caption private-response')
     engine.llm_prompter.side_effect = [decision('create'), later_decision]
-    engine.db_api_service.create_person.side_effect = [{'entity_id': 'first'}, {'entity_id': 'later'}]
+    later_record = candidate('later', later.identity.name)
+    engine.db_api_service.create_person.side_effect = [candidate('first'), later_record]
     if failure.startswith('search'):
         bad = error if failure == 'search' else None if failure == 'search_payload' else {'items': [None]}
         engine.db_api_service.search_people.side_effect = [bad, {'items': []}]
@@ -95,7 +95,7 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
         engine.db_api_service.get_person_info.side_effect = [error if failure == 'details' else {'private': 'OCR'}]
     if failure.startswith('search') or failure.startswith('details'):
         engine.llm_prompter.side_effect = [later_decision]
-        engine.db_api_service.create_person.side_effect = [{'entity_id': 'later'}]
+        engine.db_api_service.create_person.side_effect = [later_record]
     if failure in ('llm_request', 'llm_response', 'pydantic'):
         if failure == 'pydantic':
             try:
@@ -105,9 +105,9 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
         else:
             error = (LLMRequestError if failure == 'llm_request' else LLMResponseError)('private-payload')
         engine.llm_prompter.side_effect = [error, later_decision]
-        engine.db_api_service.create_person.side_effect = [{'entity_id': 'later'}]
+        engine.db_api_service.create_person.side_effect = [later_record]
     if failure.startswith('create'):
-        engine.db_api_service.create_person.side_effect = [error if failure == 'create' else None, {'entity_id': 'later'}]
+        engine.db_api_service.create_person.side_effect = [error if failure == 'create' else None, later_record]
     with caplog.at_level(logging.DEBUG):
         assert engine.process_document(doc) is doc
     assert first.identity is person and person.peoplegator_id is None

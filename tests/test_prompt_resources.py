@@ -532,3 +532,36 @@ def test_parse_folder_config_deployment_retains_engine_order_and_source_mapping(
     assert create.call_count == 3
     assert json_section(create.call_args_list[0].kwargs['input'][1]['content'][0]['text'], 'OCR_CHUNK').startswith('Čapek 😀')
     assert 'entity_indices' in create.call_args.kwargs['text']['format']['schema']['$defs']['TextEntityClusterResult']['properties']
+
+
+def test_face_only_rendered_matching_prompt_reserves_caption_for_identity_and_description(resource_engine, monkeypatch):
+    from people_gator.core.layout import PeopleGatorDocument
+    from people_gator.engines import llm
+    from test_entity_matching import candidate, caption_page, decision, face, identity
+
+    caption = 'Karel Čapek se narodil v roce 1890 a zemřel v roce 1938.'
+    page, _, source = caption_page(caption)
+    person = identity()
+    face(page, person, source=source)
+    document = PeopleGatorDocument(page_layouts=[page])
+    engine = resource_engine('ENTITY_MATCHING')
+    engine.db_api_service = Mock()
+    engine.db_api_service.search_people.return_value = {'items': []}
+    engine.db_api_service.create_person.return_value = candidate('created')
+    payload = decision('create')
+    provider = Mock(return_value=responses_result(status='completed', output_text=json.dumps(payload)))
+    monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=provider))))
+
+    engine.process_document(document)
+
+    request = provider.call_args.kwargs['input']
+    system = request[0]['content'][0]['text']
+    context = json_section(request[1]['content'][0]['text'], 'SOURCE EVIDENCE')
+    assert context['captions'] == [caption] and context['sources'] == []
+    assert {key: context[key] for key in UNKNOWN_PERSON_FIELDS} == UNKNOWN_PERSON_FIELDS
+    assert "use only the existing structured fields of the face identity and, for selection, the selected candidate's structured fields" in system
+    assert 'Use captions for assessing identity and consolidating descriptions.' in system
+    assert 'Never extract new name parts or life dates from a face caption.' in system
+    assert 'keep them null even if the caption contains a name or date' in system
+    assert person.birth_date is None and person.death_date is None
+    assert engine.db_api_service.create_person.call_args.kwargs['birth_date'] is None

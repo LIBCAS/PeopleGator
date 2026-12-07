@@ -1148,8 +1148,10 @@ Pydantic class `EntityMatchingResult`. Names, aliases, descriptions and source
 contexts are supplied to the **LLM for semantic assessment**. Mention evidence
 contains its OCR name and context, proposed name, description and structured
 person fields, plus the corresponding evidence from its provisional cluster.
-Matching uses existing structured identity attributes and captions for face-only
-sources. Hydrated candidates supply their own parsed names and life dates.
+For face-only matching, captions support identity assessment and description
+consolidation. Structured fields come from the existing face identity and, when
+selecting, the selected person's structured app record. Names and dates found
+only in captions leave the corresponding structured fields null.
 The external prompt
 instructs it to select a supported existing person, create only when the evidence
 justifies a distinct person (or a reliable named source has no candidates), and
@@ -1261,8 +1263,12 @@ values. Other authority IDs retain their original keys and are carried forward
 when their values agree wherever supplied. Conflicting values for an authority
 the app cannot confirm defer refresh or local distribution and preserve the
 snapshots. Matching counts deferred applications as skipped. A completed
-creation receipt can retrieve the app person and retry local distribution
-without repeating the POST.
+creation receipt uses one person GET when replayed, including for a face-only
+unit, and applies confirmed fields through the existing identity references.
+Recovery keeps the receipt when the lookup fails and preserves available local
+fields. Creation responses with incomplete person information leave an uncertain
+receipt and do not supply local or later candidate fields. Recovery never repeats
+the POST.
 
 Successful units apply immediately. A recoverable candidate search/details,
 LLM request/decision or entity-create failure logs an error, leaves that unit's

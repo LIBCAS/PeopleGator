@@ -201,7 +201,11 @@ The five structured attributes have the same names at each evidence level.
 An absent identity supplies null structured evidence. Selection combines the
 source and selected app record only. It fills missing attributes and increases
 date precision only when compatible. Existing non-null values survive missing,
-conflicting or less precise evidence. Creation uses source evidence only.
+conflicting or less precise evidence. Creation uses source evidence only. For a face-only request with no text source
+records, only the face identity's existing structured values and the selected
+candidate's structured values can supply these fields. Captions still support
+identity assessment and description consolidation. Names and dates appearing
+only in a caption leave the corresponding structured attributes null.
 Dates use `YYYY-MM-DD`, `YYYY-MM` or `YYYY`, at the supported precision. Unknown
 name parts and unknown or unparseable dates use null. Incomplete years and date
 ranges use null when the evidence supplies no supported date.

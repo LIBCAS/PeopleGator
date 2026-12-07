@@ -21,6 +21,7 @@ class AppPersonResponse(BaseModel):
     entity_id: str = Field(strict=True, pattern=r"\S")
     entity_type: Literal["person"]
     name: str = Field(strict=True, pattern=r"\S")
+    aliases: list[str] | None = None
     description: str | None
     short_description: str | None
     wikidata_id: str | None
@@ -158,6 +159,11 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif (not isinstance(result, dict) or not isinstance(result.get("items"), list)
+              or any(not isinstance(item, dict) or not isinstance(item.get("entity_id"), str)
+                     or not item["entity_id"].strip() for item in result["items"])):
+            logger.warning("Database operation search_entities: unusable response list (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -214,6 +220,11 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif (not isinstance(result, dict)
+              or any(not isinstance(result.get(field), str) for field in ("entity_id", "entity_type", "name"))
+              or not result["entity_id"].strip()):
+            logger.warning("Database operation create_entity: unusable response object (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -286,6 +297,12 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        else:
+            try:
+                AppPersonResponse.model_validate(result)
+            except ValidationError:
+                logger.warning("Database operation create_person: unusable response object (HTTP %s)",
+                               response.status_code)
 
         return result
 
@@ -298,7 +315,14 @@ class DatabaseApiService:
         """
         params = self._search_params(query, "search_people")
         response = self.connector.get(self.compose_url("/api/v1/search-people"), params=params)
-        return self._decode_person_response(response, "search_people", response_model)
+        result = self._decode_person_response(response, "search_people", response_model)
+        if response.status_code == HTTPStatus.OK and response_model is None and (
+            not isinstance(result, dict) or not isinstance(result.get("items"), list)
+            or any(not isinstance(item, dict) or not isinstance(item.get("entity_id"), str)
+                   or not item["entity_id"].strip() for item in result["items"])
+        ):
+            logger.warning("Database operation search_people: unusable response list (HTTP %s)", response.status_code)
+        return result
 
     def get_person_info(self, entity_id, response_model=None):
         """Retrieve a complete person record by its app ID.
@@ -308,7 +332,7 @@ class DatabaseApiService:
             response_model: Optional Pydantic response class. None returns decoded JSON.
         """
         response = self.connector.get(self.compose_url("/api/v1/people", entity_id))
-        return self._decode_person_response(response, "get_person_info", response_model)
+        return self._decode_person_response(response, "get_person_info", response_model, raw_model=AppPersonResponse)
 
     def update_person(self, entity_id, **changes):
         """Patch a person and return the app's complete response.
@@ -318,16 +342,17 @@ class DatabaseApiService:
             **changes: Supplied person PATCH fields. Omission preserves a value and None clears it.
         """
         response = self.connector.patch(self.compose_url("/api/v1/people", entity_id), json=changes)
-        return self._decode_person_response(response, "update_person", None)
+        return self._decode_person_response(response, "update_person", None, raw_model=AppPersonResponse)
 
     @staticmethod
-    def _decode_person_response(response, operation, response_model):
+    def _decode_person_response(response, operation, response_model, *, raw_model=None):
         """Decode the HTTP 200 response of a person search, lookup or update.
 
         Args:
             response: Connector response.
             operation: Service method name for diagnostics.
             response_model: Optional Pydantic response class.
+            raw_model: Expected person record model used to diagnose an unusable raw response.
 
         Returns:
             Decoded JSON or the requested model. None on status or model failure.
@@ -351,8 +376,12 @@ class DatabaseApiService:
                 logger.error("Database operation %s: invalid response model (%s, HTTP %s)",
                              operation, type(exc).__name__, response.status_code)
                 return None
-        elif not isinstance(result, dict):
-            logger.warning("Database operation %s: unusable response object (HTTP %s)", operation, response.status_code)
+        elif raw_model is not None:
+            try:
+                raw_model.model_validate(result)
+            except ValidationError:
+                logger.warning("Database operation %s: unusable response object (HTTP %s)",
+                               operation, response.status_code)
         return result
 
     def create_document(self, document_id, document_name, library, route="/api/v1/documents", response_model=None):
@@ -403,6 +432,10 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code, document_id, library,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif (not isinstance(result, dict) or not isinstance(result.get("source_id"), str)
+              or not result["source_id"].strip()):
+            logger.warning("Database operation create_document: unusable response object (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -458,7 +491,8 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code, page_id, document_id,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
-        elif not isinstance(result, dict) or "source_id" not in result:
+        elif (not isinstance(result, dict) or not isinstance(result.get("source_id"), str)
+              or not result["source_id"].strip()):
             logger.warning("Database operation create_page: unusable response object (HTTP %s)",
                            response.status_code)
 
@@ -580,6 +614,10 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code, face_region.id,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif (not isinstance(result, dict) or not isinstance(result.get("detection_id"), str)
+              or not result["detection_id"].strip()):
+            logger.warning("Database operation create_face: unusable response object (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -696,6 +734,10 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif (not isinstance(result, dict) or not isinstance(result.get("source_id"), str)
+              or not result["source_id"].strip()):
+            logger.warning("Database operation put_page_image: unusable response object (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -740,6 +782,10 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif (not isinstance(result, dict) or not isinstance(result.get("source_id"), str)
+              or not result["source_id"].strip()):
+            logger.warning("Database operation put_page_layout: unusable response object (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -790,7 +836,8 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code, document_id, library,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
-        elif not isinstance(result, dict) or not result:
+        elif (not isinstance(result, dict) or not isinstance(result.get("source_id"), str)
+              or not result["source_id"].strip()):
             logger.warning("Database operation get_document_info: unusable response object (HTTP %s)",
                            response.status_code)
 
@@ -844,7 +891,8 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code, page_id, document_id,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
-        elif not isinstance(result, dict) or "source_id" not in result:
+        elif (not isinstance(result, dict) or not isinstance(result.get("source_id"), str)
+              or not result["source_id"].strip()):
             logger.warning("Database operation get_page_info: unusable response object (HTTP %s)",
                            response.status_code)
 
@@ -888,6 +936,12 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        else:
+            try:
+                FaceModelListResponse.model_validate(result)
+            except ValidationError:
+                logger.warning("Database operation get_face_models: unusable response list (HTTP %s)",
+                               response.status_code)
 
         return result
 
@@ -935,8 +989,10 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
-        elif not isinstance(result, dict) or not isinstance(result.get("items"), list):
-            logger.warning("Database operation get_faces_for_page: unusable response object (HTTP %s)",
+        elif (not isinstance(result, dict) or not isinstance(result.get("items"), list)
+              or any(not isinstance(item, dict) or not isinstance(item.get("detection_id"), str)
+                     or not item["detection_id"].strip() for item in result["items"])):
+            logger.warning("Database operation get_faces_for_page: unusable response list (HTTP %s)",
                            response.status_code)
 
         return result
@@ -985,6 +1041,11 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif (not isinstance(result, dict) or not isinstance(result.get("items"), list)
+              or any(not isinstance(item, dict) or not isinstance(item.get("mention_id"), str)
+                     or not item["mention_id"].strip() for item in result["items"])):
+            logger.warning("Database operation get_text_mentions_for_page: unusable response list (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -1032,8 +1093,12 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
-        elif not isinstance(result, dict) or not isinstance(result.get("items"), list):
-            logger.warning("Database operation get_entities_for_page: unusable response object (HTTP %s)",
+        elif (not isinstance(result, dict) or not isinstance(result.get("items"), list)
+              or any(not isinstance(item, dict) or not isinstance(item.get("entity_id"), str)
+                     or not item["entity_id"].strip() or not isinstance(item.get("name"), str)
+                     or any(key not in item or not isinstance(item[key], (str, type(None)))
+                            for key in ("description", "short_description")) for item in result["items"])):
+            logger.warning("Database operation get_entities_for_page: unusable response list (HTTP %s)",
                            response.status_code)
 
         return result
@@ -1082,6 +1147,11 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif (not isinstance(result, dict) or not isinstance(result.get("items"), list)
+              or any(not isinstance(item, dict) or not isinstance(item.get("mention_id"), str)
+                     or not item["mention_id"].strip() for item in result["items"])):
+            logger.warning("Database operation get_text_mentions_for_document: unusable response list (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -1129,6 +1199,11 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif (not isinstance(result, dict) or not isinstance(result.get("items"), list)
+              or any(not isinstance(item, dict) or not isinstance(item.get("detection_id"), str)
+                     or not item["detection_id"].strip() for item in result["items"])):
+            logger.warning("Database operation get_faces_for_document: unusable response list (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -1176,6 +1251,11 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif (not isinstance(result, dict) or not isinstance(result.get("items"), list)
+              or any(not isinstance(item, dict) or not isinstance(item.get("entity_id"), str)
+                     or not item["entity_id"].strip() for item in result["items"])):
+            logger.warning("Database operation get_entities_for_document: unusable response list (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -1210,12 +1290,19 @@ class DatabaseApiService:
             return None
 
         try:
-            return response.json()
+            result = response.json()
         except ValueError:
             logger.error("Database operation put_person_entity: invalid JSON response (HTTP %s) [PUT "
                          "/api/v1/entities/{entity_id}]; API response: %s",
                          response.status_code, response.text)
             raise
+        if (not isinstance(result, dict) or not isinstance(result.get("entity_id"), str)
+                or not result["entity_id"].strip() or result.get("entity_type") != "person"
+                or not isinstance(result.get("name"), str)):
+            logger.warning("Database operation put_person_entity: unusable response object (HTTP %s)",
+                           response.status_code)
+        return result
+
 
     def update_entity_descriptions(self, entity_id, *, description=None, short_description=None):
         """Patch the supplied description fields of an existing app entity.
@@ -1258,6 +1345,9 @@ class DatabaseApiService:
             logger.warning("Database operation update_entity_descriptions: response did not confirm the requested update "
                            "(HTTP %s) [PATCH /api/v1/entities/{entity_id}]; API response: %s", response.status_code, response.text)
             return None
+        if not isinstance(result.get("entity_type"), str) or not isinstance(result.get("name"), str):
+            logger.warning("Database operation update_entity_descriptions: unusable response object (HTTP %s)",
+                           response.status_code)
         return result
 
     def get_entity_info(self, entity_id, route="/api/v1/entities/{entity_id}", response_model=None):
@@ -1300,7 +1390,9 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
-        elif not isinstance(result, dict) or not result:
+        elif (not isinstance(result, dict)
+              or any(not isinstance(result.get(field), str) for field in ("entity_id", "entity_type", "name"))
+              or not result["entity_id"].strip()):
             logger.warning("Database operation get_entity_info: unusable response object (HTTP %s)",
                            response.status_code)
 
@@ -1353,8 +1445,11 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code, document_id, library,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
-        elif not isinstance(result, dict) or not isinstance(result.get("items"), list):
-            logger.warning("Database operation get_document_pages: unusable response object (HTTP %s)",
+        elif (not isinstance(result, dict) or not isinstance(result.get("items"), list)
+              or any(not isinstance(item, dict)
+                     or not all(isinstance(item.get(key), str) and item[key].strip()
+                                for key in ("source_id", "page_id")) for item in result["items"])):
+            logger.warning("Database operation get_document_pages: unusable response list (HTTP %s)",
                            response.status_code)
 
         return result
@@ -1507,5 +1602,10 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif (not isinstance(result, dict) or not isinstance(result.get("target_entity_id"), str)
+              or not isinstance(result.get("source_entity_ids"), list)
+              or not isinstance(result.get("merged_entity"), dict)):
+            logger.warning("Database operation merge_entities: unusable response object (HTTP %s)",
+                           response.status_code)
 
         return result

@@ -367,7 +367,7 @@ def test_cli_configuration_and_resume_outputs(tmp_path, monkeypatch, mode):
 @pytest.mark.parametrize('fmt', ['alto', 'page'])
 @pytest.mark.parametrize('state', ['created', 'uncertain'])
 def test_creation_receipt_preserves_post_descriptions_on_checkpoint_resume(tmp_path, monkeypatch, fmt, state):
-    from test_entity_matching import document, decision
+    from test_entity_matching import candidate, decision, document
     from people_gator.core.db import DatabaseApiService
     from people_gator.core.document_parser import DocumentParser, engine_factory
     from people_gator.core import document_parser
@@ -388,7 +388,9 @@ def test_creation_receipt_preserves_post_descriptions_on_checkpoint_resume(tmp_p
         receipt_snapshots.extend(dict(receipt) for receipt in doc.entity_linking_journal)
         if state == 'uncertain':
             raise TimeoutError('outcome unknown')
-        return SimpleNamespace(status_code=201, json=lambda: {'entity_id': 'created'})
+        created = candidate('created', description='Karel Čapek byl český spisovatel.',
+                            short_description='Český spisovatel.')
+        return SimpleNamespace(status_code=201, json=lambda: created)
 
     db.connector.post.side_effect = post
     engine = engine_factory(config['ENGINE_LINK'], str(tmp_path), 'cpu', db)

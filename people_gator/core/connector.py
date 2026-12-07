@@ -208,8 +208,8 @@ class Connector:
         except (ValueError, AttributeError) as exc:
             logger.error("Authentication %s POST returned an unusable token response (%s)", operation, type(exc).__name__)
             raise
-        if not self.access_token or not self.refresh_token:
-            logger.warning("Authentication %s POST returned missing token data", operation)
+        if any(not isinstance(token, str) or not token.strip() for token in (self.access_token, self.refresh_token)):
+            logger.warning("Authentication %s POST returned unusable token data", operation)
 
         self.update_session_headers()
 
