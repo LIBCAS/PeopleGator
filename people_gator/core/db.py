@@ -458,6 +458,9 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code, page_id, document_id,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif not isinstance(result, dict) or "source_id" not in result:
+            logger.warning("Database operation create_page: unusable response object (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -787,6 +790,9 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code, document_id, library,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif not isinstance(result, dict) or not result:
+            logger.warning("Database operation get_document_info: unusable response object (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -838,6 +844,9 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code, page_id, document_id,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif not isinstance(result, dict) or "source_id" not in result:
+            logger.warning("Database operation get_page_info: unusable response object (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -926,6 +935,9 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif not isinstance(result, dict) or not isinstance(result.get("items"), list):
+            logger.warning("Database operation get_faces_for_page: unusable response object (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -1020,6 +1032,9 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif not isinstance(result, dict) or not isinstance(result.get("items"), list):
+            logger.warning("Database operation get_entities_for_page: unusable response object (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -1285,6 +1300,9 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif not isinstance(result, dict) or not result:
+            logger.warning("Database operation get_entity_info: unusable response object (HTTP %s)",
+                           response.status_code)
 
         return result
 
@@ -1335,6 +1353,9 @@ class DatabaseApiService:
                              type(e).__name__, response.status_code, document_id, library,
                              e.error_count() if isinstance(e, ValidationError) else "unavailable", response.text)
                 return None
+        elif not isinstance(result, dict) or not isinstance(result.get("items"), list):
+            logger.warning("Database operation get_document_pages: unusable response object (HTTP %s)",
+                           response.status_code)
 
         return result
 

@@ -803,3 +803,36 @@ def test_expired_token_and_failed_retry_are_logged(processing, caplog, retry_fai
     assert connector.session.get.call_count == 2
     connector.session.post.assert_called_once()
     assert 'private' not in caplog.text
+
+
+@pytest.mark.parametrize('operation, data', [
+    ('get_faces_for_page', {'items': None}),
+    ('get_entities_for_page', []),
+    ('get_document_pages', {'items': 'private response'}),
+    ('get_entity_info', None),
+    ('get_document_info', {}),
+    ('get_page_info', {'private': 'private response'}),
+    ('create_page', {'private': 'private response'}),
+])
+def test_invalid_raw_app_response_is_logged_and_returned(processing, caplog, operation, data):
+    from people_gator.core.db import DatabaseApiService
+
+    service = object.__new__(DatabaseApiService)
+    service.api_url = 'https://example.invalid/'
+    service.connector = Mock()
+    service.connector.get.return_value = Mock(status_code=200, json=Mock(return_value=data))
+    service.connector.post.return_value = Mock(status_code=201, json=Mock(return_value=data))
+    requests = {
+        'get_faces_for_page': (service.get_faces_for_page, ('source',)),
+        'get_entities_for_page': (service.get_entities_for_page, ('source',)),
+        'get_document_pages': (service.get_document_pages, ('document', 'library')),
+        'get_entity_info': (service.get_entity_info, ('entity',)),
+        'get_document_info': (service.get_document_info, ('document', 'library')),
+        'get_page_info': (service.get_page_info, ('document', 'page', 'library')),
+        'create_page': (service.create_page, ('page', 'document', 'library')),
+    }
+    request, args = requests[operation]
+
+    assert request(*args) is data
+    assert any(operation in record.message and record.levelno >= logging.WARNING for record in caplog.records)
+    assert 'private' not in caplog.text
