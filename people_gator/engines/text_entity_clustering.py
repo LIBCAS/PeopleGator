@@ -20,6 +20,11 @@ class TextEntityClusterResult(BaseModel):
     name: str
     short_description: str | None
     long_description: str | None
+    first_name: str | None
+    middle_names: str | None
+    surname: str | None
+    birth_date: str | None
+    death_date: str | None
     entity_indices: list[int]
     model_config = ConfigDict(extra='forbid', strict=True, revalidate_instances='always')
 
@@ -154,7 +159,9 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
         else:
             consolidated = PeopleGatorIdentity(
                 name, None, other_ids=identity.other_ids.copy() if identity.other_ids is not None else None,
-                description=identity.description, short_description=identity.short_description)
+                description=identity.description, short_description=identity.short_description,
+                first_name=identity.first_name, middle_names=identity.middle_names, surname=identity.surname,
+                birth_date=identity.birth_date, death_date=identity.death_date)
         return PeopleGatorTextEntityCluster([mention], consolidated)
 
     @staticmethod
@@ -194,7 +201,12 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
             records.append(dict(index=index, name=canonical,
                                 aliases=[] if alias == canonical else [alias],
                                 description=identity.description if identity is not None else None,
-                                context=mention.context))
+                                context=mention.context,
+                                first_name=identity.first_name if identity is not None else None,
+                                middle_names=identity.middle_names if identity is not None else None,
+                                surname=identity.surname if identity is not None else None,
+                                birth_date=identity.birth_date if identity is not None else None,
+                                death_date=identity.death_date if identity is not None else None))
         try:
             result = self.llm_prompter({'entities': json.dumps(records, ensure_ascii=False)},
                                        response_model=TextEntityClusteringResult)
@@ -226,7 +238,9 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
                     raise ValueError('Unsupported cluster name')
                 identity = PeopleGatorIdentity(
                     resolved.name, None, description=resolved.long_description or resolved.short_description,
-                    short_description=resolved.short_description)
+                    short_description=resolved.short_description,
+                    first_name=resolved.first_name, middle_names=resolved.middle_names, surname=resolved.surname,
+                    birth_date=resolved.birth_date, death_date=resolved.death_date)
                 clusters.append(PeopleGatorTextEntityCluster(members, identity))
             return clusters
         except (ValidationError, ValueError):

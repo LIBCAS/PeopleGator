@@ -502,7 +502,9 @@ def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch
         surname=None, birth_date=None, death_date=None,
         mentions=[dict(name=name, context=context) for name, context in zip(original_names, contexts)])]}
     clustering = {'clusters': [dict(name=canonical_name, entity_indices=[1, 2],
-                                    short_description=None, long_description=None)]}
+                                    short_description=None, long_description=None,
+                                    first_name='Jan', middle_names=None, surname='Novák',
+                                    birth_date=None, death_date=None)]}
     matching = decision('create', name=canonical_name, short_description='', description='')
     create_response = Mock(side_effect=[
         responses_result(status='completed', output_text=json.dumps(payload))

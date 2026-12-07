@@ -322,14 +322,22 @@ def test_clustering_resource_uses_serialized_records_and_typed_partition(
     )
     from people_gator.engines.text_entity_clustering import TextEntityClusteringResult
     engine = resource_engine('TEXT_ENTITY_CLUSTERING')
-    members = [PeopleGatorTextEntityMention(
-        name, f'{name}\nOCR 😀', page_identity=PeopleGatorPageIdentity(
-            'tag', 'mods', PeopleGatorIdentity('Karel Čapek', None, description=description)))
-        for name, description in [('Karel Čapek', 'spisovatel'), ('KAREL ČAPEK', None)]]
+    unknown_person_fields = dict(first_name=None, middle_names=None, surname=None, birth_date=None, death_date=None)
+    person_fields = dict(first_name='Karel', middle_names='Antonín', surname='Čapek',
+                         birth_date='1890-01-09', death_date='1938')
+    members = [
+        PeopleGatorTextEntityMention(
+            'K. Čapek', 'K. Čapek\nOCR 😀', page_identity=PeopleGatorPageIdentity(
+                'tag', 'mods', PeopleGatorIdentity('Karel Čapek', None, description='spisovatel', **person_fields))),
+        PeopleGatorTextEntityMention('KAREL ČAPEK', 'KAREL ČAPEK\nOCR 😀'),
+    ]
     doc = PeopleGatorDocument(page_layouts=[NS(text_entities=members)])
-    payload = {'clusters': [dict(name='Karel Čapek', short_description=None,
-                                 long_description=None, entity_indices=indices)
-                            for indices in ([[1], [2]] if split else [[1, 2]])]}
+    first_cluster = dict(name='Karel Čapek', short_description='spisovatel', long_description='spisovatel',
+                         entity_indices=[1] if split else [1, 2], **person_fields)
+    payload = {'clusters': [first_cluster]}
+    if split:
+        payload['clusters'].append(dict(name='KAREL ČAPEK', short_description=None, long_description=None,
+                                        entity_indices=[2], **unknown_person_fields))
     create = Mock(return_value=responses_result(status='completed', output_text=json.dumps(payload)))
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
     engine.process_document(doc)
@@ -340,14 +348,27 @@ def test_clustering_resource_uses_serialized_records_and_typed_partition(
                    'over raw OCR aliases', 'copy it exactly as supplied',
                    'Normalization does not establish identity',
                    'Every input index must occur exactly once',
-                   'Only to break ties'):
+                   'Only to break ties',
+                   "Both must rely solely on the clustered members' \"description\" fields",
+                   'A conflict alone does not require separating records',
+                   'Extract missing structured values from member names, aliases, descriptions, or OCR context',
+                   'Prefer the most precise compatible life date',
+                   'YYYY-MM-DD', 'YYYY-MM', 'YYYY', 'incomplete years and date ranges',
+                   'Return null for any attribute whose conflict cannot be reliably resolved'):
         assert phrase in system
     records = json.JSONDecoder().raw_decode(text.split('Input records (JSON):\n', 1)[1])[0]
-    assert records == [dict(index=i, name='Karel Čapek', aliases=aliases, description=m.page_identity.identity.description,
-                            context=m.context) for i, (m, aliases) in enumerate(
-                                zip(members, [[], ['KAREL ČAPEK']]), 1)]
-    assert isinstance(records, list)  # The pre-serialized input must not be double-encoded.
+    assert records == [
+        dict(index=1, name='Karel Čapek', aliases=['K. Čapek'], description='spisovatel',
+             context=members[0].context, **person_fields),
+        dict(index=2, name='KAREL ČAPEK', aliases=[], description=None,
+             context=members[1].context, **unknown_person_fields),
+    ]
+    assert [part['type'] for message in request['input'] for part in message['content']] == [
+        'input_text', 'input_text']
     assert [c.text_entities for c in doc.text_entity_clusters] == ([[members[0]], [members[1]]] if split else [members])
+    consolidated = doc.text_entity_clusters[0].identity
+    assert (consolidated.first_name, consolidated.middle_names, consolidated.surname,
+            consolidated.birth_date, consolidated.death_date) == tuple(person_fields.values())
     assert request['text']['format']['schema'] == TextEntityClusteringResult.model_json_schema()
     assert not caplog.records
 
@@ -469,7 +490,9 @@ def test_parse_folder_config_deployment_retains_engine_order_and_source_mapping(
                                'birth_date': None, 'death_date': None,
                                'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'}]}]}
     grouping = {'clusters': [{'name': 'Karel Čapek', 'short_description': None,
-                              'long_description': None, 'entity_indices': [1, 2]}]}
+                              'long_description': None, 'entity_indices': [1, 2],
+                              'first_name': None, 'middle_names': None, 'surname': None,
+                              'birth_date': None, 'death_date': None}]}
     create = Mock(side_effect=[responses_result(status='completed', output_text=json.dumps(payload))
                                for payload in (extraction, extraction, grouping)])
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))

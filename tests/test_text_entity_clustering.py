@@ -46,9 +46,12 @@ def document(*pages):
     return PeopleGatorDocument(page_layouts=[NS(id='repeated', text_entities=list(ms), regions=[]) for ms in pages])
 
 
+UNKNOWN_PERSON_FIELDS = dict(first_name=None, middle_names=None, surname=None, birth_date=None, death_date=None)
+
+
 def cluster(indices, name='Karel Čapek', **options):
     return {'name': name, 'short_description': 'spisovatel', 'long_description': None,
-            'entity_indices': indices, **options}
+            'entity_indices': indices, **(UNKNOWN_PERSON_FIELDS | options)}
 
 
 def membership(doc):
@@ -87,12 +90,17 @@ def test_singleton_creates_consolidated_identity_without_llm(engine):
     e.llm_prompter.assert_not_called()
 
 
-def test_singleton_retains_person_descriptions_and_authority(engine):
+def test_singleton_retains_original_person_fields(engine):
     member = mention('K. Čapek', 'Karel Čapek', description='Novelist and playwright')
     wrapper = member.page_identity
     original = wrapper.identity
     original.short_description = 'Writer'
     original.other_ids = {'wikidata_id': 'Q155855'}
+    original.first_name = 'Karel'
+    original.middle_names = 'Antonín'
+    original.surname = 'Čapek'
+    original.birth_date = '1890-01-09'
+    original.death_date = '1938'
     before = original.to_dict()
     doc, e = document([member]), engine()
     e.llm_prompter = Mock()
@@ -191,8 +199,10 @@ def test_cross_page_partition_evidence_and_reruns(engine):
     assert result.identity.description == 'spisovatel a dramatik'
     evidence = json.loads(e.llm_prompter.call_args.args[0]['entities'])
     assert evidence == [
-        dict(index=1, name='Karel Čapek', aliases=['K. Čapek'], description=a.page_identity.identity.description, context=a.context),
-        dict(index=2, name='Karel Čapek', aliases=[], description=b.page_identity.identity.description, context=b.context),
+        dict(index=1, name='Karel Čapek', aliases=['K. Čapek'], description=a.page_identity.identity.description, context=a.context,
+             **UNKNOWN_PERSON_FIELDS),
+        dict(index=2, name='Karel Čapek', aliases=[], description=b.page_identity.identity.description, context=b.context,
+             **UNKNOWN_PERSON_FIELDS),
     ]
     assert e.llm_prompter.call_args.kwargs['response_model'] is TextEntityClusteringResult
     previous = doc.text_entity_clusters[:]
@@ -211,13 +221,50 @@ def test_cross_page_partition_evidence_and_reruns(engine):
     assert_partition(doc)
 
 
-def test_same_name_homonyms_split_with_context_and_stable_order(engine):
-    a, b, c = [mention(description=d) for d in ['author', 'sailor', 'author']]
-    doc, e = document([a, b], [c]), engine()
-    e.llm_prompter = Mock(return_value={'clusters': [cluster([2]), cluster([3, 1])]})
+@pytest.mark.parametrize('first_birth, second_birth, result_birth', [
+    (None, None, '1875'),            # Extracted from the member description.
+    ('1875', None, '1875'),          # Preserve known evidence.
+    ('1875', '1875-03', '1875-03'),  # Prefer compatible month precision.
+    ('1875-03', '1875-03-12', '1875-03-12'),
+    ('1890', '1875', '1875'),        # Conflict resolved using the description.
+    ('1875-03', '1875-05', None),    # Unresolved conflict in the month.
+])
+def test_structured_evidence_flows_through_partition(engine, first_birth, second_birth, result_birth):
+    author = mention(description='Author born in 1875.')
+    alias = mention('K. Čapek', 'Karel Čapek', description='Author')
+    sailor = mention(description='Sailor')
+    sailor.context = 'The sailor Karel Čapek died in 1960.'
+    author_identity = author.page_identity.identity
+    author_identity.first_name = 'Karel'
+    author_identity.birth_date = first_birth
+    alias_identity = alias.page_identity.identity
+    alias_identity.surname = 'Čapek'
+    alias_identity.birth_date = second_birth
+    alias_identity.death_date = '1938'
+    before = [mention_fields(m) for m in (author, sailor, alias)]
+    doc, e = document([author, sailor], [alias]), engine()
+    e.llm_prompter = Mock(return_value={'clusters': [
+        cluster([2], first_name='Karel', surname='Čapek', death_date='1960',
+                short_description='Sailor', long_description='Sailor'),
+        cluster([3, 1], first_name='Karel', surname='Čapek', birth_date=result_birth, death_date='1938'),
+    ]})
+
     e.process_document(doc)
-    assert membership(doc) == [[a, c], [b]]
-    assert [r['description'] for r in json.loads(e.llm_prompter.call_args.args[0]['entities'])] == ['author', 'sailor', 'author']
+
+    assert membership(doc) == [[author, alias], [sailor]]
+    writer, seafarer = (c.identity for c in doc.text_entity_clusters)
+    assert (writer.first_name, writer.middle_names, writer.surname, writer.birth_date, writer.death_date) == (
+        'Karel', None, 'Čapek', result_birth, '1938')
+    assert (seafarer.first_name, seafarer.middle_names, seafarer.surname,
+            seafarer.birth_date, seafarer.death_date) == ('Karel', None, 'Čapek', None, '1960')
+    e.llm_prompter.assert_called_once()
+    records = json.loads(e.llm_prompter.call_args.args[0]['entities'])
+    assert [r['description'] for r in records] == ['Author born in 1875.', 'Sailor', 'Author']
+    assert [r['birth_date'] for r in records] == [first_birth, None, second_birth]
+    assert records[1]['context'] == sailor.context
+    assert [mention_fields(m) for m in (author, sailor, alias)] == before
+    assert author.page_identity.identity is author_identity
+    assert alias.page_identity.identity is alias_identity
     assert_partition(doc)
 
 
@@ -233,15 +280,28 @@ def test_same_name_homonyms_split_with_context_and_stable_order(engine):
     {'clusters': [cluster([1, 2], short_description=' ')]},
     {'clusters': [cluster([1, 2], long_description='bad\x00text')]},
     {'clusters': [cluster([1, 2], aliases=['invented'])]},
+    {'clusters': [{key: value for key, value in cluster([1, 2]).items() if key != 'birth_date'}]},
+    {'clusters': [cluster([1, 2], birth_date=1890)]},
     {'clusters': [cluster([1, 2])], 'extra': 'field'},
 ])
 def test_invalid_partitions_fallback_atomically_to_singletons(engine, payload, caplog):
     a, b = mention(), mention()
+    original = a.page_identity.identity
+    original.first_name = 'Karel'
+    original.middle_names = 'Antonín'
+    original.surname = 'Čapek'
+    original.birth_date = '1890-01'
+    original.death_date = '1938'
+    before = original.to_dict()
     doc, e = document([a], [b]), engine()
     e.llm_prompter = Mock(return_value=payload)
     e.process_document(doc)
     assert membership(doc) == [[a], [b]]
     assert all(c.identity.peoplegator_id is None and c.identity.description == 'spisovatel' for c in doc.text_entity_clusters)
+    assert doc.text_entity_clusters[0].identity.to_dict() == (before | {'name': a.name})
+    assert doc.text_entity_clusters[1].identity.to_dict() == (b.page_identity.identity.to_dict() | {'name': b.name})
+    assert a.page_identity.identity is original and original.to_dict() == before
+    e.llm_prompter.assert_called_once()
     assert 'singletons' in caplog.text
     assert 'Karel' not in caplog.text
     assert_partition(doc)
@@ -278,21 +338,25 @@ def test_transport_failure_no_partial_commit(engine, failure, caplog):
 def test_linked_manual_and_existing_cluster_protection(engine):
     from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorPageIdentity, PeopleGatorTextEntityCluster
     a, b, c, d = [mention() for _ in range(4)]
-    ids = [PeopleGatorIdentity('manual', value) for value in ['id-one', 'id-two', None]]
+    ids = [PeopleGatorIdentity('manual', value, first_name='Manual', birth_date='1900') for value in ['id-one', 'id-two', None]]
     for m, identity in zip([a, b, c], ids):
         m.page_identity = PeopleGatorPageIdentity('tag', 'mods', identity)
     doc, e = document([a, b], [c, d]), engine()
     old = PeopleGatorTextEntityCluster([d], PeopleGatorIdentity('manual cluster', None, description='protected'))
     doc.text_entity_clusters = [old]
     before = [m.page_identity for m in [a, b, c, d]]
+    protected_fields = [identity.to_dict() for identity in (*ids[:2], old.identity)]
+    old_identity = old.identity
     e.llm_prompter = Mock()
     e.process_document(doc)
     assert membership(doc) == [[a], [b], [c], [d]]
-    assert [cluster.identity for cluster in doc.text_entity_clusters[:2]] == ids[:2]
+    assert doc.text_entity_clusters[0].identity is ids[0]
+    assert doc.text_entity_clusters[1].identity is ids[1]
     assert doc.text_entity_clusters[2].identity is not ids[2]
     assert doc.text_entity_clusters[2].identity.name == ids[2].name
     assert doc.text_entity_clusters[2].identity.peoplegator_id is None
-    assert doc.text_entity_clusters[-1] is old
+    assert doc.text_entity_clusters[-1] is old and old.identity is old_identity
+    assert [identity.to_dict() for identity in (*ids[:2], old.identity)] == protected_fields
     assert [m.page_identity for m in [a, b, c, d]] == before
     e.process_document(doc)
     e.llm_prompter.assert_not_called()
@@ -358,6 +422,9 @@ def test_multiline_unicode_provenance_ocr_faces_images_preserved(engine):
     assert [mention_fields(m) for m in [a, b]] == before
     assert doc.page_layouts[0].regions == [face]
     assert doc.page_images['p'] is image
+    assert all(span[0] is original_span[0]
+               for span, original_span in zip(a.spans, before[0][2], strict=True))
+    assert b.spans[0][0] is line
     assert line.transcription == 'Kare1 Čapek'
 
 
@@ -371,7 +438,10 @@ def test_typed_schema_external_template_and_warnings(engine, caplog):
     assert schema == TextEntityClusteringResult.model_json_schema()
     assert schema['required'] == ['clusters']
     model = schema['$defs']['TextEntityClusterResult']
-    assert set(model['required']) == {'name', 'short_description', 'long_description', 'entity_indices'}
+    assert set(model['required']) == {'name', 'short_description', 'long_description', 'entity_indices',
+                                      *UNKNOWN_PERSON_FIELDS}
+    for field in UNKNOWN_PERSON_FIELDS:
+        assert model['properties'][field]['anyOf'] == [{'type': 'string'}, {'type': 'null'}]
     assert model['properties']['entity_indices']['items']['type'] == 'integer'
     assert e.json_schema is None
     assert 'typo is missing' in caplog.text and 'entities is unused' in caplog.text
