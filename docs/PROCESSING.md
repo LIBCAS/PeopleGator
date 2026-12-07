@@ -886,47 +886,58 @@ aliases without that evidence remain separate. Context does not establish a
 fuzzy edge: it is supplied for LLM disambiguation, including conflicting
 homonyms. Similarity alone never merges records.
 
-An unlinked singleton gets a consolidated identity with its canonical or OCR
-name and any description from the mention identity, without an LLM call. For each multi-record group, the engine sends one Jinja2 data key:
-`entities`, a UTF-8 JSON string of ordered records with `index` (one-based,
-restarted for each request), `name`, `aliases`, `description`, and OCR `context`.
-The `aliases` list contains the original OCR name when it differs exactly
-from `name` and is empty otherwise.
-These local indices refer directly to original mention objects; they are not
-page/chunk IDs. Templates may render `{{ entities }}` or decode/format it using
-external template logic. The external prompt must ask for evidence-based
-resolution, permit homonym splits and uncertainty, choose a supplied name, and
-avoid facts outside the supplied evidence. Code contains no disambiguation
-wording.
+An isolated unlinked mention gets a new consolidated identity with its
+canonical or OCR name and the original identity's available descriptions,
+authority IDs, parsed names and life dates. This path makes no LLM request.
+For each multi-record group, the engine sends one Jinja2 data key, `entities`.
+The shipped template renders it as `{{ entities }}` directly to avoid
+double-encoding the already serialized JSON array. Each ordered record contains a
+one-based, request-local `index`, `name`, `aliases`, `description`, OCR
+`context`, and the required nullable string fields `first_name`, `middle_names`,
+`surname`, `birth_date` and `death_date`. Structured values come directly from
+the original mention identity, with null for missing values or identities.
+The original OCR name is included in `aliases` when it differs exactly from
+`name`. The request carries no images, app IDs or layout addresses.
+External templates may format the input differently and should request the same
+evidence-grounded partition and required response fields. See the
+[clustering request and response contract](LLM_REQUESTS.md#text_entity_clustering).
 
-The checked-in template renders the pre-serialized string directly, without
-`tojson` double encoding. It copies the fullest appropriate name from a member's
-canonical name or aliases, preferring a supplied normalized canonical proposal
-over a raw OCR alias when suitable. Language preferences only break ties among
-observed, reliably recognizable variants, and require no language labels.
-Generated descriptive facts come from the descriptions on member identities. The template
-uses OCR `context` for disambiguation only. A singleton
-in an LLM-proposed partition copies its description into both description fields
-(or null if absent). An isolated component bypasses the LLM and preserves the
-available descriptions and authority IDs in its new consolidated identity.
+The prompt chooses the fullest appropriate observed canonical name or alias,
+preferring a supplied normalized canonical proposal when suitable. Language
+preferences only break ties among observed, reliably recognizable variants.
+The model generates descriptions using only member descriptions. A singleton
+in an LLM partition copies its source description to both description fields,
+or uses null when it is absent or blank.
+
+For structured fields the model uses all supplied evidence to disambiguate
+mentions and fills missing values from reliably attributable evidence within
+each cluster. It combines compatible, complementary name parts and dates,
+preserves supported values alongside unknowns, and chooses the most precise
+compatible date (`YYYY-MM-DD`, `YYYY-MM` or `YYYY`). Conflicts inform
+disambiguation alongside the other evidence. When records still refer to the
+same being, the model uses
+member evidence to resolve conflicting fields and returns null for unresolved
+conflicts. Unsupported values, incomplete years and date ranges also yield
+null. The model uses only supplied evidence and never invents missing
+components. Python stores the LLM's structured values directly, including
+those returned for LLM singletons.
 
 `TextEntityClusteringResult` has `clusters: list[TextEntityClusterResult]`. Each
-nested result has `name: str`, nullable `short_description` and
-`long_description`, and `entity_indices: list[int]`. All fields are required in
-the generated structured-output schema; use JSON `null` for absent descriptions.
-Extra fields and coercion (including string/float/bool indices) are rejected.
+nested result requires `name: str`, the two nullable string descriptions
+`short_description` and `long_description`, the same five nullable string
+fields for parsed names and dates, and `entity_indices: list[int]`. Extra
+fields and coercion (including string, float or bool indices) are rejected.
 Every request index must occur exactly once across nonempty groups. The chosen
 name must match a canonical name or OCR alias **of its own members** under the
-comparison normalization. Text must be nonblank and contain no control/surrogate
-characters except normal newline, carriage return or tab. Descriptions are LLM
-summaries of supplied evidence; structural validation cannot prove the factual
-accuracy of an arbitrary summary, so external prompts and human review remain
-responsible for that judgment.
+comparison normalization. Non-null names and descriptions must be nonblank and
+contain no control or surrogate characters except normal newline, carriage
+return or tab.
 
 Unusable decoded content, unsupported names, or invalid membership rejects the
 **whole candidate partition**, logs a warning with counts, and preserves each
-record as a singleton using original metadata. The shared prompter owns JSON
-parsing and retries. Clustering enables the shared prompter’s opt-in
+record as a singleton using original metadata, including the five structured
+values. The shared prompter owns JSON parsing and retries. Clustering enables
+the shared prompter’s opt-in
 `raise_on_failure` mode: exhausted invalid model JSON/schema raises
 `LLMResponseError` and uses singleton fallback; request/HTTP decoding, transport
 and all non-completed responses raise `LLMRequestError` and abort after request
@@ -954,7 +965,8 @@ Every source mention appears exactly once. New members retain input order and
 clusters sort by their earliest document/page/mention position; existing member
 order is preserved. Newly resolved clusters hold a consolidated
 `PeopleGatorIdentity` with the chosen name, long description (or short when long
-is null), and optional short description. Its app ID is null until resolved.
+is null), optional short description, and the five structured fields. Its app
+ID is null until resolved.
 The members retain their original OCR spellings, ordered spans, wrappers and
 individual identities through clustering. Aliases remain available through the
 original members.

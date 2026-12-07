@@ -337,8 +337,11 @@ def test_mention_evidence_serialization_is_shared_and_independent(with_cluster):
     from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorTextEntityCluster
     p = page(line('Alice'))
     original = mention(p)
+    original.page_identity.identity.first_name = 'Alice'
+    original.page_identity.identity.birth_date = '1875'
     cluster = PeopleGatorTextEntityCluster(
-        [original], PeopleGatorIdentity('Alice', None, short_description='writer')) if with_cluster else None
+        [original], PeopleGatorIdentity('Alice', None, short_description='writer',
+                                        first_name='Alice', birth_date='1875-03')) if with_cluster else None
     first = original.to_evidence_record(cluster)
     second = original.to_evidence_record(cluster)
     assert first == second
@@ -745,7 +748,10 @@ def test_real_document_parser_detection_clustering_then_face_context(tmp_path, m
                                   'birth_date': None, 'death_date': None,
                                   'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'}]}]}
         if response_model is TextEntityClusteringResult:
-            return {'clusters': [{'name': 'Karel Čapek', 'short_description': 'writer', 'long_description': None, 'entity_indices': [1, 2]}]}
+            return {'clusters': [{'name': 'Karel Čapek', 'short_description': 'writer',
+                                  'long_description': None, 'entity_indices': [1, 2],
+                                  'first_name': 'Karel', 'middle_names': None, 'surname': 'Čapek',
+                                  'birth_date': None, 'death_date': None}]}
         face_requests.append(data)
         return FaceAssignmentResult(name_in_text=None, name_normalized=None)
 

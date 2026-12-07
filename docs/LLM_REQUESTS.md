@@ -60,13 +60,34 @@ handled locally.
 | `index` | integer | One-based request-local mention identifier. |
 | `name` | string | Canonical name from the mention identity, or the OCR name when no proposal is available. |
 | `aliases` | array of strings | Verbatim OCR name when it differs exactly from `name`. Otherwise empty. |
-| `description` | string or null | Description from the mention identity. Supplies facts for the response. |
-| `context` | string | OCR context used to disambiguate mentions. |
+| `description` | string or null | Description from the mention identity. Source for the two output descriptions. |
+| `context` | string | OCR context for disambiguation and structured name and date evidence. |
+| `first_name`, `middle_names`, `surname` | string or null (each) | Parsed names from the original mention identity. |
+| `birth_date`, `death_date` | string or null (each) | Life dates from the original mention identity. |
 
-The response contains a `clusters` array. Each cluster supplies a `name`
-chosen from its members' input forms, nullable `short_description` and
-`long_description`, and `entity_indices`. Every request index belongs to
-exactly one output cluster. The request has no images.
+Every input record includes all five structured fields, using null when the
+mention has no identity or the field is unknown. The request has no images.
+`index` is the only correlation field.
+
+| Field in each response `clusters` entry | Type | Description |
+| --- | --- | --- |
+| `name` | string | Canonical name chosen from the cluster members' input forms. |
+| `short_description`, `long_description` | string or null (each) | Descriptions based only on the cluster members' descriptions. An LLM singleton copies its source description into both fields, or uses null when absent or blank. |
+| `first_name`, `middle_names`, `surname` | string or null (each) | Consolidated name parts. |
+| `birth_date`, `death_date` | string or null (each) | Consolidated dates, normalized to `YYYY-MM-DD`, `YYYY-MM` or `YYYY` at the supported precision. |
+| `entity_indices` | array of integers | One-based indices of the members. Every request index occurs exactly once across nonempty clusters. |
+
+All cluster fields are required. The LLM uses structured fields alongside
+canonical names, aliases, descriptions and OCR context to disambiguate
+identities and can extract missing values from any of those sources when
+reliably attributable to the cluster's members. It keeps compatible evidence
+and prefers the most precise compatible date. Conflicts inform disambiguation
+and can be resolved using member evidence if the records still refer to the
+same being. Unsupported values, incomplete years, date ranges and unresolved
+attribute conflicts yield null. The engine stores the returned fields directly,
+including for LLM-produced singletons. Local singletons and invalid-response
+fallbacks copy the original structured values. Protected clusters and
+app-linked identities retain their existing objects and values.
 
 ## LLM_FACE_ASSIGNMENT
 
