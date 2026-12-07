@@ -741,6 +741,8 @@ def test_real_document_parser_detection_clustering_then_face_context(tmp_path, m
         seen.append(response_model)
         if response_model is TextEntityDetectionResult:
             return {'entities': [{'name': 'Karel Čapek', 'type': 'being', 'info': 'writer',
+                                  'first_name': None, 'middle_names': None, 'surname': None,
+                                  'birth_date': None, 'death_date': None,
                                   'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'}]}]}
         if response_model is TextEntityClusteringResult:
             return {'clusters': [{'name': 'Karel Čapek', 'short_description': 'writer', 'long_description': None, 'entity_indices': [1, 2]}]}

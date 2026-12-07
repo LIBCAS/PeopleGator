@@ -36,6 +36,8 @@ def document(*texts):
 
 def entity(name='Karel', context='Karel came', proposed='Karel Čapek'):
     return {'name': proposed, 'type': 'being', 'info': 'spisovatel',
+            'first_name': None, 'middle_names': None, 'surname': None,
+            'birth_date': None, 'death_date': None,
             'mentions': [{'name': name, 'context': context}]}
 
 
@@ -358,7 +360,11 @@ def test_model_schema_has_typed_required_fields_only():
     assert schema['additionalProperties'] is False
     assert schema['properties']['entities']['items'] == {'$ref': '#/$defs/TextEntityResult'}
     candidate = schema['$defs']['TextEntityResult']
-    assert set(candidate['required']) == {'name', 'type', 'info', 'mentions'}
+    structured_fields = {'first_name', 'middle_names', 'surname', 'birth_date', 'death_date'}
+    assert set(candidate['required']) == {'name', 'type', 'info', 'mentions'} | structured_fields
+    assert set(candidate['properties']) == set(candidate['required'])
+    for field in structured_fields:
+        assert candidate['properties'][field]['anyOf'] == [{'type': 'string'}, {'type': 'null'}]
     assert candidate['properties']['type']['const'] == 'being'
     assert candidate['properties']['mentions']['items'] == {'$ref': '#/$defs/TextEntityMentionResult'}
     assert set(schema['$defs']['TextEntityMentionResult']['required']) == {'name', 'context'}

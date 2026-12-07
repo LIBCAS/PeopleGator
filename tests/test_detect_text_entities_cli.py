@@ -38,6 +38,8 @@ api_url = invalid
     monkeypatch.setattr(PeopleGatorDocument, 'load_page_image', Mock(side_effect=AssertionError('images')))
     monkeypatch.setattr(DatabaseApiService, '__init__', Mock(side_effect=AssertionError('database')))
     response = {'entities': [{'name': 'Karel Čapek', 'type': 'being', 'info': 'spisovatel',
+                             'first_name': None, 'middle_names': None, 'surname': None,
+                             'birth_date': None, 'death_date': None,
                              'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'},
                                           {'name': 'Karel \nMarie', 'context': ' Karel \nMarie'}]}]}
     prompter = Mock(return_value=response)
