@@ -405,6 +405,10 @@ def test_all_engine_modes_exact_requests_and_null_preservation(mode, caption, mu
             result = unnamed
         else:
             assert response_model is BatchFaceAssignmentResult
+            system = request['input'][0]['content'][0]['text']
+            assert 'Each target face is marked with a colored bounding box.' in system
+            assert 'differently colored' not in system
+            assert 'Colors can repeat in larger batches, so use the coordinates as well.' in system
             faces, _ = json.JSONDecoder().raw_decode(text.split('FACES:', 1)[1].lstrip())
             result = {'faces': [dict(unnamed, id=f['id'], coordinates=f['coordinates']) for f in faces]}
         return responses_result(status='completed', output_text=json.dumps(result))
@@ -612,53 +616,62 @@ def test_caption_language_dictionaries_shared_between_engines(key):
     assert assigned_caption(source(values[key])) == {'czech': 'Česky', 'english': 'English', 'other': 'Other', 'empty': None}[key]
 
 
-def migration_prompt():
-    # Historical incomplete fragment: a test fixture, never a deployable prompt.
-    path = Path(__file__).parent / 'resources' / 'face_assignment' / 'migration_fragment.json'
-    return json.loads(path.read_text(encoding='utf-8'))
-
-
 @pytest.mark.parametrize('branch', ['caption', 'fallback', 'empty'])
 @pytest.mark.parametrize('mode', ['single', 'sequential'])
-def test_external_prompt_migration_rendering_schema_and_warnings(tmp_path, caplog, branch, mode):
+def test_external_face_prompt_rendering_schema_and_warnings(tmp_path, caplog, branch, mode):
     from people_gator.engines.face_assignment import FaceAssignmentResult, BatchFaceAssignmentResult
-    prompt = migration_prompt()
-    prompt['user'] = prompt['user'].replace(
-        '\nDOCUMENT_ENTITIES (weak off-page background only): {{ document_entities | tojson }}', '')
-    if mode == 'single':
-        prompt['user'] = prompt['user'].replace('FACES: {{ faces | tojson }}', 'FACE_COORDINATES: {{ face_coordinates | tojson }}')
-    path = tmp_path / 'prompt.json'
-    path.write_text(json.dumps(prompt))
-    engine = make_engine_from_prompt(path, mode)
+
+    fixture = Path(__file__).parent / 'resources' / 'face_assignment' / 'migration_fragment.json'
+    prompt = json.loads(fixture.read_text(encoding='utf-8'))
     data = {'caption_text': 'Source', 'context_text': 'OCR',
             'caption_entities': [], 'surrounding_entities': [], 'page_entities': []}
     if mode == 'single':
-        data['face_coordinates'] = (10, 36)
-        model = FaceAssignmentResult
+        prompt['user'] = prompt['user'].replace(
+            'FACES: {{ faces | tojson }}', 'FACE_COORDINATES: {{ face_coordinates | tojson }}')
+        data['face_coordinates'] = [10, 36]
+        label, value, model = 'FACE_COORDINATES', data['face_coordinates'], FaceAssignmentResult
     else:
-        data['faces'] = [{'id': 0, 'coordinates': (10, 36), 'color_name': 'red'}]
-        model = BatchFaceAssignmentResult
+        data['faces'] = [{'id': 0, 'coordinates': [10, 36], 'color_name': 'red'}]
+        label, value, model = 'FACES', data['faces'], BatchFaceAssignmentResult
+    path = tmp_path / 'prompt.json'
+    path.write_text(json.dumps(prompt))
+    engine = make_engine_from_prompt(path, mode)
+
+    expected = {label: value, 'CAPTION_TEXT': 'Source', 'SURROUNDING_TEXT': 'OCR'}
     if branch == 'caption':
         data['caption_entities'] = [{'name': 'Čapek'}]
-    elif branch == 'fallback':
-        data['page_entities'] = [{'name': 'Local'}]
-    request = engine.llm_prompter._prepare_request_args(data, response_model=model)
-    messages = request['input']
-    rendered = json.dumps(messages, ensure_ascii=False)
-    assert 'CAPTION_TEXT:' in rendered and 'SURROUNDING_TEXT:' in rendered
-    if branch == 'caption':
-        assert 'CAPTION_ENTITIES:' in rendered and 'DOCUMENT_ENTITIES' not in rendered
-        assert 'PAGE_ENTITIES:' not in rendered and 'SURROUNDING_ENTITIES:' not in rendered
+        expected['CAPTION_ENTITIES'] = data['caption_entities']
     else:
-        assert all(label in rendered for label in ['SURROUNDING_ENTITIES:', 'PAGE_ENTITIES:'])
-        assert 'CAPTION_ENTITIES:' not in rendered
+        if branch == 'fallback':
+            data['surrounding_entities'] = [{'name': 'Nearby'}]
+            data['page_entities'] = [{'name': 'Elsewhere on page'}]
+        expected['SURROUNDING_ENTITIES'] = data['surrounding_entities']
+        expected['PAGE_ENTITIES'] = data['page_entities']
+
+    request = engine.llm_prompter._prepare_request_args(data, response_model=model)
+    system, user = request['input']
+    assert (system['role'], user['role']) == ('system', 'user')
+    policy = system['content'][0]['text']
+    for instruction in (
+        'CAPTION_ENTITIES has highest priority',
+        'use SURROUNDING_ENTITIES for mentions intersecting the context crop',
+        'then PAGE_ENTITIES for the remaining same-page mentions',
+        'Require positive evidence connecting each face to its source name',
+        'Return null for both names when the association is uncertain or ambiguous',
+        'Decide each face independently',
+        'Preserve the document spelling in name_in_text',
+        'Use conservative normalization in name_normalized',
+    ):
+        assert instruction in policy
+    assert 'off-page' not in policy
+    fields = [line.split(': ', 1) for line in user['content'][0]['text'].splitlines()]
+    assert [(key, json.loads(raw_value)) for key, raw_value in fields] == list(expected.items())
     assert request['text']['format']['schema'] == model.model_json_schema()
     assert not caplog.records
-    # Ordinary shared diagnostics still identify an unmigrated external prompt.
-    engine.llm_prompter._template_variables = {'caption_text'}
-    engine.llm_prompter._prepare_request_args(data, response_model=model)
-    assert 'page_entities is unused' in caplog.text
-    assert not any(value in caplog.text for value in ['Čapek', 'Background', 'Source'])
+
+    engine.llm_prompter._prepare_request_args(dict(data, unused_field='private value'), response_model=model)
+    assert 'unused_field is unused' in caplog.text
+    assert 'private value' not in caplog.text
 
 
 def make_engine_from_prompt(path, mode):

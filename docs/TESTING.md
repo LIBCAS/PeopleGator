@@ -99,7 +99,7 @@ RapidFuzz is a processing-extra dependency; client/base installs remain free of 
 
 ## Face assignment with text evidence
 
-`tests/test_face_assignment_text_entities.py` covers sorting and request/result correspondence across single and batch modes; image crops and coordinates; caption-first evidence and surrounding/page/document fallbacks; Unicode, multiline/legacy provenance, homonyms and repeated IDs. Regressions ensure ambiguous or blank predictions do not erase protected identities, and that face/text association remains source-grounded. The historical face prompt fragment is retained as a test fixture, not a production prompt.
+`tests/test_face_assignment_text_entities.py` covers sorting and request/result correspondence across single and batch modes; image crops and coordinates; caption-first evidence and surrounding/remaining-page fallbacks; Unicode, multiline/legacy provenance, homonyms and repeated IDs. Regressions ensure ambiguous or blank predictions do not erase protected identities, and that face/text association remains source-grounded. The external face prompt fixture exercises the current evidence contract and template diagnostics.
 
 ```bash
 python -m pytest -q tests/test_face_assignment_text_entities.py
