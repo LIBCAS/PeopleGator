@@ -121,7 +121,9 @@ PAGE and export-only regressions exercise identical-but-stale and conflicting
 multi-page snapshots, one lookup per linked app ID, unchanged wrapper and OCR
 information, and continued export after a failed lookup. Matching regressions
 assert identity object sharing with existing faces and the person fields
-confirmed by create, selection and description updates. Authority regressions
+confirmed by create, selection and description updates. They exercise faces
+that share an original member identity, separate clusters for the same app
+person, and consistent PAGE snapshots after a later description update. Authority regressions
 cover supported app fields in PAGE, MODS, import and export, confirmed nulls,
 missing fields, and conflicts that defer local application without reposting.
 

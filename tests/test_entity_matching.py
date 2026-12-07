@@ -52,7 +52,8 @@ def candidate(entity_id='existing', name='Karel Čapek', description='Czech writ
             'aliases': ['K. Čapek'], 'description': description, 'short_description': '', **options}
 
 
-def test_confirmed_create_updates_the_existing_shared_face_and_text_identity(engine, monkeypatch):
+@pytest.mark.parametrize('portrait_on_member', [False, True])
+def test_confirmed_create_preserves_shared_face_and_text_identity(engine, monkeypatch, portrait_on_member):
     doc = document()
     cluster, = doc.text_entity_clusters
     identity = cluster.identity
@@ -60,7 +61,8 @@ def test_confirmed_create_updates_the_existing_shared_face_and_text_identity(eng
     first, second = cluster.text_entities
     first.page_identity.identity = identity
     second.page_identity.identity.other_ids = {'wikidata_id': 'Q2', 'isni': '456'}
-    portrait = face(doc.page_layouts[0], identity)
+    portrait_identity = second.page_identity.identity if portrait_on_member else identity
+    portrait = face(doc.page_layouts[0], portrait_identity)
     face_wrapper = portrait.face_metadata.page_identity
     before_face = deepcopy(portrait.face_metadata.to_dict())
     expected_authorities = {'wikidata_id': 'Q42', 'viaf': '123', 'isni': '456'}
@@ -69,13 +71,14 @@ def test_confirmed_create_updates_the_existing_shared_face_and_text_identity(eng
         wikidata_id='Q42', nlcr_authority_id=None) | {'short_description': 'Confirmed summary'}
     distribute = doc.distribute_text_entity_identities
 
-    def checked_distribution(**options):
+    def checked_distribution(clusters, *, shared_identity):
+        assert clusters == [cluster] and shared_identity is identity
         assert second.page_identity.identity is not identity
-        assert face_wrapper.identity is identity
+        assert face_wrapper.identity is portrait_identity
         assert identity.other_ids == expected_authorities
         assert (identity.description, identity.short_description) == (
             'App-confirmed long description', 'Confirmed summary')
-        return distribute(**options)
+        return distribute(clusters, shared_identity=shared_identity)
 
     distribute_once = Mock(side_effect=checked_distribution)
     monkeypatch.setattr(doc, 'distribute_text_entity_identities', distribute_once)
@@ -84,10 +87,10 @@ def test_confirmed_create_updates_the_existing_shared_face_and_text_identity(eng
     assert cluster.identity is identity
     assert (identity.peoplegator_id, identity.name) == ('created', 'Karel Čapek')
     assert all(mention.page_identity.identity is identity for mention in doc.text_entities)
-    assert portrait.face_metadata.page_identity is face_wrapper
+    assert portrait.face_metadata.page_identity is face_wrapper and face_wrapper.identity is identity
     before_face['page_identity']['identity'] = identity.to_dict()
     assert portrait.face_metadata.to_dict() == before_face
-    distribute_once.assert_called_once_with(clusters=[cluster], confirmed=True)
+    distribute_once.assert_called_once_with([cluster], shared_identity=identity)
     engine.db_api_service.get_entity_info.assert_not_called()
 
 
@@ -765,6 +768,72 @@ def test_selected_descriptions_patch_only_changed_fields_and_reach_later_units(e
     assert first['description'] == stored and first['short_description'] == ''
     assert second['description'] == long and second['short_description'] == short
     assert selected['description'] == stored and selected['short_description'] == ''
+
+
+@pytest.mark.parametrize('outcome', ['updated', 'patch_failure', 'authority_conflict'])
+def test_separate_clusters_share_confirmed_person_after_later_match(engine, tmp_path, outcome, caplog):
+    from lxml import etree
+
+    doc = document(fmt='page')
+    first, = doc.text_entity_clusters
+    original = first.identity
+    first.identity.other_ids = {'viaf': '123'}
+    later = add_cluster(doc, description='Additional evidence')
+    member, = later.text_entities
+    line = first.text_entities[-1].spans[0][0]
+    start = len(line.transcription) + 1
+    line.transcription += ' ' + member.name
+    member.spans = [(line, start, len(line.transcription))]
+    later.identity.other_ids = {'viaf': '456'} if outcome == 'authority_conflict' else {'isni': '456'}
+    clusters = [first, later]
+    memberships = [tuple(cluster.text_entities) for cluster in clusters]
+    wrappers = [member.page_identity for member in doc.text_entities]
+    spans = [tuple(member.spans) for member in doc.text_entities]
+    later_person = later.identity
+    selected = candidate(description='Initial details', wikidata_id='Q42', nlcr_authority_id=None)
+    selected['short_description'] = 'Initial summary'
+    updated = selected | {'description': 'Updated details', 'short_description': 'Updated summary'}
+    engine.db_api_service.search_entities.return_value = {'items': [selected]}
+    engine.db_api_service.get_entity_info.return_value = selected
+    engine.db_api_service.update_entity_descriptions.return_value = None if outcome == 'patch_failure' else updated
+    engine.llm_prompter.side_effect = [
+        decision('select', 0, description=selected['description'], short_description=selected['short_description']),
+        decision('select', 0, description=updated['description'], short_description=updated['short_description']),
+    ]
+
+    with caplog.at_level(logging.INFO):
+        engine.process_document(doc)
+
+    assert doc.text_entity_clusters == clusters
+    assert [tuple(cluster.text_entities) for cluster in clusters] == memberships
+    assert [member.page_identity for member in doc.text_entities] == wrappers
+    assert [tuple(member.spans) for member in doc.text_entities] == spans
+    assert first.identity is original
+    engine.db_api_service.get_entity_info.assert_called_once_with('existing')
+    engine.db_api_service.update_entity_descriptions.assert_called_once_with(
+        'existing', description='Updated details', short_description='Updated summary')
+    if outcome == 'authority_conflict':
+        assert later.identity is later_person and later.identity.peoplegator_id is None
+        assert later.identity.other_ids == {'viaf': '456'}
+        assert wrappers[-1].identity is not original
+        assert original.description == selected['description']
+        assert '2 processed; 1 linked; 0 failed; 1 skipped' in caplog.text
+        return
+
+    assert later.identity is original
+    assert all(wrapper.identity is original for wrapper in wrappers)
+    assert original.other_ids == {'wikidata_id': 'Q42', 'viaf': '123', 'isni': '456'}
+    expected = updated if outcome == 'updated' else selected
+    assert (original.description, original.short_description) == (expected['description'], expected['short_description'])
+    assert '2 processed; 2 linked; 0 failed; 0 skipped' in caplog.text
+
+    doc.to_pagexml(str(tmp_path))
+    persisted = []
+    for path in sorted(tmp_path.glob('*.xml')):
+        for line in etree.parse(str(path)).xpath('//*[local-name()="TextLine" and @custom]'):
+            persisted.extend(entry['page_identity']['identity']
+                             for entry in json.loads(line.attrib['custom']).get('text_entities', []))
+    assert persisted == [original.to_dict()] * len(wrappers)
 
 
 def test_created_descriptions_are_sent_in_post_and_offered_during_search_lag(engine):

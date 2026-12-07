@@ -1477,6 +1477,7 @@ class PeopleGatorDocument:
                     clusters.append(cluster)
                     identity_to_cluster[identity_id] = cluster
 
+        consistent = []
         for identity_id, cluster in identity_to_cluster.items():
             identity = cluster.identity
             if identity_id is not None and any(not identity.has_same_person_fields(mention.page_identity.identity)
@@ -1484,21 +1485,88 @@ class PeopleGatorDocument:
                 logger.warning("Text cluster has inconsistent linked snapshots; original identities preserved")
                 cluster.identity = None
                 continue
-            for mention in cluster.text_entities:
-                if mention.page_identity is None:
-                    continue
-                if drop_mentions_identities:
-                    mention.page_identity.identity = None
-                elif identity_id is not None:
-                    mention.page_identity.identity = identity
+            if drop_mentions_identities:
+                for mention in cluster.text_entities:
+                    if mention.page_identity is not None:
+                        mention.page_identity.identity = None
+            elif identity_id is not None:
+                consistent.append(cluster)
         self.text_entity_clusters = clusters
+        if consistent:
+            self.distribute_text_entity_identities(consistent)
 
-    def distribute_text_entity_identities(self, clusters=None, *, confirmed=False):
+    def linked_text_clusters(self, entity_id):
+        """Return clusters whose only linked app ID is the supplied one.
+
+        Args:
+            entity_id: Confirmed PeopleGatorApp person identifier.
+        """
+        clusters = []
+        for cluster in self.text_entity_clusters:
+            ids = {identity.peoplegator_id for identity in cluster.linked_member_identities()}
+            if cluster.identity is not None and cluster.identity.peoplegator_id is not None:
+                ids.add(cluster.identity.peoplegator_id)
+            if ids == {entity_id}:
+                clusters.append(cluster)
+        return clusters
+
+    def _face_identity_wrappers(self):
+        """Return the original page wrappers of faces with person identities."""
+        wrappers = []
+        for face in self.faces:
+            metadata = face.face_metadata
+            wrapper = metadata.page_identity if metadata is not None else None
+            if wrapper is not None and wrapper.identity is not None:
+                wrappers.append(wrapper)
+        return wrappers
+
+    def distribute_confirmed_text_identity(self, clusters, confirmed, authority_ids, face_wrappers=()):
+        """Reconcile a confirmed app person and share the actual identity throughout the document.
+
+        Args:
+            clusters: Existing and newly linked clusters for this app person.
+            confirmed: Person fields confirmed by the app.
+            authority_ids: Authority fields supplied by the app, including explicit nulls.
+            face_wrappers: Original page wrappers of faces resolved together with the text.
+
+        Returns:
+            Whether the confirmed person was distributed without a protected conflict.
+        """
+        entity_id = confirmed.peoplegator_id
+        existing = [cluster.identity for cluster in clusters if cluster.identity is not None]
+        snapshots = existing + [person for cluster in clusters for person in cluster.member_identities()]
+        people = set(snapshots)
+        wrappers = list(face_wrappers)
+        wrappers.extend(wrapper for wrapper in self._face_identity_wrappers()
+                        if wrapper.identity in people or wrapper.identity.peoplegator_id == entity_id)
+        snapshots.extend(wrapper.identity for wrapper in wrappers)
+        if any(identity.peoplegator_id not in (None, entity_id) for identity in snapshots):
+            logger.warning('Text cluster has conflicting protected IDs; distribution skipped')
+            return False
+        try:
+            confirmed.other_ids = PeopleGatorIdentity.reconcile_authority_ids(snapshots, authority_ids)
+        except ValueError:
+            logger.warning('Confirmed identity distribution deferred due to conflicting authority IDs; '
+                           'existing snapshots preserved')
+            return False
+
+        identity = next((person for person in existing if person.peoplegator_id == entity_id), None)
+        if identity is None:
+            identity = existing[0] if existing else confirmed
+        identity.update_person_fields(confirmed)
+        identity.peoplegator_id = entity_id
+        if not self.distribute_text_entity_identities(clusters, shared_identity=identity):
+            return False
+        for wrapper in wrappers:
+            wrapper.identity = identity
+        return True
+
+    def distribute_text_entity_identities(self, clusters=None, *, shared_identity=None):
         """Share resolved cluster identities through the original page wrappers.
 
         Args:
             clusters: Optional subset of original clusters; None uses all clusters.
-            confirmed: Whether the cluster person fields were confirmed by the app.
+            shared_identity: A single app-confirmed identity already reconciled for these clusters.
 
         Distinct linked IDs are protected. Unconfirmed cluster data cannot
         overwrite a different linked snapshot even when the IDs agree.
@@ -1507,9 +1575,13 @@ class PeopleGatorDocument:
             Whether every requested cluster was distributed.
         """
         distributed = True
-        pages = {id(m): page for page in self.page_layouts for m in page.text_entities}
+        pages = {mention: page for page in self.page_layouts for mention in page.text_entities}
+        faces_by_identity = {}
+        if shared_identity is None:
+            for wrapper in self._face_identity_wrappers():
+                faces_by_identity.setdefault(wrapper.identity, []).append(wrapper)
         for cluster in self.text_entity_clusters if clusters is None else clusters:
-            identity = cluster.identity
+            identity = shared_identity if shared_identity is not None else cluster.identity
             if identity is None or identity.peoplegator_id is None:
                 distributed = False
                 continue
@@ -1518,13 +1590,18 @@ class PeopleGatorDocument:
                 logger.warning('Text cluster has conflicting protected IDs; distribution skipped')
                 distributed = False
                 continue
-            if not confirmed and any(not identity.has_same_person_fields(person) for person in linked):
-                logger.warning('Text cluster has inconsistent linked snapshots; distribution skipped')
-                distributed = False
-                continue
+            if shared_identity is None:
+                if any(not identity.has_same_person_fields(person) for person in linked):
+                    logger.warning('Text cluster has inconsistent linked snapshots; distribution skipped')
+                    distributed = False
+                    continue
+                for person in set(cluster.member_identities()) - {identity}:
+                    for wrapper in faces_by_identity.get(person, ()):
+                        wrapper.identity = identity
+            cluster.identity = identity
             for mention in cluster.text_entities:
                 if mention.page_identity is None:
-                    page = pages.get(id(mention))
+                    page = pages.get(mention)
                     if page is None:
                         distributed = False
                         continue

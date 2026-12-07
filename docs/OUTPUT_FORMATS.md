@@ -380,9 +380,11 @@ through app export below. See
 ## In-memory linked text and face identities
 
 After a successful text link, each member wrapper refers to the same person
-object as its consolidated cluster. Faces that already refer to this person
-object see the confirmed fields in place. Page-local XML identifiers,
-provenance and OCR occurrence fields stay on the original wrappers and mentions.
+object as its consolidated cluster. A face that explicitly shares a member's
+person identity follows that member to the consolidated object. Separate
+clusters for the same confirmed app person share the object and write
+consistent person snapshots. Page-local XML identifiers, provenance and OCR
+occurrence fields stay on the original wrappers and mentions.
 Conflicting linked app IDs block distribution.
 
 The app-connected processing workflow refreshes known linked text people before

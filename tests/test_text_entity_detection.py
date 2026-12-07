@@ -396,8 +396,11 @@ def test_conflicting_metadata_first_wins_and_long_line_offsets():
 
 
 def test_multiline_identity_helpers():
-    from people_gator.core.layout import PeopleGatorTextEntityMention, PeopleGatorTextEntityCluster, PeopleGatorIdentity
-    doc = document()
+    from people_gator.core.layout import (
+        PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorPageLayout, PeopleGatorTextEntityCluster,
+        PeopleGatorTextEntityMention,
+    )
+    doc = PeopleGatorDocument(page_layouts=[PeopleGatorPageLayout('p0')])
     mention = PeopleGatorTextEntityMention('name', 'context')
     identity = PeopleGatorIdentity('Resolved later', 'id')
     doc.page_layouts[0].text_entities.append(mention)

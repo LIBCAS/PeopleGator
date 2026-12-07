@@ -704,9 +704,75 @@ def test_app_processing_refreshes_loaded_clusters_before_engines(
     assert [member.page_identity for member in conflicting.text_entities] == before
     assert [tuple(member.spans) for member in conflicting.text_entities] == original_spans
     assert ('refresh failed' in caplog.text) == (outcome in {'lookup_failure', 'missing_field'})
-    assert ('refresh deferred due to conflicting authority IDs' in caplog.text) == (outcome == 'authority_conflict')
+    assert ('distribution deferred due to conflicting authority IDs' in caplog.text) == (outcome == 'authority_conflict')
     assert 'private response' not in caplog.text
 
     document.to_pagexml(str(output_dir))
     assert parser.db_api_service.get_entity_info.call_args_list == [call(first_id), call(second_id)]
     assert sorted(p.name for p in output_dir.iterdir()) == ['p0.xml', 'p1.xml']
+
+
+def test_offline_cluster_rebuild_preserves_explicit_face_member_identity(annotated_page):
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageIdentity
+
+    first, _, multiline = annotated_page.text_entities
+    multiline.page_identity = PeopleGatorPageIdentity.from_dict(first.page_identity.to_dict())
+    portrait = annotated_page.faces[0]
+    face_wrapper = portrait.face_metadata.page_identity
+    face_wrapper.identity = multiline.page_identity.identity
+    original_wrapper = multiline.page_identity
+    doc = PeopleGatorDocument(page_layouts=[annotated_page])
+
+    doc.build_text_entity_clusters()
+
+    cluster, = doc.text_entity_clusters
+    assert cluster.text_entities == [first, multiline]
+    assert cluster.identity is first.page_identity.identity
+    assert multiline.page_identity is original_wrapper and original_wrapper.identity is cluster.identity
+    assert portrait.face_metadata.page_identity is face_wrapper and face_wrapper.identity is cluster.identity
+
+
+def test_refresh_shares_same_app_person_across_separate_clusters(annotated_page, tmp_path):
+    from configparser import ConfigParser
+    from unittest.mock import Mock
+
+    from people_gator.core.document_parser import DocumentParser
+    from people_gator.core.layout import (
+        PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorPageIdentity, PeopleGatorTextEntityCluster,
+    )
+
+    first, _, multiline = annotated_page.text_entities
+    first_wrapper = first.page_identity
+    multiline.page_identity = PeopleGatorPageIdentity.from_dict(first_wrapper.to_dict())
+    second_wrapper = multiline.page_identity
+    entity_id = first_wrapper.identity.peoplegator_id
+    original = PeopleGatorIdentity('First cluster', entity_id, {'viaf': '123'})
+    later = PeopleGatorIdentity('Second cluster', entity_id, {'isni': '456'})
+    clusters = [PeopleGatorTextEntityCluster([first], original), PeopleGatorTextEntityCluster([multiline], later)]
+    portrait = annotated_page.faces[0]
+    face_wrapper = portrait.face_metadata.page_identity
+    face_wrapper.identity = second_wrapper.identity
+    doc = PeopleGatorDocument(page_layouts=[annotated_page], text_entity_clusters=clusters)
+    parser = DocumentParser(ConfigParser(), 'cpu', str(tmp_path))
+    parser.db_api_service = Mock()
+    parser.db_api_service.get_entity_info.return_value = {
+        'entity_id': entity_id, 'entity_type': 'person', 'name': 'Confirmed name',
+        'description': 'Confirmed details', 'short_description': 'Confirmed summary',
+        'wikidata_id': 'Q42', 'nlcr_authority_id': None,
+    }
+
+    parser.process_document(doc)
+
+    assert doc.text_entity_clusters == clusters
+    assert [cluster.text_entities for cluster in clusters] == [[first], [multiline]]
+    assert all(cluster.identity is original for cluster in clusters)
+    assert first.page_identity is first_wrapper and multiline.page_identity is second_wrapper
+    assert first_wrapper.identity is second_wrapper.identity is original
+    assert portrait.face_metadata.page_identity is face_wrapper and face_wrapper.identity is original
+    assert original.other_ids == {'wikidata_id': 'Q42', 'viaf': '123', 'isni': '456'}
+    assert original.description == 'Confirmed details'
+    parser.db_api_service.get_entity_info.assert_called_once_with(entity_id)
+    output = serialized_page(annotated_page)
+    assert [entry['page_identity']['identity']
+            for custom in line_customs(output) for entry in custom.get('text_entities', [])
+            if entry['page_identity'] is not None] == [original.to_dict()] * 3

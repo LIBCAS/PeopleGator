@@ -567,14 +567,10 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
         Returns:
             Whether the resolved link was applied locally.
         """
-        confirmed = None
-        local_authorities = None
-        targets = {}
-        if unit.clusters:
-            snapshots = [cluster.identity for cluster in unit.clusters if cluster.identity is not None]
-            snapshots.extend(identity for cluster in unit.clusters for identity in cluster.member_identities())
-            person = None
-            if record is not None:
+        if record is not None:
+            clusters = document.linked_text_clusters(entity_id)
+            clusters.extend(cluster for cluster in unit.clusters if cluster not in clusters)
+            if clusters:
                 try:
                     person = AppPersonResponse.model_validate(record)
                     if person.entity_id != entity_id:
@@ -582,13 +578,17 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 except ValueError as exc:
                     logger.warning('Matching could not confirm person fields (%s); preserving local evidence',
                                    type(exc).__name__)
-                    person = None
-            try:
-                if person is not None:
-                    other_ids = PeopleGatorIdentity.reconcile_authority_ids(snapshots, person.authority_ids())
-                    confirmed = person.to_identity(other_ids)
                 else:
-                    local_authorities = PeopleGatorIdentity.reconcile_authority_ids(snapshots)
+                    face_wrappers = [face.face_metadata.page_identity for _, face in unit.faces]
+                    return document.distribute_confirmed_text_identity(
+                        clusters, person.to_identity(None), person.authority_ids(), face_wrappers)
+
+        targets = {}
+        if unit.clusters:
+            snapshots = [cluster.identity for cluster in unit.clusters if cluster.identity is not None]
+            snapshots.extend(identity for cluster in unit.clusters for identity in cluster.member_identities())
+            try:
+                local_authorities = PeopleGatorIdentity.reconcile_authority_ids(snapshots)
             except ValueError:
                 logger.warning('Matching distribution deferred due to conflicting authority IDs; '
                                'existing snapshots preserved')
@@ -605,22 +605,18 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                         member = mention.page_identity.identity if mention.page_identity is not None else None
                         name = member.name if member is not None else None
                         identity = PeopleGatorIdentity(name or mention.name, entity_id)
-                if confirmed is None and linked and (identity.other_ids != local_authorities
-                                                     or any(not identity.has_same_person_fields(i) for i in linked)):
+                if linked and (identity.other_ids != local_authorities
+                               or any(not identity.has_same_person_fields(i) for i in linked)):
                     logger.warning('Text cluster has inconsistent linked snapshots; distribution skipped')
                     return False
                 targets[cluster] = identity
 
-        for cluster, identity in targets.items():
-            if confirmed is not None:
-                identity.update_person_fields(confirmed)
-            else:
+            for cluster, identity in targets.items():
                 identity.other_ids = local_authorities.copy() if local_authorities is not None else None
-            identity.peoplegator_id = entity_id
-            cluster.identity = identity
-        if targets and not document.distribute_text_entity_identities(clusters=unit.clusters,
-                                                                       confirmed=confirmed is not None):
-            return False
+                identity.peoplegator_id = entity_id
+                cluster.identity = identity
+            if not document.distribute_text_entity_identities(clusters=unit.clusters):
+                return False
         for _, face in unit.faces:
             identity = face.face_metadata.page_identity.identity
             if identity.peoplegator_id is None:

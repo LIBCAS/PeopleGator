@@ -1214,8 +1214,11 @@ fails.
 For a new match, the engine reconciles the confirmed person fields before
 distributing the consolidated identity. If the description PATCH fails, a
 successful selection can still link using the previously confirmed record.
-A face that already shares the consolidated identity sees the same confirmed
-values through that original object.
+A face that already shares a text member's identity follows that member to the
+consolidated person object. The original face wrapper and face metadata are
+preserved. When multiple clusters resolve to the same confirmed app ID, they
+share a single person object while retaining separate memberships. Later
+confirmed changes are visible through all of that person's wrappers.
 
 The app response is authoritative for `wikidata_id` and `nlcr_authority_id`.
 A confirmed null clears that field. Missing response fields do not clear local
