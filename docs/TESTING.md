@@ -8,7 +8,7 @@ PeopleGator tests cover document loading, processing engines, identity linking, 
 | --- | --- |
 | Document loading and processing | ALTO/PAGE input, metadata, engine selection/order, empty pages and errors |
 | Face detection and assignment | Regions, coordinates, landmarks, image/OCR/caption evidence, single/batch modes and ambiguous results |
-| Text processing | Reading order and OCR source spans, detection, clustering, identity propagation and unchanged original evidence |
+| Text processing | Reading order and OCR source spans, detection, clustering, identity creation, object sharing after linking and unchanged original OCR evidence |
 | LLM and database integration | Prompt/schema validation, retries and failures, candidate decisions, protected IDs and partial app writes |
 | Output and recovery | ALTO/PAGE round trips, linked text-mention export, diagnostic JSON, checkpoint pairs and stage-by-stage resume |
 | Deployment | Dependency extras, installed entry points, worker subprocess outcomes, logging and documentation |
@@ -89,7 +89,8 @@ These tests use mocked Responses results. They verify source-grounded structure 
 
 ## Document text clustering
 
-`tests/test_text_entity_clustering.py` verifies name/alias fuzzy candidates, thresholds, contextual homonym separation and request-local complete partitions. It also checks strict response membership, singleton behavior, deterministic order, protected/pre-linked clusters, staged failure atomicity and preservation of original mentions/source spans. ALTO/PAGE integration uses mocked model output, with no app or GPU inference.
+`tests/test_text_entity_clustering.py` verifies name/alias fuzzy candidates, thresholds, contextual homonym separation and request-local complete partitions. It also checks strict response membership, singleton behavior, deterministic order, protected/pre-linked clusters, unlinked wrappers, consolidated identity creation,
+staged failure atomicity and preservation of original mention identities and source spans. ALTO/PAGE integration uses mocked model output, with no app or GPU inference.
 
 ```bash
 python -m pytest -q tests/test_text_entity_clustering.py tests/test_text_entity_detection.py

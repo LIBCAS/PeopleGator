@@ -162,9 +162,9 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             unit: Original cluster/face reference group.
             identities: Current distinct identities; never cached across propagation.
         """
-        names = [c.name for c in unit.clusters]
+        names = [c.identity.name for c in unit.clusters if c.identity is not None]
         names.extend(i.name for i in identities)
-        names.extend(n for c in unit.clusters for m in c.text_entities for n in (m.proposed_name, m.name))
+        names.extend(m.name for c in unit.clusters for m in c.text_entities)
         return _strings(names)
 
     def _evidence(self, unit, aliases):
@@ -174,15 +174,18 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             unit: Original cluster/face reference group.
             aliases: Other names for the source, excluding its main proposal.
         """
-        descriptions = _strings([d for c in unit.clusters for d in (c.short_description, c.description)] +
-                                [m.description for c in unit.clusters for m in c.text_entities])
+        consolidated = [cluster.identity for cluster in unit.clusters if cluster.identity is not None]
         sources = [mention.to_evidence_record(cluster)
                    for cluster in unit.clusters for mention in cluster.text_entities]
+        mention_descriptions = [source['description'] for source in sources]
+        descriptions = _strings([d for identity in consolidated
+                                 for d in (identity.short_description, identity.description)] +
+                                mention_descriptions)
         return {'aliases': aliases,
-                'short_description': next((_text(c.short_description) for c in unit.clusters
-                                           if _text(c.short_description)), ''),
-                'description': next((_text(c.description) for c in unit.clusters if _text(c.description)),
-                                    '\n'.join(_strings(m.description for c in unit.clusters for m in c.text_entities))),
+                'short_description': next((_text(i.short_description) for i in consolidated
+                                           if _text(i.short_description)), ''),
+                'description': next((_text(i.description) for i in consolidated if _text(i.description)),
+                                    '\n'.join(_strings(mention_descriptions))),
                 'descriptions': descriptions, 'sources': sources,
                 'captions': _strings(assigned_caption(f.source_region) for _, f in unit.faces)}
 
@@ -541,6 +544,6 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 identity.peoplegator_id = entity_id
         for cluster in unit.clusters:
             if cluster.identity is None:
-                cluster.identity = PeopleGatorIdentity(cluster.name or next(
-                    (m.proposed_name or m.name for m in cluster.text_entities), None), entity_id)
+                cluster.identity = PeopleGatorIdentity(next(
+                    (m.identity_name or m.name for m in cluster.text_entities), None), entity_id)
         document.distribute_text_entity_identities(clusters=unit.clusters)

@@ -106,7 +106,12 @@ flowchart TD
     F -->|"source_region"| S
     F -->|"face_metadata"| M["PeopleGatorFaceMetadata"]
     M -->|"page_identity"| I["PeopleGatorPageIdentity"]
-    I -->|"identity"| N["PeopleGatorIdentity"]
+    P -->|"OCR occurrences"| T["PeopleGatorTextEntityMention"]
+    D -->|"clusters"| C["PeopleGatorTextEntityCluster"]
+    C -->|"original members"| T
+    T -->|"page_identity"| I
+    C -->|"consolidated identity"| N["PeopleGatorIdentity"]
+    I -->|"identity"| N
     N -.->|"optional peoplegator_id"| E["Person entity (PeopleGatorApp)"]
 ```
 
@@ -116,9 +121,10 @@ flowchart TD
 | Page layout | Page ID, image size, regions, text-entity mentions |
 | Face region | Polygon, confidence, source-region reference, optional embedding records |
 | Face metadata | Five landmarks, MODS/tag identifiers, provenance, page identity |
-| Person identity | Proposed name, optional app entity ID, other identifiers |
-
-The broader system design also includes occurrences of person names in OCR text. `PeopleGatorTextEntityMention` and `PeopleGatorTextEntityCluster` represent related information in the current document model.
+| Text mention | Verbatim OCR name and context, ordered original line spans, optional page identity |
+| Text cluster | Original mention references and consolidated identity |
+| Page identity | Page-local XML identifiers, provenance and a person identity reference |
+| Person identity | Canonical name, optional descriptions, optional app entity ID and external authority identifiers |
 
 
 ## Original object references
@@ -165,4 +171,4 @@ use request-local identifiers for correlation.
 - [PeopleGatorApp](https://github.com/DCGM/PeopleGatorApp) provides the person/face database API and the interface for reviewing and correcting assigned identities.
 - The configured YOLO and LLM engines supply detection and contextual identification.
 
-The pipeline links source-mapped text mentions and document-level clusters with faces and person identities. Engine ordering, candidate selection, prompt inputs, validation and standalone detection are described in [Processing](PROCESSING.md); ALTO/PAGE, in-memory and app persistence boundaries are described in [Output formats](OUTPUT_FORMATS.md). Optional [checkpoints](CHECKPOINTS.md) preserve post-engine document state. Text-mention XML import/serialization and cluster persistence remain planned work.
+The pipeline links source-mapped text mentions and document-level clusters with faces and person identities. Engine ordering, candidate selection, prompt inputs, validation and standalone detection are described in [Processing](PROCESSING.md); ALTO/PAGE, in-memory and app persistence boundaries are described in [Output formats](OUTPUT_FORMATS.md). Optional [checkpoints](CHECKPOINTS.md) preserve post-engine document state. PAGE persists text occurrences and their page identities. Checkpoints also preserve cluster membership.

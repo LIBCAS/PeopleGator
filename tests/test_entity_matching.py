@@ -51,9 +51,9 @@ def candidate(entity_id='existing', name='Karel Čapek', description='Czech writ
             'aliases': ['K. Čapek'], 'description': description, 'short_description': '', **options}
 
 
-def identity(name='Karel Čapek', entity_id=None):
+def identity(name='Karel Čapek', entity_id=None, **descriptions):
     from people_gator.core.layout import PeopleGatorIdentity
-    return PeopleGatorIdentity(name, entity_id, {'wikidata': 'Q155855'})
+    return PeopleGatorIdentity(name, entity_id, {'wikidata': 'Q155855'}, **descriptions)
 
 
 def page_identity(person=None, suffix='old'):
@@ -63,7 +63,10 @@ def page_identity(person=None, suffix='old'):
 
 
 def document(fmt='alto', names=('Karel Čapek', 'K. Čapek'), linked=None):
-    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityMention, PeopleGatorTextEntityCluster, PeopleGatorPageLayout
+    from people_gator.core.layout import (
+        PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorTextEntityMention, PeopleGatorTextEntityCluster,
+        PeopleGatorPageLayout,
+    )
     from people_gator.text import LineAwareTextChunker
     root = Path(__file__).parent / 'resources' / 'text_chunking' / ('input.' + fmt + '.xml')
     pages = []
@@ -85,12 +88,15 @@ def document(fmt='alto', names=('Karel Čapek', 'K. Čapek'), linked=None):
     for page, chunk, name in zip(doc.page_layouts, chunks, names):
         first = next(m for m in chunk.mappings if m.line is not None)
         line = first.line
+        detected = PeopleGatorIdentity('Karel Čapek', None, description='Czech writer')
         m = PeopleGatorTextEntityMention(name, chunk.text[first.start:first.end],
-                [(line, 0, len(name))], proposed_name='Karel Čapek', description='Czech writer')
+                [(line, 0, len(name))], page_identity(detected, suffix='detected'))
         page.text_entities.append(m)
         members.append(m)
-    cluster = PeopleGatorTextEntityCluster(members, linked, name='Karel Čapek',
-                                         description='Czech writer', short_description='writer')
+    consolidated = linked if linked is not None else PeopleGatorIdentity('Karel Čapek', None)
+    consolidated.description = 'Czech writer'
+    consolidated.short_description = 'writer'
+    cluster = PeopleGatorTextEntityCluster(members, consolidated)
     doc.text_entity_clusters = [cluster]
     return doc
 
@@ -114,10 +120,12 @@ def face_only(*persons):
 
 
 def add_cluster(doc, name='Karel Čapek', description='French painter', person=None):
-    from people_gator.core.layout import PeopleGatorTextEntityMention, PeopleGatorTextEntityCluster
-    m = PeopleGatorTextEntityMention(name, description, proposed_name=name, description=description)
+    from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorTextEntityMention, PeopleGatorTextEntityCluster
+    detected = PeopleGatorIdentity(name, None, description=description)
+    m = PeopleGatorTextEntityMention(name, description, page_identity=page_identity(detected, suffix='added'))
     doc.page_layouts[-1].text_entities.append(m)
-    c = PeopleGatorTextEntityCluster([m], person, name=name, description=description)
+    consolidated = person if person is not None else PeopleGatorIdentity(name, None, description=description)
+    c = PeopleGatorTextEntityCluster([m], consolidated)
     doc.text_entity_clusters.append(c)
     return c
 
@@ -129,13 +137,18 @@ def test_text_only_cross_page_aliases_rerun_and_xml(engine, fmt, tmp_path):
     cluster = doc.text_entity_clusters[0]
     members = list(cluster.text_entities)
     before = [(m.name, m.context, tuple(m.spans)) for m in members]
+    wrappers = [m.page_identity for m in members]
+    local_ids = [(wrapper.tag_id, wrapper.mods_id) for wrapper in wrappers]
+    consolidated = cluster.identity
     cluster_list = doc.text_entity_clusters
     assert engine.process_document(doc) is doc
     assert doc.text_entity_clusters is cluster_list
-    assert cluster.identity.peoplegator_id == 'created'
-    assert all(m.page_identity.identity is cluster.identity for m in members)
+    assert cluster.identity is consolidated and consolidated.peoplegator_id == 'created'
+    assert all(m.page_identity.identity is consolidated for m in members)
     assert [(m.name, m.context, tuple(m.spans)) for m in members] == before
-    assert all(m.page_identity.tag_id and m.page_identity.mods_id for m in members)
+    for member, wrapper, ids in zip(members, wrappers, local_ids, strict=True):
+        assert member.page_identity is wrapper
+        assert (wrapper.tag_id, wrapper.mods_id) == ids
     receipt, = doc.entity_linking_journal
     assert receipt['source']['name'] == 'Karel Čapek'
     assert [record['provenance'] for record in receipt['source']['sources']] == ['text', 'text']
@@ -145,11 +158,10 @@ def test_text_only_cross_page_aliases_rerun_and_xml(engine, fmt, tmp_path):
                                                                short_description='Český spisovatel.')
     data = engine.llm_prompter.call_args.kwargs['data']
     sources = data['context']['sources']
-    assert sources == [dict(name=m.name, context=m.context, proposed_name=m.proposed_name,
-                            description=m.description, cluster=dict(name=cluster.name,
-                                short_description=cluster.short_description, description=cluster.description,
+    assert sources == [dict(name=m.name, context=m.context, proposed_name='Karel Čapek',
+                            description='Czech writer', cluster=dict(name='Karel Čapek',
+                                short_description='writer', description='Czech writer',
                                 provisional=True)) for m in members]
-    wrappers = [m.page_identity for m in members]
     engine.process_document(doc)
     assert [m.page_identity for m in members] == wrappers
     engine.db_api_service.create_entity.assert_called_once()
@@ -173,8 +185,8 @@ def test_ambiguous_candidates_never_create_or_overwrite(engine, count):
     engine.db_api_service.get_entity_info.side_effect = lambda i: candidates[int(i)]
     engine.llm_prompter.return_value = decision()
     engine.process_document(doc)
-    assert doc.text_entity_clusters[0].identity is None
-    assert all(m.page_identity is None for m in doc.text_entities)
+    assert doc.text_entity_clusters[0].identity.peoplegator_id is None
+    assert all(m.page_identity.identity.peoplegator_id is None for m in doc.text_entities)
     engine.db_api_service.create_entity.assert_not_called()
     assert engine.llm_prompter.call_count == 1
 
@@ -203,7 +215,7 @@ def test_malformed_model_results_continue_without_creation(engine, bad):
     engine.llm_prompter.return_value = bad
     assert engine.process_document(doc) is doc
     engine.db_api_service.create_entity.assert_not_called()
-    assert doc.text_entity_clusters[0].identity is None
+    assert doc.text_entity_clusters[0].identity.peoplegator_id is None
 
 
 @pytest.mark.parametrize('invalid', [
@@ -228,7 +240,7 @@ def test_invalid_decisions_never_select_or_fall_through_to_create(engine, invali
     engine.llm_prompter.return_value = dict(payload, **invalid)
     assert engine.process_document(doc) is doc
     engine.db_api_service.create_entity.assert_not_called()
-    assert doc.text_entity_clusters[0].identity is None
+    assert doc.text_entity_clusters[0].identity.peoplegator_id is None
 
 
 def test_positive_different_being_evidence_can_create(engine):
@@ -310,12 +322,15 @@ def caption_page(text):
 
 
 def caption_document():
-    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorTextEntityMention, PeopleGatorTextEntityCluster
+    from people_gator.core.layout import (
+        PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorTextEntityMention, PeopleGatorTextEntityCluster,
+    )
 
     p, ln, src = caption_page('Karel Čapek, Czech writer.')
-    m = PeopleGatorTextEntityMention('Karel Čapek', ln.transcription, [(ln, 0, 11)], description='Czech writer')
+    detected = PeopleGatorIdentity(None, None, description='Czech writer')
+    m = PeopleGatorTextEntityMention('Karel Čapek', ln.transcription, [(ln, 0, 11)], page_identity(detected))
     p.text_entities.append(m)
-    c = PeopleGatorTextEntityCluster([m], name='Karel Čapek', description='Czech writer')
+    c = PeopleGatorTextEntityCluster([m], PeopleGatorIdentity('Karel Čapek', None, description='Czech writer'))
     doc = PeopleGatorDocument(page_layouts=[p], text_entity_clusters=[c])
     f = face(p, source=src)
     return doc, c, f
@@ -383,10 +398,10 @@ def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch
 
     engine_factory(config['ENGINE_TEXT_DETECTION'], str(resources), 'cpu').process_document(doc)
     mentions = list(page.text_entities)
-    assert [m.proposed_name for m in mentions] == [canonical_name, canonical_name]
+    assert [m.page_identity.identity.name for m in mentions] == [canonical_name, canonical_name]
     engine_factory(config['ENGINE_TEXT_CLUSTERING'], str(resources), 'cpu').process_document(doc)
     cluster, = doc.text_entity_clusters
-    assert cluster.name == canonical_name
+    assert cluster.identity.name == canonical_name
     assert cluster.text_entities == mentions
     engine_factory(config['ENGINE_ENTITY_MATCHING'], str(resources), 'cpu', db).process_document(doc)
 
@@ -472,7 +487,7 @@ def test_conflicting_protected_cluster_members_remain_untouched(engine):
     doc.distribute_text_entity_identities()
     assert doc.text_entity_clusters[0].identity.peoplegator_id == 'one'
     assert m.page_identity.identity.peoplegator_id == 'two'
-    assert doc.text_entities[1].page_identity is None
+    assert doc.text_entities[1].page_identity.identity.peoplegator_id is None
     engine.db_api_service.search_entities.assert_not_called()
 
 
@@ -482,7 +497,7 @@ def test_uncertain_write_is_journaled_and_not_retried(engine, response):
     engine.db_api_service.create_entity.return_value = response
     assert engine.process_document(doc) is doc
     assert doc.entity_linking_journal[0]['state'] == 'uncertain'
-    assert all(m.page_identity is None for m in doc.text_entities)
+    assert all(m.page_identity.identity.peoplegator_id is None for m in doc.text_entities)
     engine.process_document(doc)
     engine.db_api_service.create_entity.assert_called_once()
 
@@ -501,8 +516,8 @@ def test_failures_keep_private_payloads_out_and_never_fabricate_success(engine, 
     target.side_effect = RuntimeError('private-credential OCR name provider body')
     assert engine.process_document(doc) is doc
     assert 'private-credential' not in caplog.text
-    assert doc.text_entity_clusters[0].identity is None
-    assert all(m.page_identity is None for m in doc.text_entities)
+    assert doc.text_entity_clusters[0].identity.peoplegator_id is None
+    assert all(m.page_identity.identity.peoplegator_id is None for m in doc.text_entities)
     if operation != 'create_entity':
         engine.db_api_service.create_entity.assert_not_called()
     else:
@@ -516,7 +531,7 @@ def test_partial_retry_preserves_success_and_does_not_repeat_creation(engine):
     engine.llm_prompter.side_effect = [decision('create'), RuntimeError('private')]
     assert engine.process_document(doc) is doc
     assert doc.text_entity_clusters[0].identity.peoplegator_id == 'created'
-    assert other.identity is None
+    assert other.identity.peoplegator_id is None
     engine.db_api_service.create_entity.return_value = {'entity_id': 'ada'}
     engine.llm_prompter.side_effect = None
     engine.llm_prompter.return_value = decision('create', name='Ada Lovelace')
@@ -560,7 +575,7 @@ def test_empty_and_missing_db(engine):
     engine.db_api_service = None
     doc = document()
     assert engine.process_document(doc) is doc
-    assert doc.text_entity_clusters[0].identity is None
+    assert doc.text_entity_clusters[0].identity.peoplegator_id is None
 
 
 @pytest.mark.parametrize('with_db', [False, True])
@@ -578,7 +593,7 @@ def test_document_parser_config_omits_optional_face_assignment_stage(engine, mon
     doc = document()
     assert parser.process_document(doc) is doc
     assert len(parser.engines) == 1
-    assert (doc.text_entity_clusters[0].identity is not None) == with_db
+    assert (doc.text_entity_clusters[0].identity.peoplegator_id is not None) == with_db
 
 
 def test_db_helpers_preserve_string_query_and_support_multi_term_metadata():
@@ -607,7 +622,7 @@ def test_selected_descriptions_patch_only_changed_fields_and_reach_later_units(e
     from people_gator.core.db import DatabaseApiService
 
     doc = document()
-    doc.text_entity_clusters[0].description = 'Wrote R.U.R.'
+    doc.text_entity_clusters[0].identity.description = 'Wrote R.U.R.'
     later = add_cluster(doc, description='Czech writer')
     long = 'Karel Čapek byl český spisovatel a napsal R.U.R.'
     short = 'Český spisovatel a dramatik.'
@@ -712,7 +727,7 @@ def test_llm_unresolved_name_only_candidate_does_not_create(engine):
 def test_no_cluster_descriptions_or_existing_mention_identity_gets_lost(engine):
     doc = document()
     cluster = doc.text_entity_clusters[0]
-    cluster.description = cluster.short_description = None
+    cluster.identity.description = cluster.identity.short_description = None
     m = doc.text_entities[0]
     m.page_identity = page_identity(identity('K. Čapek'))
     wrapper, person = m.page_identity, m.page_identity.identity
@@ -727,9 +742,9 @@ def test_no_cluster_descriptions_or_existing_mention_identity_gets_lost(engine):
 def test_no_source_descriptions_still_supports_reliable_zero_hit_creation(engine):
     doc = document()
     c = doc.text_entity_clusters[0]
-    c.description = c.short_description = None
+    c.identity.description = c.identity.short_description = None
     for m in c.text_entities:
-        m.description = None
+        m.page_identity.identity.description = None
     engine.llm_prompter.return_value = decision('create', short_description='', description='')
     engine.process_document(doc)
     assert c.identity.peoplegator_id == 'created'
@@ -766,6 +781,7 @@ def test_local_text_ids_avoid_existing_region_and_face_identity_metadata(engine)
 
     doc = document()
     page = doc.page_layouts[0]
+    page.text_entities[0].page_identity = None
     page.regions[0].id = 'person_text_001'
     f = face(page, identity(None))
     f.face_metadata.page_identity.mods_id = 'MODS_PERSON_TEXT_0002'
@@ -807,7 +823,7 @@ def test_uncertain_write_also_blocks_other_same_name_sources_on_retry(engine):
     engine.db_api_service.create_entity.side_effect = RuntimeError('lost response')
     assert engine.process_document(doc) is doc
     engine.process_document(doc)
-    assert other.identity is None
+    assert other.identity.peoplegator_id is None
     engine.db_api_service.create_entity.assert_called_once()
 
 
@@ -875,7 +891,7 @@ def test_strict_schema_and_decision_validation_reject_forged_model_instances(eng
         **dict(payload, **invalid))
     assert engine.process_document(doc) is doc
     engine.db_api_service.create_entity.assert_not_called()
-    assert doc.text_entity_clusters[0].identity is None
+    assert doc.text_entity_clusters[0].identity.peoplegator_id is None
     schema = EntityMatchingResult.model_json_schema()
     assert schema['additionalProperties'] is False
     assert schema['properties']['action']['enum'] == ['select', 'create', 'unresolved']
@@ -1031,5 +1047,5 @@ def test_selection_without_search_hits_fails_without_creation(engine):
     doc = document()
     engine.llm_prompter.return_value = decision('select', 0)
     assert engine.process_document(doc) is doc
-    assert doc.text_entity_clusters[0].identity is None
+    assert doc.text_entity_clusters[0].identity.peoplegator_id is None
     engine.db_api_service.create_entity.assert_not_called()

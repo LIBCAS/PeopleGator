@@ -93,13 +93,16 @@ def inspect_checkpoint(path, details=('ocr', 'regions', 'entities')):
                 identity = mention.page_identity.identity if mention.page_identity is not None else None
                 sources = mention.validated_spans(page)
                 record['mentions'].append({'index': mentions[id(mention)], 'name': mention.name, 'text': mention.context,
-                    'proposed_name': mention.proposed_name, 'description': mention.description,
+                    'proposed_name': identity.name if identity is not None else None,
+                    'description': identity.description if identity is not None else None,
                     'source_spans': [dict(line_id=line.id, start=start, end=end)
                                      for line, start, end in sources],
                     'entity_id': identity.peoplegator_id if identity is not None else None})
         result['pages'].append(record)
     if 'entities' in details:
-        result['clusters'] = [{'name': cluster.name, 'description': cluster.description,
+        result['clusters'] = [{
+            'name': cluster.identity.name if cluster.identity is not None else None,
+            'description': cluster.identity.description if cluster.identity is not None else None,
             'mentions': [mentions[id(mention)] for mention in cluster.text_entities],
             'entity_id': cluster.identity.peoplegator_id if cluster.identity is not None else None}
             for cluster in document.text_entity_clusters]

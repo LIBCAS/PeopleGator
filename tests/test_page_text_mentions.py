@@ -15,7 +15,8 @@ IDENTITY = {
     'record_identifier': 'record-id', 'used_ai_models': {'model.entity-matching': 'test'},
     'creation_date_time': '2026-10-19T12:00:00+00:00', 'confidence': 0.9,
     'identity': {'name': 'Jan Novák', 'peoplegator_id': 'ed8bae46-adff-4c10-81d7-2b03c210cc3e',
-                 'other_ids': {'wikidata': 'Q1'}},
+                 'other_ids': {'wikidata': 'Q1'}, 'description': 'Czech writer and journalist',
+                 'short_description': 'Writer'},
 }
 
 
@@ -23,6 +24,15 @@ IDENTITY = {
 def processing_only(runtime_mode):
     if runtime_mode == 'client':
         pytest.skip('PAGE layout requires processing extras')
+
+
+def test_identity_dictionary_without_optional_descriptions():
+    from people_gator.core.layout import PeopleGatorIdentity
+
+    data = {'name': 'Jan Novák', 'peoplegator_id': None, 'other_ids': {'wikidata': 'Q1'}}
+    identity = PeopleGatorIdentity.from_dict(data)
+    assert identity.description is identity.short_description is None
+    assert identity.to_dict() == data
 
 
 def page_xml(image='p1.jpg', include_face=False):
@@ -93,7 +103,7 @@ def annotated_page():
     identity = PeopleGatorPageIdentity.from_dict(IDENTITY)
     page.text_entities = [
         PeopleGatorTextEntityMention('Jan Novák', 'discard detection context', [(line1, 2, 11)],
-                                     identity, proposed_name='discard proposal', description='discard description'),
+                                     identity),
         PeopleGatorTextEntityMention('Jan Novák', '', [(line1, 14, 23)]),
         # The source order intentionally differs from the serialized XML line order.
         PeopleGatorTextEntityMention(
@@ -151,8 +161,7 @@ def test_page_mentions_extend_native_custom_and_round_trip(annotated_page, valid
     assert multiline.page_identity.to_dict() == IDENTITY
     lines = reloaded.regions[0].lines
     assert multiline.spans == [(lines[2], 7, 10), (lines[1], 0, 5)]
-    assert all(mention.context == '' and mention.proposed_name is None and mention.description is None
-               for mention in reloaded.text_entities)
+    assert all(mention.context == '' for mention in reloaded.text_entities)
     face, = reloaded.faces
     assert face.source_region.id == 'photo'
     assert face.source_region.graphical_metadata.description == 'A photograph'
@@ -413,6 +422,7 @@ def test_invalid_multipart_fields_omit_entire_occurrence(annotated_page, field, 
     (('used_ai_models',), []), (('confidence',), '0.5'), (('confidence',), True),
     (('identity',), []), (('identity', 'name'), 9), (('identity', 'peoplegator_id'), []),
     (('identity', 'other_ids'), []), (('identity', 'other_ids'), {'wikidata': 1}),
+    (('identity', 'description'), 1), (('identity', 'short_description'), ['Writer']),
 ])
 def test_invalid_page_identity_is_skipped_during_document_load(annotated_page, field_path, value, tmp_path, caplog):
     from lxml import etree

@@ -81,7 +81,7 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
     before = deepcopy(attached.face_metadata.to_dict())
     wrapper = first.text_entities[0].page_identity
     later = add_cluster(doc, name='private-later')
-    later_decision = decision('create', name=later.name,
+    later_decision = decision('create', name=later.identity.name,
                               short_description='Francouzský malíř.', description='Byl francouzským malířem.')
     error = ConnectionError('private-credential private-OCR private-caption private-response')
     engine.llm_prompter.side_effect = [decision('create'), later_decision]
@@ -111,7 +111,7 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
         assert engine.process_document(doc) is doc
     assert first.identity is person and person.peoplegator_id is None
     assert first.text_entities[0].page_identity is wrapper and wrapper.identity is person
-    assert first.text_entities[1].page_identity is None
+    assert first.text_entities[1].page_identity.identity.peoplegator_id is None
     assert attached.face_metadata.to_dict() == before
     assert later.identity.peoplegator_id == 'later'
     assert expected_stage + ' failed (' in caplog.text and expected_reason in caplog.text
@@ -131,7 +131,7 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
         assert '2 processed; 1 linked; 0 failed; 1 skipped' in caplog.text
     else:
         engine.db_api_service.create_entity.assert_called_once_with(
-            name=later.name, aliases=[], description='Byl francouzským malířem.',
+            name=later.identity.name, aliases=[], description='Byl francouzským malířem.',
             short_description='Francouzský malíř.')
 
 

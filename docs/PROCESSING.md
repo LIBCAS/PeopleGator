@@ -695,9 +695,10 @@ contains `(TextLine, start, end)` tuples with direct references to the original
 lines and half-open transcription offsets. A single-line mention has one tuple
 and a multiline mention has one tuple per original line interval. Synthetic
 separators have no span. Consumers use the original line for OCR and spatial
-association. `page_identity` is optional, and `identity_name`
-returns `None` for unresolved mentions. Canonical name and supporting description
-are stored separately as `proposed_name` and `description`.
+association. Each new detection gets a page identity with unique page-local
+tag and MODS IDs. Its person identity holds the canonical name and supporting
+description, with a null app ID. Imported occurrences can lack a page identity.
+`identity_name` reports the canonical name when present, including before app linking.
 
 Occurrences deduplicate by their ordered line references and offsets. Distinct
 positions remain distinct, including on lines with the same XML ID. The first
@@ -776,7 +777,8 @@ null. Each object in the `pages` array has the original `page_id` and
 has `"mentions": []`.
 
 Within each page, `name` and `context` are exact source evidence.
-`proposed_name` and `description` are nullable detection metadata. Each
+`proposed_name` and `description` report the canonical name and description
+from the occurrence's person identity when present. Each
 `source_spans` entry contains the original OCR `line_id` and half-open
 `start`/`end` transcription offsets. A line ID can be null or repeated.
 Synthetic newlines have no span. This output is for inspection.
@@ -862,7 +864,7 @@ supplies the generated request schema. The existing shared template validation
 and missing/unused key warnings apply to this engine too.
 
 Each **mention is one record**, because extraction does not retain a separate
-NER entity grouping. The canonical name is `proposed_name` when nonblank,
+NER entity grouping. The canonical name comes from the mention's person identity when nonblank,
 otherwise OCR `name`; its alias is the original OCR `name`. The reference fuzzy
 algorithm compares every canonical/alias pair using RapidFuzz
 `partial_token_sort_ratio` on NFKC/casefold/word-normalized comparison copies.
@@ -878,8 +880,8 @@ aliases without that evidence remain separate. Context does not establish a
 fuzzy edge: it is supplied for LLM disambiguation, including conflicting
 homonyms. Similarity alone never merges records.
 
-A singleton copies its original proposed/OCR name and description without an LLM
-call. For each multi-record group, the engine sends one Jinja2 data key:
+An unlinked singleton gets a consolidated identity with its canonical or OCR
+name and any description from the mention identity, without an LLM call. For each multi-record group, the engine sends one Jinja2 data key:
 `entities`, a UTF-8 JSON string of ordered records with `index` (one-based,
 restarted for each request), `name`, `aliases`, `description`, and OCR `context`.
 The `aliases` list contains the original OCR name when it differs exactly
@@ -896,7 +898,7 @@ The checked-in template renders the pre-serialized string directly, without
 canonical name or aliases, preferring a supplied normalized canonical proposal
 over a raw OCR alias when suitable. Language preferences only break ties among
 observed, reliably recognizable variants, and require no language labels.
-Generated descriptive facts come from member `description` fields. The template
+Generated descriptive facts come from the descriptions on member identities. The template
 uses OCR `context` for disambiguation only. A singleton
 in an LLM-proposed partition copies its description into both description fields
 (or null if absent). An isolated component bypasses the LLM, retaining its
@@ -930,10 +932,10 @@ list; no partial clustering is committed on failure. Diagnostics report only
 counts/failure types, never names, OCR, prompts or credentials.
 
 Existing clusters are protected as complete units, retaining their objects,
-membership, names, descriptions and identities. An unclustered mention with any
-`page_identity` is also protected, becoming a singleton with that existing
-identity (even when its app ID is null). Only unclustered mentions without page
-identity enter candidate grouping. Conflicting non-null app IDs within an
+membership and identities. An unclustered mention with a non-null app ID
+becomes a protected singleton using its existing identity. Other unclustered
+mentions enter candidate grouping, including those with an unlinked page
+identity. Conflicting non-null app IDs within an
 existing cluster, empty/overlapping/foreign membership or a mention object reused
 in input raise `ValueError` before processing, leaving annotations intact rather
 than guessing how to repair them. Distinct objects with equal OCR or reused
@@ -944,14 +946,12 @@ clusters first. Existing app-ID-based helper behavior is unchanged.
 
 Every source mention appears exactly once. New members retain input order and
 clusters sort by their earliest document/page/mention position; existing member
-order is preserved. `PeopleGatorTextEntityCluster.identity` now defaults to
-`None`, while old positional constructor usage still works. `name` is the
-consolidated proposal, `description` stores the long description (or short when
-long is null), and the new optional `short_description` preserves the concise
-version. Original OCR spellings, ordered `spans`, extraction metadata and
-`page_identity` are never rewritten or distributed. No fabricated
-app ID or provisional database identity is created. Aliases remain available
-through the original members.
+order is preserved. Newly resolved clusters hold a consolidated
+`PeopleGatorIdentity` with the chosen name, long description (or short when long
+is null), and optional short description. Its app ID is null until resolved.
+The members retain their original OCR spellings, ordered spans, wrappers and
+individual identities through clustering. Aliases remain available through the
+original members.
 
 This output is an in-memory handoff for face cooperation (described below) and
 shared identity linking (described below). No new ALTO/PAGE text serialization, database

@@ -136,8 +136,10 @@ def detection_result(document):
         mentions = []
         for mention in page.text_entities:
             sources = mention.validated_spans(page)
-            mentions.append({'name': mention.name, 'proposed_name': mention.proposed_name,
-                             'description': mention.description, 'context': mention.context,
+            identity = mention.page_identity.identity if mention.page_identity is not None else None
+            mentions.append({'name': mention.name, 'proposed_name': identity.name if identity is not None else None,
+                             'description': identity.description if identity is not None else None,
+                             'context': mention.context,
                              'source_spans': [dict(line_id=line.id, start=start, end=end)
                                               for line, start, end in sources]})
         pages.append({'page_id': page.id, 'mentions': mentions})

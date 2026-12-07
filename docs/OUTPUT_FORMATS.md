@@ -198,9 +198,10 @@ On import, the page identity object requires string `tag_id` and `mods_id`
 fields and a nested `identity` object. The optional `mods_uuid`,
 `record_identifier` and `creation_date_time` fields accept strings or null,
 `used_ai_models` accepts an object or null, and `confidence` accepts a number
-or null. The nested identity's optional `name` and `peoplegator_id` fields
-accept strings or null, and `other_ids` accepts an object of string values or
-null. Omitted and null optional fields use the existing model defaults.
+or null. The nested identity's optional `name`, `peoplegator_id`,
+`description` and `short_description` fields accept strings or null, and
+`other_ids` accepts an object of string values or null. Omitted descriptions
+load as `None` and are omitted when writing.
 A missing app ID stays missing. The identity IDs and occurrence ID serve
 different purposes.
 
@@ -229,7 +230,9 @@ different links.
         "identity": {
           "name": "Jan Novák",
           "peoplegator_id": "ed8bae46-adff-4c10-81d7-2b03c210cc3e",
-          "other_ids": {"wikidata": "Q1"}
+          "other_ids": {"wikidata": "Q1"},
+          "description": "Czech writer and journalist",
+          "short_description": "Writer"
         }
       }
     },
@@ -278,11 +281,10 @@ fragments, inconsistent fragment data or invalid identity field types cause
 a warning and omission of the entire occurrence. Other valid occurrences
 still load.
 
-PAGE carries the final annotation. Detection context, proposed
-names, descriptions and cluster details are available in full
-[processing checkpoints](CHECKPOINTS.md) when retained by the pipeline.
-Imported PAGE mentions start with empty detection context and unset proposal
-and description fields.
+PAGE carries the OCR name, source spans and any page identity for the
+occurrence. Canonical names and descriptions live in the nested person
+identity. Imported mentions have empty OCR context. OCR context and cluster
+membership are available in [processing checkpoints](CHECKPOINTS.md).
 
 The writer adds or replaces `text_entities` in the JSON object emitted by
 PERO OCR and removes that member when the line has no current mentions.
@@ -360,11 +362,10 @@ leaves stored entities and text mentions in place. See the
 ## In-memory text clusters
 
 `TEXT_ENTITY_CLUSTERING` populates `PeopleGatorDocument.text_entity_clusters`
-with original mention references, proposed names/descriptions and optional
-`short_description`. `identity=None` represents a group before app linking; no
-app ID or page identity is fabricated or propagated. This is an in-memory
-contract for clustering: this stage adds no ALTO/PAGE text-cluster serialization
-or app persistence. Member occurrences can later be written to PAGE XML or sent
+with original mention references and consolidated person identities that hold
+the chosen name and optional descriptions. Newly resolved clusters have a null
+app ID. Clustering leaves each member's page wrapper and person identity
+untouched. Cluster membership is an in-memory and checkpoint contract. Member occurrences can later be written to PAGE XML or sent
 through app export below. See
 [clustering configuration and safety](PROCESSING.md#document-text-entity-clustering-text_entity_clustering).
 

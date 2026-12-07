@@ -34,9 +34,11 @@ def engine(tmp_path):
 
 
 def mention(name='Karel Čapek', proposed=None, description='spisovatel', **options):
-    from people_gator.core.layout import PeopleGatorTextEntityMention
-    return PeopleGatorTextEntityMention(name, f'context: {name}', proposed_name=proposed,
-                                        description=description, **options)
+    from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorPageIdentity, PeopleGatorTextEntityMention
+    if 'page_identity' not in options:
+        options['page_identity'] = PeopleGatorPageIdentity(
+            'tag', 'mods', PeopleGatorIdentity(proposed, None, description=description))
+    return PeopleGatorTextEntityMention(name, f'context: {name}', **options)
 
 
 def document(*pages):
@@ -70,20 +72,18 @@ def test_empty_documents(engine, pages):
     e.llm_prompter.assert_not_called()
 
 
-def test_singleton_no_llm_and_compatible_model(engine):
-    from people_gator.core.layout import PeopleGatorTextEntityCluster, PeopleGatorIdentity
+def test_singleton_creates_consolidated_identity_without_llm(engine):
     m = mention('K. Čapek', 'Karel Čapek')
     doc, e = document([m]), engine()
     e.llm_prompter = Mock()
     e.process_document(doc)
     result = doc.text_entity_clusters[0]
-    assert (result.name, result.description, result.identity) == ('Karel Čapek', 'spisovatel', None)
     assert result.text_entities == [m]
-    assert result.short_description is None
-    assert 'identity_id=None' in repr(result)
-    identity = PeopleGatorIdentity('old', 'id')
-    legacy = PeopleGatorTextEntityCluster([m], identity, 'old', 'description')
-    assert legacy.identity is identity and legacy.description == 'description'
+    assert not {'name', 'description', 'short_description'} & vars(result).keys()
+    consolidated = result.identity
+    assert consolidated is not m.page_identity.identity
+    assert (consolidated.name, consolidated.description) == ('Karel Čapek', 'spisovatel')
+    assert consolidated.peoplegator_id is consolidated.short_description is None
     e.llm_prompter.assert_not_called()
 
 
@@ -143,7 +143,7 @@ def test_reference_weight_formula_and_threshold_connectivity(engine):
     a, b = mention('K. Čapek', 'Karel Čapek'), mention('Kare1 Čapek', 'Čapek Karel')
     for aggregation in ['max', 'mean', 'min']:
         e = engine(SIMILARITY_AGGREGATION=aggregation)
-        left, right = [a.proposed_name, a.name], [b.proposed_name, b.name]
+        left, right = [a.page_identity.identity.name, a.name], [b.page_identity.identity.name, b.name]
         weights = [.7, .3]
         scores = [partial_token_sort_ratio(_normalized_name(x), _normalized_name(y)) *
                   (weights[i] + weights[j]) / 1.4
@@ -162,22 +162,26 @@ def test_cross_page_partition_evidence_and_reruns(engine):
     doc, e = document([a], [], [b, c]), engine()
     e.llm_prompter = Mock(return_value=TextEntityClusteringResult.model_validate(
         {'clusters': [cluster([2, 1], long_description='spisovatel a dramatik')]}))
+    wrappers = [m.page_identity for m in (a, b, c)]
+    original_identities = [wrapper.identity for wrapper in wrappers]
     assert e.process_document(doc) is doc
     assert membership(doc) == [[a, b], [c]]
     result = doc.text_entity_clusters[0]
-    assert result.identity is None and result.short_description == 'spisovatel'
-    assert result.description == 'spisovatel a dramatik'
+    assert result.identity.peoplegator_id is None and result.identity.short_description == 'spisovatel'
+    assert result.identity.description == 'spisovatel a dramatik'
     evidence = json.loads(e.llm_prompter.call_args.args[0]['entities'])
     assert evidence == [
-        dict(index=1, name='Karel Čapek', aliases=['K. Čapek'], description=a.description, context=a.context),
-        dict(index=2, name='Karel Čapek', aliases=[], description=b.description, context=b.context),
+        dict(index=1, name='Karel Čapek', aliases=['K. Čapek'], description=a.page_identity.identity.description, context=a.context),
+        dict(index=2, name='Karel Čapek', aliases=[], description=b.page_identity.identity.description, context=b.context),
     ]
     assert e.llm_prompter.call_args.kwargs['response_model'] is TextEntityClusteringResult
     previous = doc.text_entity_clusters[:]
     e.process_document(doc)
     assert doc.text_entity_clusters == previous
     assert e.llm_prompter.call_count == 1
-    assert a.page_identity is b.page_identity is c.page_identity is None
+    for member, wrapper, identity in zip((a, b, c), wrappers, original_identities, strict=True):
+        assert member.page_identity is wrapper and wrapper.identity is identity
+    assert all(result.identity is not identity for identity in original_identities)
     assert_partition(doc)
     new = mention('Karel')
     doc.page_layouts[0].text_entities.append(new)
@@ -217,7 +221,7 @@ def test_invalid_partitions_fallback_atomically_to_singletons(engine, payload, c
     e.llm_prompter = Mock(return_value=payload)
     e.process_document(doc)
     assert membership(doc) == [[a], [b]]
-    assert all(c.identity is None and c.description == 'spisovatel' for c in doc.text_entity_clusters)
+    assert all(c.identity.peoplegator_id is None and c.identity.description == 'spisovatel' for c in doc.text_entity_clusters)
     assert 'singletons' in caplog.text
     assert 'Karel' not in caplog.text
     assert_partition(doc)
@@ -228,16 +232,16 @@ def test_name_must_be_supported_by_its_own_members(engine):
     doc, e = document([a, b]), engine()
     e.llm_prompter = Mock(return_value={'clusters': [cluster([1], name=b.name), cluster([2], name=a.name)]})
     e.process_document(doc)
-    assert [c.name for c in doc.text_entity_clusters] == [a.name, b.name]
+    assert [c.identity.name for c in doc.text_entity_clusters] == [a.name, b.name]
 
 
 @pytest.mark.parametrize('failure', [None, RuntimeError('private OCR'), OSError('private key')])
 def test_transport_failure_no_partial_commit(engine, failure, caplog):
-    from people_gator.core.layout import PeopleGatorTextEntityCluster
+    from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorTextEntityCluster
     original = mention('Manual')
     a, b, c, d = mention(), mention(), mention('Ada Lovelace'), mention('Ada Lovelace')
     doc, e = document([original, a, b], [c, d]), engine()
-    protected = PeopleGatorTextEntityCluster([original], name='Manual')
+    protected = PeopleGatorTextEntityCluster([original], PeopleGatorIdentity('Manual', None))
     doc.text_entity_clusters = [protected]
     original_list = doc.text_entity_clusters
     before = [mention_fields(m) for m in [original, a, b, c, d]]
@@ -258,13 +262,16 @@ def test_linked_manual_and_existing_cluster_protection(engine):
     for m, identity in zip([a, b, c], ids):
         m.page_identity = PeopleGatorPageIdentity('tag', 'mods', identity)
     doc, e = document([a, b], [c, d]), engine()
-    old = PeopleGatorTextEntityCluster([d], name='manual cluster', description='protected')
+    old = PeopleGatorTextEntityCluster([d], PeopleGatorIdentity('manual cluster', None, description='protected'))
     doc.text_entity_clusters = [old]
     before = [m.page_identity for m in [a, b, c, d]]
     e.llm_prompter = Mock()
     e.process_document(doc)
     assert membership(doc) == [[a], [b], [c], [d]]
-    assert [cluster.identity for cluster in doc.text_entity_clusters[:3]] == ids
+    assert [cluster.identity for cluster in doc.text_entity_clusters[:2]] == ids[:2]
+    assert doc.text_entity_clusters[2].identity is not ids[2]
+    assert doc.text_entity_clusters[2].identity.name == ids[2].name
+    assert doc.text_entity_clusters[2].identity.peoplegator_id is None
     assert doc.text_entity_clusters[-1] is old
     assert [m.page_identity for m in [a, b, c, d]] == before
     e.process_document(doc)
@@ -479,13 +486,13 @@ def test_boolean_numeric_strings_rejected_through_config_section(engine, key):
 
 @pytest.mark.parametrize('text', ['', json.dumps({'clusters': [cluster([1, 2], name='Ada Lovelace')]})])
 def test_failed_response_on_later_group_preserves_original_cluster_list(engine, monkeypatch, caplog, text):
-    from people_gator.core.layout import PeopleGatorTextEntityCluster
+    from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorTextEntityCluster
     from people_gator.engines import llm
     e = engine()
     manual = mention('Manual')
     mentions = [manual, mention(), mention(), mention('Ada Lovelace'), mention('Ada Lovelace')]
     doc = document(mentions[:3], mentions[3:])
-    protected = PeopleGatorTextEntityCluster([manual], name='protected')
+    protected = PeopleGatorTextEntityCluster([manual], PeopleGatorIdentity('protected', None))
     doc.text_entity_clusters = [protected]
     original = doc.text_entity_clusters
     before = [mention_fields(m) for m in mentions]

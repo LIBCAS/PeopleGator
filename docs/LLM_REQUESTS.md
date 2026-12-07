@@ -29,7 +29,8 @@ nonblank chunk.
 | `entities[].mentions` | array | Original occurrences, each with a verbatim `name` and contiguous `context` string. |
 
 The engine locates returned strings in the original chunk and maps them to
-OCR lines with internal offsets. The request has no images.
+OCR lines with internal offsets. The canonical name and description populate the
+accepted occurrence's person identity. The request has no images.
 
 ## TEXT_ENTITY_CLUSTERING
 
@@ -46,9 +47,9 @@ handled locally.
 | Field | Type | Description |
 | --- | --- | --- |
 | `index` | integer | One-based request-local mention identifier. |
-| `name` | string | Canonical proposed name, or the OCR name when no proposal is available. |
+| `name` | string | Canonical name from the mention identity, or the OCR name when no proposal is available. |
 | `aliases` | array of strings | Verbatim OCR name when it differs exactly from `name`. Otherwise empty. |
-| `description` | string or null | Description from detection. Supplies facts for the response. |
+| `description` | string or null | Description from the mention identity. Supplies facts for the response. |
 | `context` | string | OCR context used to disambiguate mentions. |
 
 The response contains a `clusters` array. Each cluster supplies a `name`
@@ -116,8 +117,8 @@ The engine matches results to faces using both the ID and coordinates.
 | Field | Type | Description |
 | --- | --- | --- |
 | `name`, `context` | strings | Exact OCR name and surrounding occurrence text. |
-| `proposed_name`, `description` | strings or null | Canonical name and identifying facts from detection. |
-| `cluster` | optional object | Owning provisional cluster with `name`, `short_description` and `description` (strings or null) and `provisional` (literal `true`). |
+| `proposed_name`, `description` | strings or null | Canonical name and identifying facts from the mention identity, if present. |
+| `cluster` | optional object | Owning provisional cluster identity with `name`, `short_description` and `description` (strings or null) and `provisional` (literal `true`). |
 
 Each occurrence belongs to one rendered entity collection. The surrounding
 collection uses positive-area intersection of any original mention line with
@@ -144,7 +145,7 @@ identity.
 | --- | --- | --- |
 | `context.aliases`, `context.captions` | arrays of strings | Other source names and captions from original source regions. |
 | `context.short_description`, `context.description` | strings | Main short and long source descriptions. Empty when unavailable. |
-| `context.descriptions` | array of strings | Distinct description strings from source clusters and mentions. |
+| `context.descriptions` | array of strings | Distinct description strings from consolidated cluster identities and individual mention identities. |
 | `context.sources` | array of objects | Ordered text-occurrence records with `name`, `context`, nullable `proposed_name` and `description`, and a provisional `cluster` summary as above. |
 | `entities[].item_id` | integer | Zero-based request-local candidate identifier. |
 | `entities[].entity_type`, `entities[].name` | strings | App candidate type and exact name. Selection requires type `person`. |

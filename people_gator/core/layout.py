@@ -60,19 +60,24 @@ class Position:
 
 
 class PeopleGatorIdentity:
-    """A proposed person name, optional app ID, and external authority IDs."""
+    """Canonical person information and optional app and authority identifiers."""
 
-    def __init__(self, name: str|None, peoplegator_id: str|None, other_ids: dict[str, str]|None = None):
-        """Store a proposed name and optional app/external identifiers.
+    def __init__(self, name: str|None, peoplegator_id: str|None, other_ids: dict[str, str]|None = None,
+                 *, description: str | None = None, short_description: str | None = None):
+        """Store canonical person information and optional app/external identifiers.
 
         Args:
             name: Proposed person name, or None when unknown.
             peoplegator_id: App person identifier, or None when unresolved.
             other_ids: External authority-to-identifier mapping, or None.
+            description: Optional detailed person description.
+            short_description: Optional concise person description.
         """
         self.name: str|None = name
         self.peoplegator_id: str|None = peoplegator_id
         self.other_ids: dict[str, str]|None = other_ids
+        self.description = description
+        self.short_description = short_description
 
     def __repr__(self):
         """Return a diagnostic representation of the stored fields.
@@ -93,11 +98,16 @@ class PeopleGatorIdentity:
 
     def to_dict(self):
         """Return a serializable mapping of the stored fields."""
-        return {
+        data = {
             "name": self.name,
             "peoplegator_id": self.peoplegator_id,
-            "other_ids": self.other_ids
+            "other_ids": self.other_ids,
         }
+        if self.description is not None:
+            data["description"] = self.description
+        if self.short_description is not None:
+            data["short_description"] = self.short_description
+        return data
 
     @classmethod
     def from_dict(cls, data: dict):
@@ -110,7 +120,8 @@ class PeopleGatorIdentity:
         peoplegator_id: str|None = data.get("peoplegator_id")
         other_ids: dict[str, str]|None = data.get("other_ids")
 
-        return cls(name=name, peoplegator_id=peoplegator_id, other_ids=other_ids)
+        return cls(name=name, peoplegator_id=peoplegator_id, other_ids=other_ids,
+                   description=data.get("description"), short_description=data.get("short_description"))
     
     @staticmethod
     def _add_name_element(mods, mods_namespace, name: str|None, peoplegator_id: str|None, other_ids: dict[str, str]|None = None):
@@ -811,25 +822,19 @@ class PeopleGatorTextEntityMention:
                  name: str,
                  context: str,
                  spans: Iterable[tuple[TextLine, int, int]] | None = None,
-                 page_identity: PeopleGatorPageIdentity | None = None,
-                 proposed_name: str | None = None,
-                 description: str | None = None):
-        """Initialize an OCR mention and its optional identity and detection metadata.
+                 page_identity: PeopleGatorPageIdentity | None = None):
+        """Initialize an OCR mention with its original evidence and optional identity.
 
         Args:
             name: Original OCR name of the person in this occurrence.
             context: Original surrounding OCR text.
             spans: Ordered original lines with inclusive start and exclusive end offsets.
-            page_identity: Optional page-local metadata for a linked identity.
-            proposed_name: Optional canonical detection name, separate from OCR.
-            description: Optional detection context in the source language.
+            page_identity: Optional page-local wrapper for the person identity.
         """
         self.name = name
         self.context = context
         self.spans: list[tuple[TextLine, int, int]] = list(spans) if spans is not None else []
         self.page_identity = page_identity
-        self.proposed_name = proposed_name
-        self.description = description
 
     def validated_spans(self, page):
         """Return validated original OCR spans for this occurrence.
@@ -859,11 +864,17 @@ class PeopleGatorTextEntityMention:
         Args:
             cluster: Optional owning cluster whose provisional metadata is included.
         """
+        identity = self.page_identity.identity if self.page_identity is not None else None
         record = dict(name=self.name, context=self.context,
-                      proposed_name=self.proposed_name, description=self.description)
+                      proposed_name=identity.name if identity is not None else None,
+                      description=identity.description if identity is not None else None)
         if cluster is not None:
-            record['cluster'] = dict(name=cluster.name, short_description=cluster.short_description,
-                                     description=cluster.description, provisional=True)
+            consolidated = cluster.identity
+            record['cluster'] = dict(
+                name=consolidated.name if consolidated is not None else None,
+                short_description=consolidated.short_description if consolidated is not None else None,
+                description=consolidated.description if consolidated is not None else None,
+                provisional=True)
         return record
 
     @property
@@ -996,28 +1007,19 @@ class PeopleGatorPageLayout(AnnoPagePageLayout):
 
 
 class PeopleGatorTextEntityCluster:
-    """Document-wide mention group with a proposed name and optional app identity."""
+    """Document-wide group of original mentions and their consolidated identity."""
 
     def __init__(self,
                  text_entities: list[PeopleGatorTextEntityMention],
-                 identity: PeopleGatorIdentity | None = None,
-                 name: str|None = None,
-                 description: str|None = None,
-                 short_description: str|None = None):
+                 identity: PeopleGatorIdentity | None = None):
         """Initialize PeopleGatorTextEntityCluster from the supplied settings and data.
 
         Args:
             text_entities: Text mentions belonging to this identity cluster.
-            identity: Optional shared app identity; None before linking.
-            name: Proposed person name, or None when unknown.
-            description: Optional long person or cluster description.
-            short_description: Optional concise evidence-based description.
+            identity: Consolidated person identity, which can be unlinked or absent.
         """
         self.text_entities: list[PeopleGatorTextEntityMention] = text_entities
         self.identity: PeopleGatorIdentity | None = identity
-        self.name: str|None = name
-        self.description: str|None = description
-        self.short_description: str|None = short_description
 
     def __repr__(self):
         """Return a diagnostic representation of the stored fields.
@@ -1025,7 +1027,7 @@ class PeopleGatorTextEntityCluster:
         Returns:
             A diagnostic string; it may contain document or person data.
         """
-        return f"PeopleGatorTextEntityCluster(name={self.name}, identity_id={self.identity.peoplegator_id if self.identity else None}, num_entities={len(self.text_entities)})"
+        return f"PeopleGatorTextEntityCluster(identity={self.identity!r}, num_entities={len(self.text_entities)})"
 
 
 class PageOrderError(ValueError):
@@ -1678,7 +1680,7 @@ def pagexml_validate_mention_identity(data):
     identity = data["identity"]
     if not isinstance(identity, dict):
         raise ValueError("Invalid PAGE mention nested identity")
-    for field in ("name", "peoplegator_id"):
+    for field in ("name", "peoplegator_id", "description", "short_description"):
         if not isinstance(identity.get(field), (str, type(None))):
             raise ValueError("Invalid PAGE mention nested identity field")
     other_ids = identity.get("other_ids")
