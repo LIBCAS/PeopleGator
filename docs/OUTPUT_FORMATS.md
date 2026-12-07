@@ -69,6 +69,11 @@ PeopleGator enriches document layouts with face regions, person identities, faci
         <mods:mods xmlns:mods="http://www.loc.gov/mods/v3" ID="MODS_PERSON_0001">
           <mods:name type="personal" authority="peoplegator">
             <mods:namePart>Karel Čapek</mods:namePart>
+            <mods:namePart type="given">Karel</mods:namePart>
+            <mods:namePart type="family">Čapek</mods:namePart>
+            <mods:namePart type="date">1890-1938</mods:namePart>
+            <mods:namePart type="birth-date">1890-01-09</mods:namePart>
+            <mods:namePart type="death-date">1938-12</mods:namePart>
             <mods:nameIdentifier type="peoplegator">uuid:ed8bae46-adff-4c10-81d7-2b03c210cc3e</mods:nameIdentifier>
             <mods:nameIdentifier type="wikidata_id">Q155855</mods:nameIdentifier>
             <mods:nameIdentifier type="nlcr_authority_id">jk01021023</mods:nameIdentifier>
@@ -112,6 +117,13 @@ PeopleGator enriches document layouts with face regions, person identities, faci
 **Code comparison:** The face block references only `face_001` in `TAGREFS`; the person is linked through `mods:relatedItem IDREF="MODS_PERSON_0001"`. The face MODS ID uses the `MODS_FACE` prefix. The bounding box, metadata extent, and all five landmarks now share the same page-image coordinates. The example has the ALTO namespace, the `pg` namespace, and matching closing elements.
 
 The source photograph is supplied by the document/AnnoPage layout. The writer also adds processing records and generated MODS metadata; the example concentrates on the face and identity information.
+
+The untyped MODS `namePart` carries the canonical name. The `given`, `middle`
+and `family` parts carry `first_name`, `middle_names` and `surname` separately.
+The `birth-date` and `death-date` parts retain the stored date precision.
+Unknown parts are omitted. During export, the years form the `date` part as
+`birth year-death year`, `birth year-` or `-death year` according to the
+available dates. With both dates unknown, the writer omits the `date` part.
 
 ## PAGE XML
 
@@ -164,6 +176,10 @@ The source photograph is supplied by the document/AnnoPage layout. The writer al
             "confidence": null,
             "identity": {
               "name": "Karel Čapek",
+              "first_name": "Karel",
+              "surname": "Čapek",
+              "birth_date": "1890-01-09",
+              "death_date": "1938-12",
               "peoplegator_id": "ed8bae46-adff-4c10-81d7-2b03c210cc3e",
               "other_ids": {"wikidata_id": "Q155855", "nlcr_authority_id": "jk01021023"}
             }
@@ -178,6 +194,13 @@ The source photograph is supplied by the document/AnnoPage layout. The writer al
 ```
 
 The JSON is formatted across lines and enclosed in single-quoted XML attribute delimiters for readability. The writer serializes it with `json.dumps` and escapes the quotes in the resulting XML. The field names and nested objects come from `PeopleGatorFaceMetadata.to_dict()` and `PeopleGatorPageIdentity.to_dict()`. The optional `type` attribute is emitted when a face region has `region_type`.
+
+Faces and text mentions use the same `page_identity.identity` snapshot.
+Its optional `first_name`, `middle_names`, `surname`, `birth_date` and
+`death_date` fields accept strings or null. Life dates use `YYYY-MM-DD`,
+`YYYY-MM` or `YYYY` and retain their precision. Unknown or unparseable dates
+are represented by `None` on the identity. Missing fields load as `None`
+and fields with that value are omitted on write.
 
 ### PAGE text mentions
 
@@ -200,8 +223,9 @@ fields and a nested `identity` object. The optional `mods_uuid`,
 `record_identifier` and `creation_date_time` fields accept strings or null,
 `used_ai_models` accepts an object or null, and `confidence` accepts a number
 or null. The nested identity's optional `name`, `peoplegator_id`,
-`description` and `short_description` fields accept strings or null, and
-`other_ids` accepts an object of string values or null. Authority keys keep their
+`description` and `short_description` fields accept strings or null, as do
+the parsed name and life date fields described above. The `other_ids` field
+accepts an object of string values or null. Authority keys keep their
 full field names, including `wikidata_id` and `nlcr_authority_id`. MODS uses
 these keys as the `type` of each `nameIdentifier`. Omitted descriptions
 load as `None` and are omitted when writing.
@@ -285,9 +309,9 @@ a warning and omission of the entire occurrence. Other valid occurrences
 still load.
 
 PAGE carries the OCR name, source spans and any page identity for the
-occurrence. Canonical names and descriptions live in the nested person
-identity, including when its app ID is null. Imported mentions have empty OCR
-context. OCR context and cluster membership are available in
+occurrence. Canonical names, parsed names, life dates and descriptions live
+in the nested person identity, including when its app ID is null. Imported
+mentions have empty OCR context. OCR context and cluster membership are available in
 [processing checkpoints](CHECKPOINTS.md). After loading all pages, PeopleGator
 rebuilds linked clusters by app ID. Consistent occurrence snapshots share an
 existing identity; inconsistent snapshots remain on their original wrappers

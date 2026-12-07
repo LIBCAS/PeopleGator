@@ -63,7 +63,9 @@ class PeopleGatorIdentity:
     """Canonical person information and optional app and authority identifiers."""
 
     def __init__(self, name: str|None, peoplegator_id: str|None, other_ids: dict[str, str]|None = None,
-                 *, description: str | None = None, short_description: str | None = None):
+                 *, description: str | None = None, short_description: str | None = None,
+                 first_name: str | None = None, middle_names: str | None = None, surname: str | None = None,
+                 birth_date: str | None = None, death_date: str | None = None):
         """Store canonical person information and optional app/external identifiers.
 
         Args:
@@ -72,12 +74,22 @@ class PeopleGatorIdentity:
             other_ids: External authority-to-identifier mapping, or None.
             description: Optional detailed person description.
             short_description: Optional concise person description.
+            first_name: Parsed first name, or None when unknown.
+            middle_names: Parsed middle names, or None when unknown.
+            surname: Parsed surname, or None when unknown.
+            birth_date: Birth date in YYYY-MM-DD, YYYY-MM or YYYY form, or None.
+            death_date: Death date in YYYY-MM-DD, YYYY-MM or YYYY form, or None.
         """
         self.name: str|None = name
         self.peoplegator_id: str|None = peoplegator_id
         self.other_ids: dict[str, str]|None = other_ids
         self.description = description
         self.short_description = short_description
+        self.first_name = first_name
+        self.middle_names = middle_names
+        self.surname = surname
+        self.birth_date = birth_date
+        self.death_date = death_date
 
     def __repr__(self):
         """Return a diagnostic representation of the stored fields.
@@ -133,13 +145,48 @@ class PeopleGatorIdentity:
         self.other_ids = source.other_ids.copy() if source.other_ids is not None else None
 
     def to_altoxml(self, mods, mods_namespace):
-        """Append the personal name and authority IDs to a MODS element.
+        """Append the personal name, life dates and authority IDs to a MODS element.
 
         Args:
             mods: Parent MODS XML element.
             mods_namespace: MODS namespace URI.
         """
-        self._add_name_element(mods, mods_namespace, self.name, self.peoplegator_id, self.other_ids)    
+        name_element = ET.SubElement(mods, f"{{{mods_namespace}}}name")
+        name_element.attrib["type"] = "personal"
+        name_element.attrib["authority"] = "peoplegator"
+
+        if self.name:
+            name_part = ET.SubElement(name_element, f"{{{mods_namespace}}}namePart")
+            name_part.text = self.name
+
+        life_years = None
+        if self.birth_date is not None or self.death_date is not None:
+            birth_year = self.birth_date[:4] if self.birth_date is not None else ""
+            death_year = self.death_date[:4] if self.death_date is not None else ""
+            life_years = f"{birth_year}-{death_year}"
+
+        for part_type, value in (
+            ("given", self.first_name),
+            ("middle", self.middle_names),
+            ("family", self.surname),
+            ("date", life_years),
+            ("birth-date", self.birth_date),
+            ("death-date", self.death_date),
+        ):
+            if value is not None:
+                name_part = ET.SubElement(name_element, f"{{{mods_namespace}}}namePart", type=part_type)
+                name_part.text = value
+
+        if self.peoplegator_id:
+            name_identifier_peoplegator = ET.SubElement(name_element, f"{{{mods_namespace}}}nameIdentifier")
+            name_identifier_peoplegator.attrib["type"] = "peoplegator"
+            name_identifier_peoplegator.text = f"uuid:{self.peoplegator_id}"
+
+        if self.other_ids:
+            for id_type, id_value in self.other_ids.items():
+                name_identifier_other = ET.SubElement(name_element, f"{{{mods_namespace}}}nameIdentifier")
+                name_identifier_other.attrib["type"] = id_type
+                name_identifier_other.text = id_value
 
     def to_dict(self):
         """Return a serializable mapping of the stored fields."""
@@ -152,6 +199,16 @@ class PeopleGatorIdentity:
             data["description"] = self.description
         if self.short_description is not None:
             data["short_description"] = self.short_description
+        if self.first_name is not None:
+            data["first_name"] = self.first_name
+        if self.middle_names is not None:
+            data["middle_names"] = self.middle_names
+        if self.surname is not None:
+            data["surname"] = self.surname
+        if self.birth_date is not None:
+            data["birth_date"] = self.birth_date
+        if self.death_date is not None:
+            data["death_date"] = self.death_date
         return data
 
     @classmethod
@@ -166,37 +223,10 @@ class PeopleGatorIdentity:
         other_ids: dict[str, str]|None = data.get("other_ids")
 
         return cls(name=name, peoplegator_id=peoplegator_id, other_ids=other_ids,
-                   description=data.get("description"), short_description=data.get("short_description"))
-    
-    @staticmethod
-    def _add_name_element(mods, mods_namespace, name: str|None, peoplegator_id: str|None, other_ids: dict[str, str]|None = None):
-        """Append a personal MODS name and available authority identifiers.
-
-        Args:
-            mods: Parent MODS XML element.
-            mods_namespace: MODS namespace URI.
-            name: Proposed person name, or None when unknown.
-            peoplegator_id: App person identifier, or None when unresolved.
-            other_ids: External authority-to-identifier mapping, or None.
-        """
-        name_element = ET.SubElement(mods, f"{{{mods_namespace}}}name")
-        name_element.attrib["type"] = "personal"
-        name_element.attrib["authority"] = "peoplegator"
-
-        if name:
-            name_part = ET.SubElement(name_element, f"{{{mods_namespace}}}namePart")
-            name_part.text = name
-
-        if peoplegator_id:
-            name_identifier_peoplegator = ET.SubElement(name_element, f"{{{mods_namespace}}}nameIdentifier")
-            name_identifier_peoplegator.attrib["type"] = "peoplegator"
-            name_identifier_peoplegator.text = f"uuid:{peoplegator_id}"
-
-        if other_ids:
-            for id_type, id_value in other_ids.items():
-                name_identifier_other = ET.SubElement(name_element, f"{{{mods_namespace}}}nameIdentifier")
-                name_identifier_other.attrib["type"] = id_type
-                name_identifier_other.text = id_value
+                   description=data.get("description"), short_description=data.get("short_description"),
+                   first_name=data.get("first_name"), middle_names=data.get("middle_names"),
+                   surname=data.get("surname"), birth_date=data.get("birth_date"),
+                   death_date=data.get("death_date"))
 
 
 class PeopleGatorPageIdentity(AnnoPageBaseMetadata):
@@ -1826,7 +1856,8 @@ def pagexml_validate_mention_identity(data):
     identity = data["identity"]
     if not isinstance(identity, dict):
         raise ValueError("Invalid PAGE mention nested identity")
-    for field in ("name", "peoplegator_id", "description", "short_description"):
+    for field in ("name", "peoplegator_id", "description", "short_description",
+                  "first_name", "middle_names", "surname", "birth_date", "death_date"):
         if not isinstance(identity.get(field), (str, type(None))):
             raise ValueError("Invalid PAGE mention nested identity field")
     other_ids = identity.get("other_ids")

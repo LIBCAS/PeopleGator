@@ -124,7 +124,7 @@ flowchart TD
 | Text mention | Verbatim OCR name and context, ordered original line spans, optional page identity |
 | Text cluster | Original mention references and consolidated identity |
 | Page identity | Page-local XML identifiers, provenance and a person identity reference |
-| Person identity | Canonical name, optional descriptions, optional app entity ID and external authority identifiers |
+| Person identity | Canonical name, optional parsed names, life dates and descriptions, optional app entity ID and external authority identifiers |
 
 
 ## Original object references
