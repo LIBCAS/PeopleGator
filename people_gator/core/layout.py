@@ -96,6 +96,31 @@ class PeopleGatorIdentity:
         return (self.name == other.name and self.description == other.description
                 and self.short_description == other.short_description and self.other_ids == other.other_ids)
 
+    @staticmethod
+    def reconcile_authority_ids(identities, confirmed=None):
+        """Combine authority values while protecting entries the app has not confirmed.
+
+        Args:
+            identities: Original person identities supplying local authority values.
+            confirmed: App authority fields present in the response. A null clears that field.
+
+        Returns:
+            The reconciled authority dictionary or None when no values remain.
+
+        Raises:
+            ValueError: Two local values disagree for a field the app has not confirmed.
+        """
+        confirmed = confirmed if confirmed is not None else {}
+        result = {key: value for key, value in confirmed.items() if value is not None}
+        for identity in identities:
+            for key, value in (identity.other_ids or {}).items():
+                if key in confirmed:
+                    continue
+                if key in result and result[key] != value:
+                    raise ValueError("Conflicting local authority IDs")
+                result[key] = value
+        return result or None
+
     def update_person_fields(self, source):
         """Apply another snapshot's person fields to this identity object.
 
@@ -802,14 +827,13 @@ class PeopleGatorFaceRegionLayout(RegionLayout):
 
         source_region = find_source_region_by_bounding_box(page_layout, (x, y, x + width, y + height))
 
-        identity_name = None
-        peoplegator_id = None
-
+        identity = PeopleGatorIdentity(None, None)
         if db_entity is not None:
-            identity_name = db_entity.get("name")
-            peoplegator_id = db_entity.get("entity_id")
-
-        identity = PeopleGatorIdentity(name=identity_name, peoplegator_id=peoplegator_id)
+            authority_ids = {key: db_entity[key] for key in ("wikidata_id", "nlcr_authority_id")
+                             if db_entity.get(key) is not None}
+            identity = PeopleGatorIdentity(
+                db_entity.get("name"), db_entity.get("entity_id"), authority_ids or None,
+                description=db_entity.get("description"), short_description=db_entity.get("short_description"))
 
         person_region_id = get_next_region_id(page_layout, prefix="person")
         page_identity = PeopleGatorPageIdentity(tag_id=person_region_id,
@@ -1041,11 +1065,14 @@ class PeopleGatorTextEntityCluster:
         self.text_entities: list[PeopleGatorTextEntityMention] = text_entities
         self.identity: PeopleGatorIdentity | None = identity
 
+    def member_identities(self):
+        """Return the existing person identities of the original members."""
+        return [mention.page_identity.identity for mention in self.text_entities
+                if mention.page_identity is not None and mention.page_identity.identity is not None]
+
     def linked_member_identities(self):
         """Return the existing linked person identities of the cluster's members."""
-        return [mention.page_identity.identity for mention in self.text_entities
-                if mention.page_identity is not None and mention.page_identity.identity is not None
-                and mention.page_identity.identity.peoplegator_id is not None]
+        return [identity for identity in self.member_identities() if identity.peoplegator_id is not None]
 
     def __repr__(self):
         """Return a diagnostic representation of the stored fields.
@@ -1475,28 +1502,37 @@ class PeopleGatorDocument:
 
         Distinct linked IDs are protected. Unconfirmed cluster data cannot
         overwrite a different linked snapshot even when the IDs agree.
+
+        Returns:
+            Whether every requested cluster was distributed.
         """
+        distributed = True
         pages = {id(m): page for page in self.page_layouts for m in page.text_entities}
         for cluster in self.text_entity_clusters if clusters is None else clusters:
             identity = cluster.identity
             if identity is None or identity.peoplegator_id is None:
+                distributed = False
                 continue
             linked = cluster.linked_member_identities()
             if any(person.peoplegator_id != identity.peoplegator_id for person in linked):
                 logger.warning('Text cluster has conflicting protected IDs; distribution skipped')
+                distributed = False
                 continue
             if not confirmed and any(not identity.has_same_person_fields(person) for person in linked):
                 logger.warning('Text cluster has inconsistent linked snapshots; distribution skipped')
+                distributed = False
                 continue
             for mention in cluster.text_entities:
                 if mention.page_identity is None:
                     page = pages.get(id(mention))
                     if page is None:
+                        distributed = False
                         continue
                     tag_id, mods_id = new_text_identity_ids(page)
                     mention.page_identity = PeopleGatorPageIdentity(tag_id, mods_id, identity)
                 else:
                     mention.page_identity.identity = identity
+        return distributed
 
 
 def new_text_identity_ids(page):

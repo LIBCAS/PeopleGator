@@ -92,7 +92,7 @@ def test_singleton_retains_person_descriptions_and_authority(engine):
     wrapper = member.page_identity
     original = wrapper.identity
     original.short_description = 'Writer'
-    original.other_ids = {'wikidata': 'Q155855'}
+    original.other_ids = {'wikidata_id': 'Q155855'}
     before = original.to_dict()
     doc, e = document([member]), engine()
     e.llm_prompter = Mock()

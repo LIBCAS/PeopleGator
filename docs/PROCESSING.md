@@ -1211,10 +1211,20 @@ links and snapshots. XML readers and writers use locally available data.
 An existing linked occurrence remains eligible for app export if its refresh
 fails.
 
-For a new match, confirmed person fields come from the entity response. If the
-description PATCH fails, a successful selection retains its association and
-uses the previously confirmed record. Replay of a completed text create can
-retrieve its person fields without repeating the POST.
+For a new match, the engine reconciles the confirmed person fields before
+distributing the consolidated identity. If the description PATCH fails, a
+successful selection can still link using the previously confirmed record.
+A face that already shares the consolidated identity sees the same confirmed
+values through that original object.
+
+The app response is authoritative for `wikidata_id` and `nlcr_authority_id`.
+A confirmed null clears that field. Missing response fields do not clear local
+values. Other authority IDs retain their original keys and are carried forward
+when their values agree wherever supplied. Conflicting values for an authority
+the app cannot confirm defer refresh or local distribution and preserve the
+snapshots. Matching counts deferred applications as skipped. A completed
+creation receipt can retrieve the app person and retry local distribution
+without repeating the POST.
 
 Successful units apply immediately. A recoverable candidate search/details,
 LLM request/decision or entity-create failure logs an error, leaves that unit's

@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 from requests.exceptions import RequestException
 
 from people_gator.core.checkpoints import load_checkpoint, save_checkpoint
-from people_gator.core.layout import PeopleGatorDocument, PeopleGatorFaceRegionLayout
+from people_gator.core.layout import PeopleGatorDocument, PeopleGatorFaceRegionLayout, PeopleGatorIdentity
 from people_gator.engines import (
     EntityMatchingEngine, FaceDetectionYoloEngine, FaceEmbeddingEngine,
     LLMBatchFaceAssignmentEngine, LLMFaceAssignmentEngine,
@@ -194,38 +194,32 @@ def refresh_linked_text_identities(document: PeopleGatorDocument, db_api_service
             continue
         groups.setdefault(entity_id, []).append(cluster)
 
-    if not groups:
-        return
-    face_identities = {face.face_metadata.page_identity.identity for face in document.faces
-                       if face.face_metadata is not None and face.face_metadata.page_identity is not None}
     for entity_id, clusters in groups.items():
         try:
             person = AppPersonResponse.model_validate(db_api_service.get_entity_info(entity_id))
             if person.entity_id != entity_id:
                 raise ValueError("Entity detail returned a different app ID")
-            identity = person.to_identity()
         except Exception as exc:
             logger.warning("Linked text identity refresh failed (%s); existing snapshots preserved",
                            type(exc).__name__)
             continue
+
+        snapshots = [cluster.identity for cluster in clusters if cluster.identity is not None]
+        snapshots.extend(identity for cluster in clusters for identity in cluster.member_identities())
+        try:
+            other_ids = PeopleGatorIdentity.reconcile_authority_ids(snapshots, person.authority_ids())
+        except ValueError:
+            logger.warning("Linked text identity refresh deferred due to conflicting authority IDs; "
+                           "existing snapshots preserved")
+            continue
+
+        confirmed = person.to_identity(other_ids)
         for cluster in clusters:
-            previous = cluster.identity
-            snapshots = cluster.linked_member_identities()
-            if previous is not None:
-                snapshots.append(previous)
-            if any(set(snapshot.other_ids or {}) - {"wikidata"} for snapshot in snapshots):
-                logger.warning("Linked text identity refresh deferred; PAGE-only authority IDs preserved")
-                continue
-            if (previous is not None and previous in face_identities
-                    and not identity.has_same_person_fields(previous)):
-                logger.warning("Linked text identity refresh deferred; shared face identity preserved")
-                continue
-            if previous is None:
-                cluster.identity = person.to_identity()
-            else:
-                previous.update_person_fields(identity)
-                previous.peoplegator_id = entity_id
-            document.distribute_text_entity_identities(clusters=[cluster], confirmed=True)
+            if cluster.identity is None:
+                cluster.identity = PeopleGatorIdentity(confirmed.name, entity_id)
+            cluster.identity.update_person_fields(confirmed)
+            cluster.identity.peoplegator_id = entity_id
+        document.distribute_text_entity_identities(clusters=clusters, confirmed=True)
 
 
 def import_document(document: PeopleGatorDocument, db_api_service: DatabaseApiService) -> PeopleGatorDocument:

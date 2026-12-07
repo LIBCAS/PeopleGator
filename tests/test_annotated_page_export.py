@@ -157,7 +157,7 @@ def test_replay_looks_up_every_face_and_creates_missing_person_once(run_cli, nam
     connector.get.side_effect = get
     connector.post.side_effect = post
     connector.put.side_effect = put
-    other_ids = {'wikidata': 'Q155855', 'unknown': 'ignore'}
+    other_ids = {'wikidata_id': 'Q155855', 'nlcr_authority_id': 'jk01021023', 'viaf': '123'}
     faces = {
         'p1': [face_xml('first', PERSON_ID, name, other_ids),
                face_xml('second', PERSON_ID, 'Different recorded name'),
@@ -169,7 +169,8 @@ def test_replay_looks_up_every_face_and_creates_missing_person_once(run_cli, nam
         document = run(faces)
         assert next(f for f in document.faces if f.id == 'first').face_metadata.page_identity.identity.name == name
         creation = call.put(f'{API}/entities/{PERSON_ID}', json={
-            'entity_type': 'person', 'name': '' if name is None else name, 'wikidata_id': 'Q155855'})
+            'entity_type': 'person', 'name': '' if name is None else name,
+            'wikidata_id': 'Q155855', 'nlcr_authority_id': 'jk01021023'})
         export_calls = [c for c in connector.method_calls
                         if '/entities' in c.args[0] or c.args[0] == API + '/faces']
         face_calls = [c for c in export_calls if c.args[0] == API + '/faces']
@@ -256,7 +257,7 @@ def test_export_only_refreshes_linked_text_once_and_exports_on_lookup_failure(ru
                 'record_identifier': 'record-' + page_id, 'confidence': .9,
                 'identity': {'name': 'Stale name', 'peoplegator_id': PERSON_ID,
                              'description': 'Old description', 'short_description': 'Old summary',
-                             'other_ids': {'wikidata': 'Q1'}},
+                             'other_ids': {'wikidata_id': 'Q1'}},
             },
         }
         custom = escape(json.dumps({'text_entities': [entry]}), quote=True)
@@ -306,10 +307,41 @@ def test_export_only_refreshes_linked_text_once_and_exports_on_lookup_failure(ru
         assert cluster.identity.name == 'Confirmed name'
         assert cluster.identity.description == 'Confirmed description'
         assert cluster.identity.short_description == 'Confirmed summary'
-        assert cluster.identity.other_ids == {'wikidata': 'Q155855'}
+        assert cluster.identity.other_ids == {'wikidata_id': 'Q155855'}
     else:
         assert cluster.identity.name == 'Stale name'
         assert cluster.identity.description == 'Old description'
         assert cluster.identity.short_description == 'Old summary'
-        assert cluster.identity.other_ids == {'wikidata': 'Q1'}
+        assert cluster.identity.other_ids == {'wikidata_id': 'Q1'}
         assert 'linked text identity refresh' in caplog.text.lower()
+
+
+def test_app_face_import_uses_full_authority_keys():
+    from people_gator.core.document_parser import import_document
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout
+
+    page = PeopleGatorPageLayout('p1', (32, 32))
+    document = PeopleGatorDocument(id='doc', name='Document', library='library', page_layouts=[page])
+    service = Mock()
+    service.get_document_info.return_value = {'source_id': 'app-document'}
+    service.get_page_info.return_value = {'source_id': SOURCE_IDS['p1']}
+    service.get_faces_for_page.return_value = {'items': [{
+        'identifier': 'face_1', 'entity_id': PERSON_ID, 'confidence': .9,
+        'bounding_box': {'x': 3, 'y': 3, 'width': 10, 'height': 11},
+        'keypoints': [{'type': key, 'x': x, 'y': y}
+                      for key, (x, y) in zip(POINT_NAMES, POINTS, strict=True)],
+    }]}
+    service.get_entity_info.return_value = {
+        'entity_id': PERSON_ID, 'entity_type': 'person', 'name': 'Canonical name',
+        'description': 'Confirmed details', 'short_description': 'Confirmed summary',
+        'wikidata_id': 'Q155855', 'nlcr_authority_id': 'jk01021023',
+    }
+
+    assert import_document(document, service) is document
+
+    portrait, = page.faces
+    identity = portrait.face_metadata.page_identity.identity
+    assert (identity.peoplegator_id, identity.name) == (PERSON_ID, 'Canonical name')
+    assert (identity.description, identity.short_description) == ('Confirmed details', 'Confirmed summary')
+    assert identity.other_ids == {'wikidata_id': 'Q155855', 'nlcr_authority_id': 'jk01021023'}
+    service.get_entity_info.assert_called_once_with(PERSON_ID)

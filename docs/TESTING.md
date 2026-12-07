@@ -120,8 +120,10 @@ python -m pytest -q tests/test_entity_matching.py tests/test_entity_matching_fai
 PAGE and export-only regressions exercise identical-but-stale and conflicting
 multi-page snapshots, one lookup per linked app ID, unchanged wrapper and OCR
 information, and continued export after a failed lookup. Matching regressions
-assert identity object sharing and the person fields confirmed by create,
-selection and description updates.
+assert identity object sharing with existing faces and the person fields
+confirmed by create, selection and description updates. Authority regressions
+cover supported app fields in PAGE, MODS, import and export, confirmed nulls,
+missing fields, and conflicts that defer local application without reposting.
 
 Mocked decisions establish correctness of linking structure and error isolation, not identity accuracy or app database deduplication.
 

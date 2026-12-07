@@ -15,7 +15,7 @@ IDENTITY = {
     'record_identifier': 'record-id', 'used_ai_models': {'model.entity-matching': 'test'},
     'creation_date_time': '2026-10-19T12:00:00+00:00', 'confidence': 0.9,
     'identity': {'name': 'Jan Novák', 'peoplegator_id': 'ed8bae46-adff-4c10-81d7-2b03c210cc3e',
-                 'other_ids': {'wikidata': 'Q1'}, 'description': 'Czech writer and journalist',
+                 'other_ids': {'wikidata_id': 'Q1'}, 'description': 'Czech writer and journalist',
                  'short_description': 'Writer'},
 }
 
@@ -29,7 +29,7 @@ def processing_only(runtime_mode):
 def test_identity_dictionary_without_optional_descriptions():
     from people_gator.core.layout import PeopleGatorIdentity
 
-    data = {'name': 'Jan Novák', 'peoplegator_id': None, 'other_ids': {'wikidata': 'Q1'}}
+    data = {'name': 'Jan Novák', 'peoplegator_id': None, 'other_ids': {'wikidata_id': 'Q1'}}
     identity = PeopleGatorIdentity.from_dict(data)
     assert identity.description is identity.short_description is None
     assert identity.to_dict() == data
@@ -421,7 +421,7 @@ def test_invalid_multipart_fields_omit_entire_occurrence(annotated_page, field, 
     (('mods_uuid',), []), (('record_identifier',), {}), (('creation_date_time',), 1),
     (('used_ai_models',), []), (('confidence',), '0.5'), (('confidence',), True),
     (('identity',), []), (('identity', 'name'), 9), (('identity', 'peoplegator_id'), []),
-    (('identity', 'other_ids'), []), (('identity', 'other_ids'), {'wikidata': 1}),
+    (('identity', 'other_ids'), []), (('identity', 'other_ids'), {'wikidata_id': 1}),
     (('identity', 'description'), 1), (('identity', 'short_description'), ['Writer']),
 ])
 def test_invalid_page_identity_is_skipped_during_document_load(annotated_page, field_path, value, tmp_path, caplog):
@@ -544,7 +544,7 @@ def test_document_reload_derives_multiline_addresses_from_page_position_and_id(a
 
 @pytest.mark.parametrize('changed', [
     {'name': 'Different canonical name'}, {'description': 'Different description'},
-    {'other_ids': {'wikidata': 'Q2'}},
+    {'other_ids': {'wikidata_id': 'Q2'}},
 ])
 def test_document_reload_keeps_inconsistent_linked_snapshots(annotated_page, tmp_path, caplog, changed):
     from lxml import etree
@@ -620,9 +620,9 @@ def test_checkpoint_resume_keeps_page_order_and_loaded_sources(annotated_page, t
     assert restored_spans == expected_spans
 
 
-@pytest.mark.parametrize('refresh_fails', [False, True])
+@pytest.mark.parametrize('outcome', ['confirmed', 'lookup_failure', 'missing_field', 'authority_conflict'])
 def test_app_processing_refreshes_loaded_clusters_before_engines(
-        annotated_page, tmp_path, refresh_fails, caplog):
+        annotated_page, tmp_path, outcome, caplog):
     from configparser import ConfigParser
     from unittest.mock import Mock, call
 
@@ -641,25 +641,39 @@ def test_app_processing_refreshes_loaded_clusters_before_engines(
     first_id = first.page_identity.identity.peoplegator_id
     second_id = multiline.page_identity.identity.peoplegator_id
     for page_id, name in [('p0', 'First snapshot'), ('p1', 'Second snapshot')]:
-        first.page_identity.identity.name = name
+        identity = first.page_identity.identity
+        identity.name = name
+        identity.other_ids = {'wikidata_id': 'Q1' if page_id == 'p0' else 'Q2',
+                              'nlcr_authority_id': 'old'}
+        if page_id == 'p0':
+            identity.other_ids['viaf'] = '123'
+        elif outcome == 'authority_conflict':
+            identity.other_ids['viaf'] = '456'
         root = serialized_page(annotated_page)
         root.find('pc:Page', NS).set('imageFilename', f'{page_id}.jpg')
         etree.ElementTree(root).write(xml_dir / f'{page_id}.xml', encoding='utf-8')
 
     document = PeopleGatorDocument(page_xmls_dir=str(xml_dir))
     conflicting, consistent = document.text_entity_clusters
+    shared = consistent.identity
+    face_wrapper = document.faces[0].face_metadata.page_identity
+    face_wrapper.identity = shared
     before = [member.page_identity for member in conflicting.text_entities]
     snapshots = [wrapper.identity for wrapper in before]
     original_spans = [tuple(member.spans) for member in conflicting.text_entities]
+    original_people = [person.to_dict() for person in snapshots]
     assert conflicting.identity is None
     assert [person.name for person in snapshots] == ['First snapshot', 'Second snapshot']
 
     def detail(entity_id):
-        if entity_id == first_id and refresh_fails:
+        if entity_id == first_id and outcome == 'lookup_failure':
             raise ConnectionError('private response')
-        return dict(entity_id=entity_id, entity_type='person', name='Confirmed ' + entity_id,
-                    description='Current details', short_description='Current summary',
-                    wikidata_id='Q42', nlcr_authority_id=None)
+        response = dict(entity_id=entity_id, entity_type='person', name='Confirmed ' + entity_id,
+                        description='Current details', short_description='Current summary',
+                        wikidata_id='Q42', nlcr_authority_id=None)
+        if entity_id == first_id and outcome == 'missing_field':
+            del response['nlcr_authority_id']
+        return response
 
     parser = DocumentParser(ConfigParser(), 'cpu', str(tmp_path))
     parser.db_api_service = Mock()
@@ -667,15 +681,17 @@ def test_app_processing_refreshes_loaded_clusters_before_engines(
 
     def observe(current):
         assert current is document
-        assert consistent.identity.name == 'Confirmed ' + second_id
-        assert all(m.page_identity.identity is consistent.identity for m in consistent.text_entities)
-        if refresh_fails:
+        assert consistent.identity is shared and face_wrapper.identity is shared
+        assert all(m.page_identity.identity is shared for m in consistent.text_entities)
+        assert face_wrapper.identity.name == 'Confirmed ' + second_id
+        if outcome != 'confirmed':
             assert conflicting.identity is None
             assert all(wrapper.identity is person for wrapper, person in zip(before, snapshots, strict=True))
+            assert [person.to_dict() for person in snapshots] == original_people
         else:
             assert conflicting.identity.name == 'Confirmed ' + first_id
             assert conflicting.identity.description == 'Current details'
-            assert conflicting.identity.other_ids == {'wikidata': 'Q42'}
+            assert conflicting.identity.other_ids == {'wikidata_id': 'Q42', 'viaf': '123'}
             assert all(wrapper.identity is conflicting.identity for wrapper in before)
         return current
 
@@ -687,7 +703,8 @@ def test_app_processing_refreshes_loaded_clusters_before_engines(
     engine.process_document.assert_called_once_with(document)
     assert [member.page_identity for member in conflicting.text_entities] == before
     assert [tuple(member.spans) for member in conflicting.text_entities] == original_spans
-    assert ('refresh failed' in caplog.text) == refresh_fails
+    assert ('refresh failed' in caplog.text) == (outcome in {'lookup_failure', 'missing_field'})
+    assert ('refresh deferred due to conflicting authority IDs' in caplog.text) == (outcome == 'authority_conflict')
     assert 'private response' not in caplog.text
 
     document.to_pagexml(str(output_dir))

@@ -70,7 +70,8 @@ PeopleGator enriches document layouts with face regions, person identities, faci
           <mods:name type="personal" authority="peoplegator">
             <mods:namePart>Karel Čapek</mods:namePart>
             <mods:nameIdentifier type="peoplegator">uuid:ed8bae46-adff-4c10-81d7-2b03c210cc3e</mods:nameIdentifier>
-            <mods:nameIdentifier type="wikidata">Q155855</mods:nameIdentifier>
+            <mods:nameIdentifier type="wikidata_id">Q155855</mods:nameIdentifier>
+            <mods:nameIdentifier type="nlcr_authority_id">jk01021023</mods:nameIdentifier>
           </mods:name>
           <mods:recordInfo>
             <mods:recordCreationDate>2026-10-19T12:00:00+00:00</mods:recordCreationDate>
@@ -164,7 +165,7 @@ The source photograph is supplied by the document/AnnoPage layout. The writer al
             "identity": {
               "name": "Karel Čapek",
               "peoplegator_id": "ed8bae46-adff-4c10-81d7-2b03c210cc3e",
-              "other_ids": {"wikidata": "Q155855"}
+              "other_ids": {"wikidata_id": "Q155855", "nlcr_authority_id": "jk01021023"}
             }
           }
         },
@@ -200,7 +201,9 @@ fields and a nested `identity` object. The optional `mods_uuid`,
 `used_ai_models` accepts an object or null, and `confidence` accepts a number
 or null. The nested identity's optional `name`, `peoplegator_id`,
 `description` and `short_description` fields accept strings or null, and
-`other_ids` accepts an object of string values or null. Omitted descriptions
+`other_ids` accepts an object of string values or null. Authority keys keep their
+full field names, including `wikidata_id` and `nlcr_authority_id`. MODS uses
+these keys as the `type` of each `nameIdentifier`. Omitted descriptions
 load as `None` and are omitted when writing.
 A missing app ID stays missing. The identity IDs and occurrence ID serve
 different purposes.
@@ -230,7 +233,7 @@ different links.
         "identity": {
           "name": "Jan Novák",
           "peoplegator_id": "ed8bae46-adff-4c10-81d7-2b03c210cc3e",
-          "other_ids": {"wikidata": "Q1"},
+          "other_ids": {"wikidata_id": "Q1", "nlcr_authority_id": "jk01021023"},
           "description": "Czech writer and journalist",
           "short_description": "Writer"
         }
@@ -377,14 +380,16 @@ through app export below. See
 ## In-memory linked text and face identities
 
 After a successful text link, each member wrapper refers to the same person
-object as its consolidated cluster. Face identities keep their existing
-association behavior. Page-local XML identifiers, provenance and OCR occurrence
-fields stay on the original wrappers and mentions. Conflicting linked app IDs
-block distribution.
+object as its consolidated cluster. Faces that already refer to this person
+object see the confirmed fields in place. Page-local XML identifiers,
+provenance and OCR occurrence fields stay on the original wrappers and mentions.
+Conflicting linked app IDs block distribution.
 
 The app-connected processing workflow refreshes known linked text people before
 engines or export. PAGE output writes the resulting in-memory snapshots and
-keeps locally available snapshots when a refresh fails.
+keeps locally available snapshots when a refresh fails. When creating a missing
+app person for a recorded face, app export sends the supported authority IDs
+`wikidata_id` and `nlcr_authority_id` when present.
 
 This is the handoff for step 7 of #33. The PAGE writer can persist member
 occurrences, their spans and page identities. The app exporter handles linked and

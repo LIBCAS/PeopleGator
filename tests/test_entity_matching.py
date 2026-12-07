@@ -3,6 +3,7 @@
 from configparser import ConfigParser
 from copy import deepcopy
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
@@ -51,22 +52,90 @@ def candidate(entity_id='existing', name='Karel Čapek', description='Czech writ
             'aliases': ['K. Čapek'], 'description': description, 'short_description': '', **options}
 
 
-def test_confirmed_create_fields_are_shared_in_place(engine):
+def test_confirmed_create_updates_the_existing_shared_face_and_text_identity(engine, monkeypatch):
     doc = document()
     cluster, = doc.text_entity_clusters
     identity = cluster.identity
+    identity.other_ids = {'wikidata_id': 'Q1', 'nlcr_authority_id': 'old', 'viaf': '123'}
+    first, second = cluster.text_entities
+    first.page_identity.identity = identity
+    second.page_identity.identity.other_ids = {'wikidata_id': 'Q2', 'isni': '456'}
+    portrait = face(doc.page_layouts[0], identity)
+    face_wrapper = portrait.face_metadata.page_identity
+    before_face = deepcopy(portrait.face_metadata.to_dict())
+    expected_authorities = {'wikidata_id': 'Q42', 'viaf': '123', 'isni': '456'}
     engine.db_api_service.create_entity.return_value = candidate(
         'created', description='App-confirmed long description',
         wikidata_id='Q42', nlcr_authority_id=None) | {'short_description': 'Confirmed summary'}
+    distribute = doc.distribute_text_entity_identities
 
+    def checked_distribution(**options):
+        assert second.page_identity.identity is not identity
+        assert face_wrapper.identity is identity
+        assert identity.other_ids == expected_authorities
+        assert (identity.description, identity.short_description) == (
+            'App-confirmed long description', 'Confirmed summary')
+        return distribute(**options)
+
+    distribute_once = Mock(side_effect=checked_distribution)
+    monkeypatch.setattr(doc, 'distribute_text_entity_identities', distribute_once)
     engine.process_document(doc)
 
     assert cluster.identity is identity
     assert (identity.peoplegator_id, identity.name) == ('created', 'Karel Čapek')
-    assert (identity.description, identity.short_description) == ('App-confirmed long description', 'Confirmed summary')
-    assert identity.other_ids == {'wikidata': 'Q42'}
     assert all(mention.page_identity.identity is identity for mention in doc.text_entities)
+    assert portrait.face_metadata.page_identity is face_wrapper
+    before_face['page_identity']['identity'] = identity.to_dict()
+    assert portrait.face_metadata.to_dict() == before_face
+    distribute_once.assert_called_once_with(clusters=[cluster], confirmed=True)
     engine.db_api_service.get_entity_info.assert_not_called()
+
+
+def test_create_receipt_survives_deferred_local_authority_reconciliation(engine, caplog):
+    doc = document()
+    cluster, = doc.text_entity_clusters
+    wrappers = [member.page_identity for member in cluster.text_entities]
+    original_people = [wrapper.identity for wrapper in wrappers]
+    original_people[0].other_ids = {'viaf': '123'}
+    original_people[1].other_ids = {'viaf': '456'}
+    record = candidate('created', wikidata_id='Q42', nlcr_authority_id='jk01021023')
+    engine.db_api_service.create_entity.return_value = record
+    engine.db_api_service.get_entity_info.return_value = record
+
+    with caplog.at_level(logging.INFO):
+        engine.process_document(doc)
+    receipt, = doc.entity_linking_journal
+    assert receipt['state'] == 'created' and receipt['entity_id'] == 'created'
+    assert cluster.identity.peoplegator_id is None
+    assert [wrapper.identity for wrapper in wrappers] == original_people
+    assert all(person.peoplegator_id is None for person in original_people)
+    assert [person.other_ids for person in original_people] == [{'viaf': '123'}, {'viaf': '456'}]
+    assert 'distribution deferred due to conflicting authority IDs' in caplog.text
+    assert '1 processed; 0 linked; 0 failed; 1 skipped' in caplog.text
+
+    original_people[1].other_ids['viaf'] = '123'
+    with caplog.at_level(logging.INFO):
+        engine.process_document(doc)
+    assert cluster.identity.peoplegator_id == 'created'
+    assert cluster.identity.other_ids == {'wikidata_id': 'Q42', 'nlcr_authority_id': 'jk01021023', 'viaf': '123'}
+    assert all(wrapper.identity is cluster.identity for wrapper in wrappers)
+    assert '1 processed; 1 linked; 0 failed; 0 skipped' in caplog.text
+    engine.db_api_service.create_entity.assert_called_once()
+    engine.db_api_service.get_entity_info.assert_called_once_with('created')
+    engine.llm_prompter.assert_called_once()
+
+
+def test_missing_app_authority_fields_do_not_clear_local_ids(engine):
+    doc = document()
+    cluster, = doc.text_entity_clusters
+    cluster.identity.other_ids = {'wikidata_id': 'Q42', 'nlcr_authority_id': 'jk01021023'}
+    engine.db_api_service.create_entity.return_value = candidate('created')
+
+    engine.process_document(doc)
+
+    assert cluster.identity.peoplegator_id == 'created'
+    assert cluster.identity.other_ids == {'wikidata_id': 'Q42', 'nlcr_authority_id': 'jk01021023'}
+    assert all(member.page_identity.identity is cluster.identity for member in cluster.text_entities)
 
 
 @pytest.mark.parametrize('update_succeeds', [False, True])
@@ -74,8 +143,9 @@ def test_selection_shares_confirmed_person_and_only_confirmed_description_update
     doc = document()
     cluster, = doc.text_entity_clusters
     identity = cluster.identity
+    identity.other_ids = {'nlcr_authority_id': 'old'}
     selected = candidate('existing', 'Canonical app name', description='Stored details',
-                         wikidata_id='Q42', nlcr_authority_id=None) | {'short_description': 'Stored summary'}
+                         wikidata_id='Q42', nlcr_authority_id='jk01021023') | {'short_description': 'Stored summary'}
     updated = selected | {'description': 'New details', 'short_description': 'New summary'}
     engine.db_api_service.search_entities.return_value = {'items': [selected]}
     engine.db_api_service.get_entity_info.return_value = selected
@@ -89,7 +159,7 @@ def test_selection_shares_confirmed_person_and_only_confirmed_description_update
     assert cluster.identity is identity
     assert (identity.peoplegator_id, identity.name) == ('existing', 'Canonical app name')
     assert (identity.description, identity.short_description) == (expected['description'], expected['short_description'])
-    assert identity.other_ids == {'wikidata': 'Q42'}
+    assert identity.other_ids == {'wikidata_id': 'Q42', 'nlcr_authority_id': 'jk01021023'}
     assert all(mention.page_identity.identity is identity for mention in doc.text_entities)
     engine.db_api_service.get_entity_info.assert_called_once_with('existing')
     engine.db_api_service.update_entity_descriptions.assert_called_once_with(
@@ -98,7 +168,7 @@ def test_selection_shares_confirmed_person_and_only_confirmed_description_update
 
 def identity(name='Karel Čapek', entity_id=None):
     from people_gator.core.layout import PeopleGatorIdentity
-    return PeopleGatorIdentity(name, entity_id, {'wikidata': 'Q155855'})
+    return PeopleGatorIdentity(name, entity_id, {'wikidata_id': 'Q155855'})
 
 
 def page_identity(person=None, suffix='old'):
@@ -387,7 +457,7 @@ def test_caption_support_reconciles_named_face_and_cluster(engine):
     engine.process_document(doc)
     assert cluster.identity.peoplegator_id == person.peoplegator_id == 'created'
     assert f.face_metadata.page_identity is wrapper
-    assert wrapper.identity is person and person.other_ids == {'wikidata': 'Q155855'}
+    assert wrapper.identity is person and person.other_ids == {'wikidata_id': 'Q155855'}
     engine.db_api_service.create_entity.assert_called_once()
 
 
@@ -1003,6 +1073,7 @@ def test_mixed_linking_preserves_ocr_and_face_xml_contract(engine, fmt, tmp_path
     from lxml import etree
     doc = document(fmt, linked=identity())
     shared = doc.text_entity_clusters[0].identity
+    shared.other_ids['nlcr_authority_id'] = 'jk01021023'
     f = face(doc.page_layouts[0], shared)
     original_metadata = deepcopy(f.face_metadata.to_dict())
     original_ocr = [[ln.transcription for r in p.regions for ln in r.lines] for p in doc.page_layouts]
@@ -1031,11 +1102,13 @@ def test_mixed_linking_preserves_ocr_and_face_xml_contract(engine, fmt, tmp_path
     if fmt == 'alto':
         assert tree.xpath('//*[local-name()="String"]/@CONTENT') == source_strings
         assert tree.xpath('//*[local-name()="nameIdentifier" and @type="peoplegator"]/text()') == ['uuid:created']
-        assert tree.xpath('//*[local-name()="nameIdentifier" and @type="wikidata"]/text()') == ['Q155855']
+        assert tree.xpath('//*[local-name()="nameIdentifier" and @type="wikidata_id"]/text()') == ['Q155855']
+        assert tree.xpath('//*[local-name()="nameIdentifier" and @type="nlcr_authority_id"]/text()') == ['jk01021023']
     else:
         region = tree.xpath('//*[local-name()="ImageRegion" and @id="face_1"]')[0]
         payload = json.loads(region.attrib['custom'])['metadata']['page_identity']
         assert payload['identity']['peoplegator_id'] == 'created'
+        assert payload['identity']['other_ids'] == {'wikidata_id': 'Q155855', 'nlcr_authority_id': 'jk01021023'}
         assert payload['tag_id'] == original_metadata['page_identity']['tag_id']
     assert [[ln.transcription for r in p.regions for ln in r.lines] for p in doc.page_layouts] == original_ocr
     assert [tuple(m.spans) for m in doc.text_entities] == original_spans
