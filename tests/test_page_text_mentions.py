@@ -26,12 +26,14 @@ def processing_only(runtime_mode):
         pytest.skip('PAGE layout requires processing extras')
 
 
-def test_identity_dictionary_without_optional_descriptions():
+def test_identity_dictionary_without_optional_person_details():
     from people_gator.core.layout import PeopleGatorIdentity
 
     data = {'name': 'Jan Novák', 'peoplegator_id': None, 'other_ids': {'wikidata_id': 'Q1'}}
     identity = PeopleGatorIdentity.from_dict(data)
     assert identity.description is identity.short_description is None
+    assert identity.first_name is identity.middle_names is identity.surname is None
+    assert identity.birth_date is identity.death_date is None
     assert identity.to_dict() == data
 
 
@@ -179,6 +181,38 @@ def test_page_mentions_extend_native_custom_and_round_trip(annotated_page, valid
 
     reloaded.text_entities.remove(second_mention)
     assert line_customs(serialized_page(reloaded))[0] == native_customs[0]
+
+
+def test_structured_identity_round_trips_in_page_mentions_and_faces(annotated_page):
+    from people_gator.core.layout import PeopleGatorIdentity
+
+    expected = dict(IDENTITY['identity'], first_name='Jan', middle_names='Antonín Josef',
+                    surname='Novák', birth_date='1875-03', death_date='1942-06-20')
+    person = PeopleGatorIdentity.from_dict(expected)
+    first, _, multiline = annotated_page.text_entities
+    face, = annotated_page.faces
+    first.page_identity.identity = person
+    face.face_metadata.page_identity.identity = person
+    assert multiline.page_identity.identity is person
+    assert person.to_dict() == expected
+
+    output = serialized_page(annotated_page)
+    for custom in line_customs(output)[:3]:
+        fragment = custom['text_entities'][0]
+        assert fragment['page_identity'] == dict(IDENTITY, identity=expected)
+
+    reloaded = parse_layout(output)
+    first, _, multiline = reloaded.text_entities
+    face, = reloaded.faces
+    for wrapper in (first.page_identity, multiline.page_identity, face.face_metadata.page_identity):
+        assert wrapper.to_dict() == dict(IDENTITY, identity=expected)
+        assert wrapper.identity.first_name == 'Jan'
+        assert wrapper.identity.middle_names == 'Antonín Josef'
+        assert wrapper.identity.surname == 'Novák'
+        assert wrapper.identity.birth_date == '1875-03'
+        assert wrapper.identity.death_date == '1942-06-20'
+    lines = reloaded.regions[0].lines
+    assert multiline.spans == [(lines[2], 7, 10), (lines[1], 0, 5)]
 
 
 def test_page_output_validates_against_official_2019_schema(annotated_page):
@@ -423,6 +457,7 @@ def test_invalid_multipart_fields_omit_entire_occurrence(annotated_page, field, 
     (('identity',), []), (('identity', 'name'), 9), (('identity', 'peoplegator_id'), []),
     (('identity', 'other_ids'), []), (('identity', 'other_ids'), {'wikidata_id': 1}),
     (('identity', 'description'), 1), (('identity', 'short_description'), ['Writer']),
+    (('identity', 'middle_names'), ['Antonín']), (('identity', 'birth_date'), 1875),
 ])
 def test_invalid_page_identity_is_skipped_during_document_load(annotated_page, field_path, value, tmp_path, caplog):
     from lxml import etree
@@ -545,6 +580,8 @@ def test_document_reload_derives_multiline_addresses_from_page_position_and_id(a
 @pytest.mark.parametrize('changed', [
     {'name': 'Different canonical name'}, {'description': 'Different description'},
     {'other_ids': {'wikidata_id': 'Q2'}},
+    {'first_name': 'Jan'}, {'middle_names': 'Antonín Josef'}, {'surname': 'Novák'},
+    {'birth_date': '1875-03'}, {'death_date': '1942-06-20'},
 ])
 def test_document_reload_keeps_inconsistent_linked_snapshots(annotated_page, tmp_path, caplog, changed):
     from lxml import etree
