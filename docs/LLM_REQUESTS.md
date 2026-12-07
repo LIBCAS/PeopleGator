@@ -1,0 +1,164 @@
+# LLM requests
+
+Each LLM engine loads a JSON prompt from its configured `PROMPT_TEMPLATE_PATH`.
+Relative paths resolve from the INI directory. The shared prompter renders the
+system and user roles with Jinja, appends any JPEG images in order to the user
+message, and sends the messages and the engine's structured response schema to
+the Responses API. The shipped templates use a static system role and render
+task data in the user role. See
+[shared prompt configuration](PROCESSING.md#shared-llm-prompt-configuration-and-data-diagnostics)
+for deployment and template-key diagnostics.
+
+## TEXT_ENTITY_DETECTION
+
+[Prompt template](../resources/prompts/text_entity_detection.json)
+
+Extract person-like beings and their exact OCR occurrences in one request per
+nonblank chunk.
+
+| Placeholder | Description |
+| --- | --- |
+| `{{ text \| tojson }}` | Exact chunk text, including Unicode, whitespace and line breaks. |
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `entities` | array | Detected beings. Empty when none are found. |
+| `entities[].name` | string | Canonical name proposed from OCR. |
+| `entities[].type` | literal `"being"` | Covers real, fictional and mythological beings. |
+| `entities[].info` | string or null | Source-grounded identifying description in the source language. |
+| `entities[].mentions` | array | Original occurrences, each with a verbatim `name` and contiguous `context` string. |
+
+The engine locates returned strings in the original chunk and maps them to
+OCR lines with internal offsets. The request has no images.
+
+## TEXT_ENTITY_CLUSTERING
+
+[Prompt template](../resources/prompts/text_entity_clustering.json)
+
+Partition mentions that may refer to the same being, with one request per
+eligible multi-mention candidate group. Singletons and protected groups are
+handled locally.
+
+| Placeholder | Description |
+| --- | --- |
+| `{{ entities }}` | Already serialized JSON array of records in request order. |
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `index` | integer | One-based request-local mention identifier. |
+| `name` | string | Canonical proposed name, or the OCR name when no proposal is available. |
+| `aliases` | array of strings | Verbatim OCR name when it differs exactly from `name`. Otherwise empty. |
+| `description` | string or null | Description from detection. Supplies facts for the response. |
+| `context` | string | OCR context used to disambiguate mentions. |
+
+The response contains a `clusters` array. Each cluster supplies a `name`
+chosen from its members' input forms, nullable `short_description` and
+`long_description`, and `entity_indices`. Every request index belongs to
+exactly one output cluster. The request has no images.
+
+## LLM_FACE_ASSIGNMENT
+
+[Prompt template](../resources/prompts/face_assignment.json)
+
+Propose a name supported by the document in one request per face.
+
+| Placeholder | Description |
+| --- | --- |
+| `{{ face_coordinates \| tojson }}` | Target face center as two integer percentages of the context image. |
+| `{{ caption_text \| tojson }}` | Assigned source-region caption, or null. |
+| `{{ context_text \| tojson }}` | OCR text from the context crop, or null. |
+| `{{ caption_entities \| tojson }}` | Directly caption-associated mentions. A nonempty array selects the caption branch. |
+| `{{ surrounding_entities \| tojson }}` | Fallback mentions with OCR lines that intersect the crop. |
+| `{{ page_entities \| tojson }}` | Remaining same-page mentions in the fallback branch. |
+
+The caption branch renders only `CAPTION_ENTITIES` as entity evidence. The
+fallback renders `SURROUNDING_ENTITIES` followed by `PAGE_ENTITIES`, including
+empty arrays. See [face mention records](#face-mention-records) for their fields.
+
+| Image order | Content |
+| --- | --- |
+| 1 | Target face crop. |
+| 2 | Surrounding crop with a green box marking the target. |
+
+The response contains `name_in_text` and `name_normalized`, both nullable.
+The caller holds the original face for response correlation.
+
+## LLM_BATCH_FACE_ASSIGNMENT
+
+[Prompt template](../resources/prompts/batch_face_assignment.json)
+
+Propose names for faces in one eligible source region per request. Sequential,
+page-parallel and document-parallel modes use the same request contract.
+
+| Placeholder | Description |
+| --- | --- |
+| `{{ faces \| tojson }}` | Target descriptors ordered by horizontal center, using source order for ties. |
+| `{{ caption_text \| tojson }}` | Assigned source-region caption, or null. |
+| `{{ context_text \| tojson }}` | OCR text from the context crop, or null. |
+| `{{ caption_entities \| tojson }}` | Directly caption-associated mentions. A nonempty array selects the caption branch. |
+| `{{ surrounding_entities \| tojson }}` | Fallback mentions with OCR lines that intersect the crop. |
+| `{{ page_entities \| tojson }}` | Remaining same-page mentions in the fallback branch. |
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `faces[].id` | integer | Zero-based request-local face identifier. |
+| `faces[].coordinates` | pair of integers | Face center as percentages of the marked image. |
+| `faces[].color_name` | string | Readable box color. The palette cycles in larger batches. |
+
+One context image follows the user text and contains all marked target faces.
+The caption and fallback branches use the single-face policy. The response
+contains a `faces` array in input order, with each entry echoing `id` and
+`coordinates` and supplying nullable `name_in_text` and `name_normalized`.
+The engine matches results to faces using both the ID and coordinates.
+
+### Face mention records
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `name`, `context` | strings | Exact OCR name and surrounding occurrence text. |
+| `proposed_name`, `description` | strings or null | Canonical name and identifying facts from detection. |
+| `cluster` | optional object | Owning provisional cluster with `name`, `short_description` and `description` (strings or null) and `provisional` (literal `true`). |
+
+Each occurrence belongs to one rendered entity collection. The surrounding
+collection uses positive-area intersection of any original mention line with
+the crop. The page collection carries the other occurrences on that page.
+Distinct occurrences can share the same spelling and context. Cluster
+summaries come from original mention membership and can include facts learned
+when clustering across pages.
+
+## ENTITY_MATCHING
+
+[Prompt template](../resources/prompts/entity_matching.json)
+
+Decide whether to link, create or leave an eligible unresolved document identity
+unresolved. One request follows app candidate lookup and hydration per eligible
+identity.
+
+| Placeholder | Description |
+| --- | --- |
+| `{{ name \| tojson }}` | Exact source name to use for a create response. |
+| `{{ context \| tojson }}` | Source evidence mapping. |
+| `{{ entities \| tojson }}` | Hydrated candidate evidence with request-local identifiers. An empty array indicates zero candidates. |
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `context.aliases`, `context.captions` | arrays of strings | Other source names and captions from original source regions. |
+| `context.short_description`, `context.description` | strings | Main short and long source descriptions. Empty when unavailable. |
+| `context.descriptions` | array of strings | Distinct description strings from source clusters and mentions. |
+| `context.sources` | array of objects | Ordered text-occurrence records with `name`, `context`, nullable `proposed_name` and `description`, and a provisional `cluster` summary as above. |
+| `entities[].item_id` | integer | Zero-based request-local candidate identifier. |
+| `entities[].entity_type`, `entities[].name` | strings | App candidate type and exact name. Selection requires type `person`. |
+| `entities[].aliases` | array of strings or null | Other candidate names. |
+| `entities[].short_description`, `entities[].description` | strings or null | Candidate facts used for comparison and description consolidation. |
+
+| Response field | Type | Description |
+| --- | --- | --- |
+| `action` | string | `select`, `create` or `unresolved`. |
+| `source_is_person` | boolean | Whether the evidence identifies a person-like source. |
+| `item_id` | integer or null | Exact candidate identifier for selection. Null for creation or unresolved. |
+| `name` | string or null | Exact candidate name for selection, exact source name for creation, null for unresolved. |
+| `reason` | string | Nonblank explanation grounded in supplied evidence. |
+| `short_description`, `description` | strings | Short and long Czech descriptions from supported facts for select or create. Both must be nonempty when descriptive evidence exists. Use empty strings for unresolved or absent facts. |
+
+The engine uses `item_id` to resolve the selected candidate to its internal app
+ID and checks the exact candidate name and type. The request has no images.

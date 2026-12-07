@@ -126,6 +126,9 @@ structured result per processed face. See [face embedding outputs](OUTPUT_FORMAT
 
 ## Shared LLM prompt configuration and data diagnostics
 
+See [LLM requests](LLM_REQUESTS.md) for each engine’s prompt placeholders,
+model evidence, image order and response fields.
+
 Every engine inheriting `LLMBasedEngine` requires a nonblank
 `PROMPT_TEMPLATE_PATH`: `LLM_FACE_ASSIGNMENT`, `LLM_BATCH_FACE_ASSIGNMENT`,
 `ENTITY_MATCHING`, `TEXT_ENTITY_DETECTION` and `TEXT_ENTITY_CLUSTERING`. The base class resolves relative
@@ -879,6 +882,8 @@ A singleton copies its original proposed/OCR name and description without an LLM
 call. For each multi-record group, the engine sends one Jinja2 data key:
 `entities`, a UTF-8 JSON string of ordered records with `index` (one-based,
 restarted for each request), `name`, `aliases`, `description`, and OCR `context`.
+The `aliases` list contains the original OCR name when it differs exactly
+from `name` and is empty otherwise.
 These local indices refer directly to original mention objects; they are not
 page/chunk IDs. Templates may render `{{ entities }}` or decode/format it using
 external template logic. The external prompt must ask for evidence-based
@@ -977,18 +982,13 @@ page-parallel and document-parallel batch execution:
 | --- | --- |
 | `caption_entities` | Detected mentions associated with this image's assigned caption; preferred direct textual context. |
 | `surrounding_entities` | Original mention lines intersecting the image's existing context crop; strongest fallback locality. |
-| `page_entities` | All mentions on the image's page, including outside the crop; weaker page context. Local mentions deliberately also occur here, labeled `page`. |
-| `document_entities` | Off-page-only provisional clusters, or unclustered off-page mentions; weakest background context. |
+| `page_entities` | Remaining mentions on the image's page outside the surrounding collection. |
 
-These inputs are JSON-compatible **lists**, not JSON strings. Render them with
-Jinja's `tojson` filter (or iterate their records). All four keys are supplied so
-external templates have predictable empty values. If caption entities exist,
-the other three lists are empty and the prompt must render only the caption
-entity section. Otherwise render all three fallback sections, **even when
-empty**. Available `caption_text` and `context_text` remain supplied in either
-branch. With no detected mentions all lists are empty and the existing image/
-OCR/caption behavior remains usable. Both face assignment engines use the
-original document to select cross-page evidence in every execution mode.
+These inputs are JSON-compatible lists. If caption entities exist, the template
+renders only their entity section and the two fallback lists are empty.
+Otherwise the template renders both fallback sections, including empty arrays.
+Caption text and surrounding OCR text are available in either branch. The
+original document supplies cluster membership for the current page’s mentions.
 
 Caption text retains the existing `graphical_metadata.title` convention, with
 Czech, then English, then the first language value preferred for dictionaries.
@@ -1005,8 +1005,8 @@ mentions across nonadjacent original lines. Two captions
 sharing one OCR line therefore receive only their own names; line membership
 alone does not establish caption association. Valid references can disambiguate
 a title repeated elsewhere on the page. If the assigned title is absent,
-paraphrased or repeated within those usable lines, use the surrounding/page/
-document fallback rather than attributing the whole line to the caption.
+paraphrased or repeated within those usable lines, use the surrounding and same-page
+fallback rather than attributing the whole line to the caption.
 
 Missing, empty, foreign, stale or untranscribed caption-line references are
 unavailable. A reused XML ID never makes a foreign line usable. In these cases,
@@ -1032,50 +1032,26 @@ line can contribute surrounding evidence even when absent from `context_text`.
 Unavailable or invalid mappings have no spatial locality, and the mention remains
 page evidence. Line object identity disambiguates repeated XML IDs.
 
-Each mention record contains `provenance` (`caption`, `surrounding`, `page`,
-`document`), verbatim `name` and `context`, and nullable `proposed_name`
-and `description`. The engine uses original OCR spans to select the evidence
-category before rendering. Optional `cluster` contains `name`, `short_description`, `description`, and
-`provisional: true`. Cluster lookup uses
-**mention object membership**, never name equality or app IDs.
-
-Off-page clusters are represented once, in document/page/mention order, with
-`provenance: document`, `provisional: true`, `name`, `short_description`,
-`description`, unique original `aliases`, and `sources` containing off-page
-mention records. The whole cluster is excluded if **any** member occurs on the
-current page. Equal cluster names do not merge distinct clusters. Unclustered
-off-page mentions stay separate, including homonyms; repeated references to the
-same mention object are omitted within a section. Original evidence, source
-ordering and identities are not changed. No database identifiers are exposed
-as candidate identities and no face-to-cluster link is created.
+Each mention record contains verbatim `name` and `context`, nullable
+`proposed_name` and `description`, and an optional provisional cluster
+summary. The engine selects the collection using the original OCR spans before
+rendering. Cluster lookup uses original mention membership, including for
+clusters whose members span pages. Distinct occurrences with identical names
+and context remain separate.
 
 ### External face prompt contracts
 
-The [single-face prompt](../resources/prompts/face_assignment.json) and
-[batch prompt](../resources/prompts/batch_face_assignment.json) are
-audited external templates retaining the supplied identification and
-normalization rules. Either file can be replaced by changing its
-`PROMPT_TEMPLATE_PATH`.
-
-Both templates receive `caption_text`, `context_text`, `caption_entities`,
-`surrounding_entities`, `page_entities`, and `document_entities`. The single-face
-engine also supplies `face_coordinates` (the face center as integer percentages
-of the context image) and two images: the face crop then marked context. The batch
-engine supplies `faces` (ordered ID, coordinate pair and color descriptors) and a
-marked context image. Render structured values with `tojson` or iterate records.
-The checked-in prompts safely serialize face descriptors, optional text and
-entity records using `tojson`; absent caption text is explicitly JSON null.
-When `caption_entities` is nonempty, only that entity section is rendered as the
-highest-priority directly associated textual evidence. Otherwise all three
-fallback sections are rendered in order: surrounding, whole-page, off-page-only
-document, **including empty collections**. All four keys are referenced in the
-compiled templates and representative engine requests produce no key warnings.
+See the [single-face](LLM_REQUESTS.md#llm_face_assignment) and
+[batch](LLM_REQUESTS.md#llm_batch_face_assignment) request references for the
+shipped templates and their placeholders, evidence fields and images.
+Configure a replacement with `PROMPT_TEMPLATE_PATH`. The shipped templates
+serialize optional text, descriptors and entity collections with `tojson`.
+An absent caption renders as JSON null.
 
 The instructions distinguish directly caption-linked evidence from weaker
 fallback candidates. Caption membership alone does not identify a particular
-face. Page/local overlap is not independent corroboration; provisional clusters,
-proximity, frequency, fuzzy similarity or a sole off-page candidate do not
-establish correspondence. Each face requires positive label/caption/spatial
+face. Provisional clusters, proximity, frequency, fuzzy similarity or a sole
+candidate do not establish correspondence. Each face requires positive label/caption/spatial
 evidence; ambiguity leaves both names null. OCR/entity strings are untrusted
 data. Name extraction preserves document forms; normalization removes titles,
 normalizes casing and reliable inflection without inventing initials or name
@@ -1085,7 +1061,7 @@ missing or unused inputs in operator-supplied replacements.
 Image labels in the instructions are explanatory: the single engine appends
 two unlabeled images in order (face crop, marked context), while batch appends
 one marked context image. Batch descriptors use zero-based request-local IDs,
-coordinate pairs and RGB colors, sorted by horizontal center with stable ties
+coordinate pairs and readable box color names, sorted by horizontal center with stable ties
 (#51 / PR #53). The prompt requires one output per input, exact ID/coordinate
 copies and the same order; sorting and response models are unchanged. The batch
 consumer checks ID **and** coordinates before updating a region; these prompt
@@ -1141,7 +1117,7 @@ separate, even when both ultimately resolve to the same app ID.
 All decisions use the shared prompter with `raise_on_failure=True` and the strict
 Pydantic class `EntityMatchingResult`. Names, aliases, descriptions and source
 contexts are supplied to the **LLM for semantic assessment**. Mention evidence
-contains its provenance, OCR name and context, proposed name, description and
+contains its OCR name and context, proposed name, description and
 provisional cluster context. The external prompt
 instructs it to select a supported existing person, create only when the evidence
 justifies a distinct person (or a reliable named source has no candidates), and
@@ -1176,13 +1152,10 @@ must not link or create through this engine.
 
 ### External linking prompt contract
 
-The existing Jinja inputs remain `name`, `context`, `entities`. **`context` is now
-a mapping**, containing `name`, `aliases`, `short_description`, `description`,
-`descriptions`, `captions`, and ordered `sources`. Each source contains exact OCR
-name/context, detection/cluster proposals, page provenance and source spans.
-`entities` contains hydrated app records with trusted zero-based `item_id`,
-`entity_id`, `entity_type`, `name`, aliases and descriptions. Render mappings with
-`tojson` rather than assuming `context` is a caption string.
+The [entity matching request reference](LLM_REQUESTS.md#entity_matching)
+describes the `name`, `context` and `entities` placeholders and their fields.
+The source name renders once. Candidate `item_id` identifies the result within
+the request, and the engine keeps the persistent app ID internally for linking.
 
 The [entity matching template](../resources/prompts/entity_matching.json)
 documents these structured inputs and their evidence limits. Configure it explicitly

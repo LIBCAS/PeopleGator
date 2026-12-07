@@ -167,19 +167,18 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
         names.extend(n for c in unit.clusters for m in c.text_entities for n in (m.proposed_name, m.name))
         return _strings(names)
 
-    def _evidence(self, unit, identities):
+    def _evidence(self, unit, aliases):
         """Construct matching-specific source payloads from original model references.
 
         Args:
             unit: Original cluster/face reference group.
-            identities: Current identities, read before this unit is processed.
+            aliases: Other names for the source, excluding its main proposal.
         """
-        names = self._names(unit, identities)
         descriptions = _strings([d for c in unit.clusters for d in (c.short_description, c.description)] +
                                 [m.description for c in unit.clusters for m in c.text_entities])
-        sources = [mention.to_evidence_record('text', cluster)
+        sources = [mention.to_evidence_record(cluster)
                    for cluster in unit.clusters for mention in cluster.text_entities]
-        return {'name': names[0] if names else '', 'aliases': names[1:],
+        return {'aliases': aliases,
                 'short_description': next((_text(c.short_description) for c in unit.clusters
                                            if _text(c.short_description)), ''),
                 'description': next((_text(c.description) for c in unit.clusters if _text(c.description)),
@@ -276,8 +275,8 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             identities = unit.identities()
             resolved = [i.peoplegator_id for i in identities if i.peoplegator_id is not None]
             if resolved:
-                source = self._evidence(unit, identities)
-                known.extend((source, entity_id) for entity_id in resolved)
+                names = self._names(unit, identities)
+                known.extend((names, entity_id) for entity_id in resolved)
         logger.info('Entity matching: %d document identity units', len(units))
         linked = failed = skipped = 0
         for position, unit in enumerate(units):
@@ -295,8 +294,8 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 self._apply(document, unit, next(iter(protected)))
                 linked += 1
                 continue
-            source = self._evidence(unit, identities)
-            name = source['name']
+            names = self._names(unit, identities)
+            name = names[0] if names else ''
             if (not name or not any(c.isalpha() for c in name)
                     or name.casefold() in {'none', 'null', 'unknown', 'unnamed', 'unidentified', 'person'}):
                 logger.debug('Entity unit %d: no usable person proposal', position)
@@ -305,9 +304,9 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             pending = document.entity_linking_journal
             targets = [*unit.clusters, *identities]
             receipts = [r for r in pending if any(a is b for a in targets for b in r['targets'])]
-            names = _name_keys([name, *source['aliases']])
+            name_keys = _name_keys(names)
             if any(record['state'] == 'uncertain' and (record in receipts or
-                   names & _name_keys([record['source']['name'], *record['source']['aliases']]))
+                   name_keys & _name_keys([record['source']['name'], *record['source']['aliases']]))
                    for record in pending):
                 logger.warning('Entity unit %d: uncertain prior create; manual reconciliation with app required before retry', position)
                 skipped += 1
@@ -315,13 +314,14 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             completed = next((r for r in receipts if r['state'] == 'created'), None)
             if completed is not None:
                 self._apply(document, unit, completed['entity_id'])
-                known.append((source, completed['entity_id']))
+                known.append((names, completed['entity_id']))
                 linked += 1
                 continue
+            source = self._evidence(unit, names[1:])
             operation = 'candidate retrieval'
             interactions = None
             try:
-                candidates = self._candidates(source, known, cache)
+                candidates = self._candidates(names, source['descriptions'], known, cache)
                 logger.debug('Document %s, entity unit %d: %d candidate entities before matching decision',
                              document.id, position, len(candidates))
                 operation = 'LLM decision'
@@ -334,8 +334,12 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 if decision.action == 'select':
                     entity = candidates[decision.item_id]
                 else:
+                    receipt_source = dict(source, name=name, sources=[
+                        dict(mention, provenance='text') for mention in source['sources']
+                    ])
                     record = {
-                        'state': 'uncertain', 'targets': tuple(targets), 'source': source, 'entity_id': None,
+                        'state': 'uncertain', 'targets': tuple(targets), 'entity_id': None,
+                        'source': receipt_source,
                         'description': decision.description, 'short_description': decision.short_description,
                     }
                     pending.append(record)  # Journal before POST: its success may be unknowable.
@@ -385,7 +389,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             if decision.action == 'select':
                 self._update_descriptions(position, entity, decision)
             cache[entity['entity_id']] = entity
-            known.append((source, entity['entity_id']))
+            known.append((names, entity['entity_id']))
             linked += 1
         log_summary = logger.warning if failed or skipped else logger.info
         log_summary('Entity matching summary: %d processed; %d linked; %d failed; %d skipped',
@@ -416,15 +420,16 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             return
         entity.update(changes)
 
-    def _candidates(self, source, known, cache):
+    def _candidates(self, names, descriptions, known, cache):
         """Retrieve and hydrate unique candidates; failures never become zero hits.
 
         Args:
-            source: Source names, aliases and contextual facts.
-            known: Earlier resolved/created source records and protected IDs.
+            names: Canonical source proposal and aliases.
+            descriptions: Contextual facts used as additional search terms.
+            known: Names and app IDs of earlier resolved, created or protected sources.
             cache: Validated app records already read during this run.
         """
-        queries = _strings([source['name'], *source['aliases'], *source['descriptions']])
+        queries = _strings([*names, *descriptions])
         response = self.db_api_service.search_entities(query=queries)
         if not isinstance(response, dict) or not isinstance(response.get('items'), list):
             raise _MatchingValidationError('invalid candidate search response')
@@ -433,9 +438,9 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             if not isinstance(hit, dict) or not _text(hit.get('entity_id')):
                 raise _MatchingValidationError('invalid candidate search hit')
             ids.append(hit['entity_id'])
-        names = _name_keys([source['name'], *source['aliases']])
-        ids.extend(entity_id for previous, entity_id in known
-                   if names & _name_keys([previous['name'], *previous['aliases']]))
+        name_keys = _name_keys(names)
+        ids.extend(entity_id for previous_names, entity_id in known
+                   if name_keys & _name_keys(previous_names))
         result = []
         for entity_id in dict.fromkeys(ids):
             if entity_id not in cache:
@@ -465,7 +470,12 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             A validated explicit decision; invalid decisions raise safely.
         """
         source = caption if isinstance(caption, dict) else {'captions': [caption] if caption else []}
-        entities = [dict(entity, item_id=index) for index, entity in enumerate(db_entities)]
+        entities = [
+            dict(item_id=index, entity_type=entity['entity_type'], name=entity['name'],
+                 aliases=entity.get('aliases'), description=entity.get('description'),
+                 short_description=entity.get('short_description'))
+            for index, entity in enumerate(db_entities)
+        ]
         source_has_description = (any(_text(source.get(key)) for key in ('short_description', 'description'))
                                   or any(_text(value) for value in (source.get('descriptions') or [])))
 
