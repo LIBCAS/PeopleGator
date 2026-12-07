@@ -649,8 +649,10 @@ model-generated schemas take precedence over that inherited shared setting,
 matching the existing face/entity engines.
 
 The result contains an `entities` array. Each entity has canonical `name`,
-literal `type=being`, nullable `info`, and a `mentions` array of verbatim
-`name`/`context` pairs. The [detection template](../resources/prompts/text_entity_detection.json)
+literal `type=being`, nullable `info`, five nullable structured fields, and a
+`mentions` array of verbatim `name`/`context` pairs. The structured fields are
+`first_name`, `middle_names`, `surname`, `birth_date` and `death_date`. The
+[detection template](../resources/prompts/text_entity_detection.json)
 renders the sole `text` input as a JSON-quoted OCR chunk, with no images. It treats
 OCR as untrusted data, includes real, fictional and mythological beings, and asks
 for an empty `entities` array when none occur. `info` means a concise identifying
@@ -663,6 +665,9 @@ and honorifics, and linguistically reliable citation forms in the canonical
 proposal. For example, it asks for `Jan Novák` as the proposal while preserving
 `JAN NOVÁK` as the OCR mention.
 These extractive instructions complement the source-mapping checks below.
+The model returns null for unknown name parts and normalizes life dates to the
+precision supported by the chunk. See the [request and response contract](LLM_REQUESTS.md#text_entity_detection)
+for the date formats and null cases.
 
 Models require strings without coercing numbers to text, nonblank names/evidence,
 and the literal type `being`. Strings retain original Unicode and whitespace.
@@ -696,8 +701,9 @@ lines and half-open transcription offsets. A single-line mention has one tuple
 and a multiline mention has one tuple per original line interval. Synthetic
 separators have no span. Consumers use the original line for OCR and spatial
 association. Each new detection gets a page identity with unique page-local
-tag and MODS IDs. Its person identity holds the canonical name and supporting
-description, with a null app ID. Imported occurrences can lack a page identity.
+tag and MODS IDs. Its person identity holds the canonical name, supporting
+description and five structured values as returned by the model, with a null app
+ID. Imported occurrences can lack a page identity.
 `identity_name` reports the canonical name when present, including before app linking.
 
 Occurrences deduplicate by their ordered line references and offsets. Distinct

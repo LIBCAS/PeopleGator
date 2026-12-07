@@ -240,35 +240,75 @@ def test_detection_resource_renders_real_input_and_generated_model_schema(factor
                    'standard personal-name capitalization', 'titles, ranks and honorifics',
                    'canonical citation form', 'linguistically reliable',
                    'JAN NOVÁK → Jan Novák', 'expand unsupported initials',
-                   'preserving Unicode, spelling, capitalization, inflection, whitespace'):
+                   'preserving Unicode, spelling, capitalization, inflection, whitespace',
+                   'YYYY-MM-DD', 'YYYY-MM', 'YYYY', 'incomplete years', 'date ranges'):
         assert phrase in system
     assert 'source-language info' not in system
     assert request['text']['format']['schema'] == TextEntityDetectionResult.model_json_schema()
     assert not caplog.records
 
 
-@pytest.mark.parametrize('populated', [False, True])
-def test_detection_resource_typed_response_and_description(populated, resource_engine, monkeypatch, caplog):
+@pytest.mark.parametrize('ocr, structured', [
+    ('Nikdo 👋', None),
+    ('JAN ANTONÍN NOVÁK, spisovatel, nar. v březnu 1875, zemř. 20. června 1942 😀',
+     ('Jan', 'Antonín', 'Novák', '1875-03', '1942-06-20')),
+    ('NOVÁK, spisovatel, nar. 1875 😀', (None, None, 'Novák', '1875', None)),
+])
+def test_detection_resource_typed_response_and_identity(ocr, structured, resource_engine, monkeypatch, caplog):
+    from people_gator.core.db import DatabaseApiService
     from people_gator.engines import llm
     from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout
     from people_gator.engines.text_entity_detection import TextEntityDetectionResult
     engine = resource_engine('TEXT_ENTITY_DETECTION')
     page = PeopleGatorPageLayout()
     page.from_pagexml(str(ROOT / 'tests/resources/text_chunking/input.page.xml'))
+    line = next(line for region in page.regions for line in region.lines if line.id == 'l3')
+    line.transcription = ocr
     document = PeopleGatorDocument(page_layouts=[page])
-    payload = {'entities': [{'name': 'Karel Čapek', 'type': 'being', 'info': 'spisovatel',
-                            'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'}]}] if populated else []}
+    database = Mock(side_effect=AssertionError('Detection accesses PeopleGatorApp'))
+    monkeypatch.setattr(DatabaseApiService, '__init__', database)
+    if structured is None:
+        payload = {'entities': []}
+    else:
+        first_name, middle_names, surname, birth_date, death_date = structured
+        canonical_name = 'Jan Antonín Novák' if first_name is not None else 'Novák'
+        ocr_name = ocr.split(',', 1)[0]
+        payload = {'entities': [{
+            'name': canonical_name, 'type': 'being', 'info': 'spisovatel',
+            'first_name': first_name, 'middle_names': middle_names, 'surname': surname,
+            'birth_date': birth_date, 'death_date': death_date,
+            'mentions': [{'name': ocr_name, 'context': ocr}],
+        }]}
     create = Mock(return_value=responses_result(status='completed', output_text=json.dumps(payload)))
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
-    engine.process_document(document)
-    assert len(page.text_entities) == int(populated)
-    if populated:
+    assert engine.process_document(document) is document
+    if structured is None:
+        assert page.text_entities == []
+    else:
         mention, = page.text_entities
-        identity = mention.page_identity.identity
-        assert (mention.name, identity.name, identity.description) == ('Čapek', 'Karel Čapek', 'spisovatel')
-        assert mention.spans
+        wrapper = mention.page_identity
+        identity = wrapper.identity
+        assert (mention.name, mention.context) == (ocr_name, ocr)
+        assert mention.spans == [(line, 0, len(ocr_name))]
+        assert mention.spans[0][0] is line
+        assert (wrapper.tag_id, wrapper.mods_id) == ('person_text_001', 'MODS_PERSON_TEXT_0001')
+        assert (identity.name, identity.description, identity.peoplegator_id) == (canonical_name, 'spisovatel', None)
+        assert (identity.first_name, identity.middle_names, identity.surname,
+                identity.birth_date, identity.death_date) == structured
+        assert vars(mention).keys() == {'name', 'context', 'spans', 'page_identity'}
+        assert not {'first_name', 'middle_names', 'surname', 'birth_date', 'death_date'} & vars(wrapper).keys()
+    database.assert_not_called()
+    assert document.text_entity_clusters == []
+    create.assert_called_once()
     request = create.call_args.kwargs
-    assert json_section(request['input'][1]['content'][0]['text'], 'OCR_CHUNK').startswith('Čapek 😀')
+    system, user = request['input']
+    assert system['role'] == 'system'
+    system_content, = system['content']
+    assert system_content['type'] == 'input_text'
+    assert user['role'] == 'user'
+    user_content, = user['content']
+    assert user_content['type'] == 'input_text'
+    assert json_section(user_content['text'], 'OCR_CHUNK') == f'{ocr}\n Karel \nMarie'
     assert request['text']['format']['schema'] == TextEntityDetectionResult.model_json_schema()
     assert not caplog.records
 
@@ -425,6 +465,8 @@ def test_parse_folder_config_deployment_retains_engine_order_and_source_mapping(
         (inputs / f'p{i}.xml').write_bytes(fixture.read_bytes())
 
     extraction = {'entities': [{'name': 'Karel Čapek', 'type': 'being', 'info': 'spisovatel',
+                               'first_name': None, 'middle_names': None, 'surname': None,
+                               'birth_date': None, 'death_date': None,
                                'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'}]}]}
     grouping = {'clusters': [{'name': 'Karel Čapek', 'short_description': None,
                               'long_description': None, 'entity_indices': [1, 2]}]}

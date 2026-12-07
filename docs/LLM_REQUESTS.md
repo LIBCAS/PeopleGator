@@ -26,11 +26,22 @@ nonblank chunk.
 | `entities[].name` | string | Canonical name proposed from OCR. |
 | `entities[].type` | literal `"being"` | Covers real, fictional and mythological beings. |
 | `entities[].info` | string or null | Source-grounded identifying description in the source language. |
+| `entities[].first_name` | string or null | First name supported by the OCR chunk. |
+| `entities[].middle_names` | string or null | Middle names supported by the OCR chunk, in one string. |
+| `entities[].surname` | string or null | Surname supported by the OCR chunk. |
+| `entities[].birth_date` | string or null | Birth date normalized by the model to the precision supported by the chunk. |
+| `entities[].death_date` | string or null | Death date normalized by the model to the precision supported by the chunk. |
 | `entities[].mentions` | array | Original occurrences, each with a verbatim `name` and contiguous `context` string. |
 
+The response schema requires all five structured fields. The model uses
+`YYYY-MM-DD` when year, month and day are known, `YYYY-MM` when only year and
+month are known, and `YYYY` when only the year is known. Unknown name components,
+unsupported dates, incomplete years and date ranges are null.
+
 The engine locates returned strings in the original chunk and maps them to
-OCR lines with internal offsets. The canonical name and description populate the
-accepted occurrence's person identity. The request has no images.
+OCR lines with internal offsets. Each accepted occurrence's person identity
+receives the canonical name, description and five structured values directly
+from the response. The app ID remains null. The request has no images.
 
 ## TEXT_ENTITY_CLUSTERING
 

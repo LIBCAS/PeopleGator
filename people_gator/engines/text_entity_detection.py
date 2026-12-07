@@ -44,6 +44,11 @@ class TextEntityResult(BaseModel):
     name: str
     type: Literal['being']
     info: str | None
+    first_name: str | None
+    middle_names: str | None
+    surname: str | None
+    birth_date: str | None
+    death_date: str | None
     mentions: list[TextEntityMentionResult]
     model_config = ConfigDict(extra='forbid', strict=True)
     _rejected_mentions: int = PrivateAttr(default=0)
@@ -256,7 +261,10 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                         continue
                     detected_mention = PeopleGatorTextEntityMention(
                         name=chunk.text[start:end], context=chunk.text[a:b], spans=spans)
-                    identity = PeopleGatorIdentity(entity.name, None, description=entity.info)
+                    identity = PeopleGatorIdentity(
+                        entity.name, None, description=entity.info, first_name=entity.first_name,
+                        middle_names=entity.middle_names, surname=entity.surname,
+                        birth_date=entity.birth_date, death_date=entity.death_date)
                     staged[key] = (page, detected_mention, identity)
             logger.debug('Text detection page=%s chunk=%d entities=%d rejected=%d',
                          chunk.page.id, number, len(result.entities), rejected)

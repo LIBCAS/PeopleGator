@@ -404,6 +404,8 @@ def test_detection_then_clustering_parser_xml(format, engine, tmp_path, monkeypa
         seen.append(response_model)
         if response_model is TextEntityDetectionResult:
             return {'entities': [{'name': 'Karel Čapek', 'type': 'being', 'info': 'spisovatel',
+                'first_name': None, 'middle_names': None, 'surname': None,
+                'birth_date': None, 'death_date': None,
                 'mentions': [{'name': 'Čapek', 'context': 'Čapek 😀'}]}]}
         return {'clusters': [cluster([1, 2])]}
     monkeypatch.setattr(LLMPrompter, '__call__', predict)

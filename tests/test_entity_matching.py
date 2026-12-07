@@ -497,8 +497,10 @@ def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch
         person = PeopleGatorIdentity(canonical_name, peoplegator_id=None)
         face(page, person, source=source)
 
-    detection = {'entities': [dict(name=canonical_name, type='being', info=None, mentions=[
-        dict(name=name, context=context) for name, context in zip(original_names, contexts)])]}
+    detection = {'entities': [dict(
+        name=canonical_name, type='being', info=None, first_name=None, middle_names=None,
+        surname=None, birth_date=None, death_date=None,
+        mentions=[dict(name=name, context=context) for name, context in zip(original_names, contexts)])]}
     clustering = {'clusters': [dict(name=canonical_name, entity_indices=[1, 2],
                                     short_description=None, long_description=None)]}
     matching = decision('create', name=canonical_name, short_description='', description='')
