@@ -2,6 +2,7 @@ import cv2
 import logging
 
 from http import HTTPStatus
+from typing import Literal
 from urllib.parse import urljoin
 from uuid import UUID
 
@@ -12,6 +13,26 @@ from people_gator.core.layout import PeopleGatorFaceRegionLayout, PeopleGatorIde
 
 
 logger = logging.getLogger(__name__)
+
+
+class AppPersonResponse(BaseModel):
+    """Confirmed person fields shared by the app's GET, POST and PATCH entity responses."""
+
+    entity_id: str = Field(strict=True, pattern=r"\S")
+    entity_type: Literal["person"]
+    name: str = Field(strict=True, pattern=r"\S")
+    description: str | None
+    short_description: str | None
+    wikidata_id: str | None
+    nlcr_authority_id: str | None
+
+    def to_identity(self):
+        """Decode confirmed app values into the local person identity representation."""
+        if self.nlcr_authority_id:
+            raise ValueError("The local NLCR authority key is unresolved")
+        return PeopleGatorIdentity(
+            self.name, self.entity_id, {"wikidata": self.wikidata_id} if self.wikidata_id else None,
+            description=self.description, short_description=self.short_description)
 
 
 class FaceModelResponse(BaseModel):

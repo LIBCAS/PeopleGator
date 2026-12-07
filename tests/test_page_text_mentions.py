@@ -523,6 +523,8 @@ def test_document_reload_derives_multiline_addresses_from_page_position_and_id(a
     assert doc.page_order == ['p1', 'p0']
     assert doc.text_entity_clusters[0].text_entities == [
         mention for page in doc.page_layouts for mention in page.text_entities if mention.page_identity]
+    cluster = doc.text_entity_clusters[0]
+    assert all(mention.page_identity.identity is cluster.identity for mention in cluster.text_entities)
 
     for index, page in enumerate(doc.page_layouts):
         multiline = next(mention for mention in page.text_entities if len(mention.spans) == 2)
@@ -538,6 +540,40 @@ def test_document_reload_derives_multiline_addresses_from_page_position_and_id(a
         reloaded = parse_layout(etree.parse(output / f'{page_id}.xml').getroot())
         assert len(reloaded.text_entities) == 3
         assert any(len(mention.spans) == 2 for mention in reloaded.text_entities)
+
+
+@pytest.mark.parametrize('changed', [
+    {'name': 'Different canonical name'}, {'description': 'Different description'},
+    {'other_ids': {'wikidata': 'Q2'}},
+])
+def test_document_reload_keeps_inconsistent_linked_snapshots(annotated_page, tmp_path, caplog, changed):
+    from lxml import etree
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorIdentity
+
+    output = tmp_path / 'output'
+    output.mkdir()
+    original_identity = annotated_page.text_entities[0].page_identity.identity
+    before = original_identity.to_dict()
+    after = before | changed
+    for page_id, values in [('p0', before), ('p1', after)]:
+        for mention in annotated_page.text_entities:
+            if mention.page_identity is not None:
+                mention.page_identity.identity = PeopleGatorIdentity.from_dict(values)
+        root = serialized_page(annotated_page)
+        root.find('pc:Page', NS).set('imageFilename', f'{page_id}.jpg')
+        etree.ElementTree(root).write(tmp_path / f'{page_id}.xml', encoding='utf-8')
+
+    with caplog.at_level(logging.WARNING):
+        document = PeopleGatorDocument(page_xmls_dir=str(tmp_path))
+    cluster, = document.text_entity_clusters
+    assert cluster.identity is None
+    assert len(cluster.text_entities) == 4
+    assert [member.page_identity.identity.to_dict() for member in cluster.text_entities] == [before, before, after, after]
+    assert 'inconsistent linked snapshots' in caplog.text
+    document.to_pagexml(str(output))
+    for page_id, expected in [('p0', before), ('p1', after)]:
+        layout = parse_layout(etree.parse(output / f'{page_id}.xml').getroot())
+        assert [m.page_identity.identity.to_dict() for m in layout.text_entities if m.page_identity] == [expected] * 2
 
 
 @pytest.mark.parametrize('legacy', [False, True])
@@ -582,3 +618,78 @@ def test_checkpoint_resume_keeps_page_order_and_loaded_sources(annotated_page, t
                 assert line is next(candidate for candidate in page.lines_iterator() if candidate.id == line.id)
             restored_spans.append([(line.id, start, end) for line, start, end in sources])
     assert restored_spans == expected_spans
+
+
+@pytest.mark.parametrize('refresh_fails', [False, True])
+def test_app_processing_refreshes_loaded_clusters_before_engines(
+        annotated_page, tmp_path, refresh_fails, caplog):
+    from configparser import ConfigParser
+    from unittest.mock import Mock, call
+
+    from lxml import etree
+
+    from people_gator.core.document_parser import DocumentParser
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageIdentity
+
+    xml_dir = tmp_path / 'xml'
+    xml_dir.mkdir()
+    output_dir = tmp_path / 'output'
+    output_dir.mkdir()
+    first, _, multiline = annotated_page.text_entities
+    multiline.page_identity = PeopleGatorPageIdentity.from_dict(first.page_identity.to_dict())
+    multiline.page_identity.identity.peoplegator_id = '4b9e646a-8e72-4399-8f25-d77f5782ecd2'
+    first_id = first.page_identity.identity.peoplegator_id
+    second_id = multiline.page_identity.identity.peoplegator_id
+    for page_id, name in [('p0', 'First snapshot'), ('p1', 'Second snapshot')]:
+        first.page_identity.identity.name = name
+        root = serialized_page(annotated_page)
+        root.find('pc:Page', NS).set('imageFilename', f'{page_id}.jpg')
+        etree.ElementTree(root).write(xml_dir / f'{page_id}.xml', encoding='utf-8')
+
+    document = PeopleGatorDocument(page_xmls_dir=str(xml_dir))
+    conflicting, consistent = document.text_entity_clusters
+    before = [member.page_identity for member in conflicting.text_entities]
+    snapshots = [wrapper.identity for wrapper in before]
+    original_spans = [tuple(member.spans) for member in conflicting.text_entities]
+    assert conflicting.identity is None
+    assert [person.name for person in snapshots] == ['First snapshot', 'Second snapshot']
+
+    def detail(entity_id):
+        if entity_id == first_id and refresh_fails:
+            raise ConnectionError('private response')
+        return dict(entity_id=entity_id, entity_type='person', name='Confirmed ' + entity_id,
+                    description='Current details', short_description='Current summary',
+                    wikidata_id='Q42', nlcr_authority_id=None)
+
+    parser = DocumentParser(ConfigParser(), 'cpu', str(tmp_path))
+    parser.db_api_service = Mock()
+    parser.db_api_service.get_entity_info.side_effect = detail
+
+    def observe(current):
+        assert current is document
+        assert consistent.identity.name == 'Confirmed ' + second_id
+        assert all(m.page_identity.identity is consistent.identity for m in consistent.text_entities)
+        if refresh_fails:
+            assert conflicting.identity is None
+            assert all(wrapper.identity is person for wrapper, person in zip(before, snapshots, strict=True))
+        else:
+            assert conflicting.identity.name == 'Confirmed ' + first_id
+            assert conflicting.identity.description == 'Current details'
+            assert conflicting.identity.other_ids == {'wikidata': 'Q42'}
+            assert all(wrapper.identity is conflicting.identity for wrapper in before)
+        return current
+
+    engine = Mock()
+    engine.process_document.side_effect = observe
+    parser.engines = [engine]
+    with caplog.at_level(logging.WARNING):
+        assert parser.process_document(document) is document
+    engine.process_document.assert_called_once_with(document)
+    assert [member.page_identity for member in conflicting.text_entities] == before
+    assert [tuple(member.spans) for member in conflicting.text_entities] == original_spans
+    assert ('refresh failed' in caplog.text) == refresh_fails
+    assert 'private response' not in caplog.text
+
+    document.to_pagexml(str(output_dir))
+    assert parser.db_api_service.get_entity_info.call_args_list == [call(first_id), call(second_id)]
+    assert sorted(p.name for p in output_dir.iterdir()) == ['p0.xml', 'p1.xml']

@@ -283,8 +283,12 @@ still load.
 
 PAGE carries the OCR name, source spans and any page identity for the
 occurrence. Canonical names and descriptions live in the nested person
-identity. Imported mentions have empty OCR context. OCR context and cluster
-membership are available in [processing checkpoints](CHECKPOINTS.md).
+identity, including when its app ID is null. Imported mentions have empty OCR
+context. OCR context and cluster membership are available in
+[processing checkpoints](CHECKPOINTS.md). After loading all pages, PeopleGator
+rebuilds linked clusters by app ID. Consistent occurrence snapshots share an
+existing identity; inconsistent snapshots remain on their original wrappers
+with a warning.
 
 The writer adds or replaces `text_entities` in the JSON object emitted by
 PERO OCR and removes that member when the line has no current mentions.
@@ -372,13 +376,15 @@ through app export below. See
 
 ## In-memory linked text and face identities
 
-After `ENTITY_MATCHING`, a resolved cluster's `identity.peoplegator_id` and every
-original member's `page_identity.identity.peoplegator_id` contain the same app ID.
-Explicitly shared or uniquely caption-supported named faces receive that ID too.
-Existing identity objects, authority IDs and page-local XML/provenance fields are
-retained. New text wrappers have unique nonblank tag/MODS IDs; unresolved clusters
-receive no fabricated wrapper or app ID. Distribution skips conflicting protected
-IDs and never rebuilds document clusters by database ID.
+After a successful text link, each member wrapper refers to the same person
+object as its consolidated cluster. Face identities keep their existing
+association behavior. Page-local XML identifiers, provenance and OCR occurrence
+fields stay on the original wrappers and mentions. Conflicting linked app IDs
+block distribution.
+
+The app-connected processing workflow refreshes known linked text people before
+engines or export. PAGE output writes the resulting in-memory snapshots and
+keeps locally available snapshots when a refresh fails.
 
 This is the handoff for step 7 of #33. The PAGE writer can persist member
 occurrences, their spans and page identities. The app exporter handles linked and

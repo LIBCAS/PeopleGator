@@ -901,8 +901,8 @@ observed, reliably recognizable variants, and require no language labels.
 Generated descriptive facts come from the descriptions on member identities. The template
 uses OCR `context` for disambiguation only. A singleton
 in an LLM-proposed partition copies its description into both description fields
-(or null if absent). An isolated component bypasses the LLM, retaining its
-original description with `short_description=None`.
+(or null if absent). An isolated component bypasses the LLM and preserves the
+available descriptions and authority IDs in its new consolidated identity.
 
 `TextEntityClusteringResult` has `clusters: list[TextEntityClusterResult]`. Each
 nested result has `name: str`, nullable `short_description` and
@@ -1190,24 +1190,31 @@ retain their existing meaning.
 
 ### Propagation, protected links and retry limits
 
-Every non-null existing app ID is protected, irrespective of origin; the model
-has no reliable manual/verified state, so linking conservatively protects all of
-them. Conflicting IDs are never merged or reset. A single protected ID can fill
-missing IDs in its explicit unit without another API operation. Original identity
-objects, names, authority IDs, face/page provenance, OCR spellings, source spans,
-line offsets and cluster membership remain intact. New wrappers share the cluster
-identity; existing wrappers/identities retain their own local metadata and receive
-the same app ID. No database-ID regrouping is performed.
+Every non-null existing app ID is protected, irrespective of origin. Different
+linked app IDs block distribution. On resolution, the cluster's person identity
+receives the app ID, and its member page wrappers refer to that exact object.
+Their page-local XML IDs, provenance, OCR text and spans stay intact. The model
+allocates unique `person_text_*` and `MODS_PERSON_TEXT_*` IDs for members that
+need wrappers.
 
-`distribute_text_entity_identities(clusters=None)` now distributes resolved IDs
-only, skips conflicting/unresolved clusters, preserves existing identity objects
-and allocates unique nonblank `person_text_*` / `MODS_PERSON_TEXT_*` IDs when a
-mention needs a wrapper. The optional subset argument supports focused propagation;
-XML export uses the same safe helper. Individual linked and unlinked mentions
-can round-trip through [PAGE XML](OUTPUT_FORMATS.md#page-text-mentions) and can
-be sent through [app export](#text-mention-export). Document-level cluster
-persistence in XML and PeopleGatorApp remains follow-up work under
-[#33](https://github.com/LIBCAS/PeopleGator/issues/33).
+PAGE loading rebuilds linked clusters by app ID. When the member snapshots
+agree, they share an existing person object. When they disagree, the members
+keep their snapshots and the rebuilt cluster has no consolidated identity.
+The loader logs the inconsistency. See
+[PAGE text mentions](OUTPUT_FORMATS.md#page-text-mentions) for the stored fields.
+
+With a configured app client, document processing fetches each distinct linked
+text person once before running engines or exporting, including in an
+export-only run. Confirmed records supply the canonical name, descriptions and
+supported authority data. Failed or unusable lookups preserve the original
+links and snapshots. XML readers and writers use locally available data.
+An existing linked occurrence remains eligible for app export if its refresh
+fails.
+
+For a new match, confirmed person fields come from the entity response. If the
+description PATCH fails, a successful selection retains its association and
+uses the previously confirmed record. Replay of a completed text create can
+retrieve its person fields without repeating the POST.
 
 Successful units apply immediately. A recoverable candidate search/details,
 LLM request/decision or entity-create failure logs an error, leaves that unit's

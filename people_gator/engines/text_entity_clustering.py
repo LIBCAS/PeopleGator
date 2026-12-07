@@ -148,9 +148,14 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
             mention: Original mention object; never mutated.
         """
         identity = mention.page_identity.identity if mention.page_identity is not None else None
-        description = identity.description if identity is not None else None
-        return PeopleGatorTextEntityCluster([mention], PeopleGatorIdentity(
-            _names(mention)[0], None, description=description))
+        name, _ = _names(mention)
+        if identity is None:
+            consolidated = PeopleGatorIdentity(name, None)
+        else:
+            consolidated = PeopleGatorIdentity(
+                name, None, other_ids=identity.other_ids.copy() if identity.other_ids is not None else None,
+                description=identity.description, short_description=identity.short_description)
+        return PeopleGatorTextEntityCluster([mention], consolidated)
 
     @staticmethod
     def _protected(document):

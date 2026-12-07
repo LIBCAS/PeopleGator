@@ -236,3 +236,80 @@ def test_failed_put_skips_only_the_affected_face(run_cli, caplog):
         ('linked', EXISTING_ID), ('unlinked', None), ('legacy', 'invalid-uuid')]
     assert 'Failed to resolve entity' in caplog.text
     assert 'Created face skipped' not in caplog.text
+
+
+@pytest.mark.parametrize('outcome', ['confirmed', 'not_found', 'invalid'])
+def test_export_only_refreshes_linked_text_once_and_exports_on_lookup_failure(run_cli, outcome, caplog):
+    connector, run = run_cli
+    record = {
+        'entity_id': PERSON_ID, 'entity_type': 'person', 'name': 'Confirmed name',
+        'description': 'Confirmed description', 'short_description': 'Confirmed summary',
+        'wikidata_id': 'Q155855', 'nlcr_authority_id': None,
+    }
+    source_id_to_payload = {}
+
+    def text_region(page_id):
+        entry = {
+            'mention_id': 'occurrence-1', 'type': 'person', 'name': 'OCR name', 'start': 0, 'end': 8,
+            'page_identity': {
+                'tag_id': 'person-' + page_id, 'mods_id': 'MODS_PERSON-' + page_id,
+                'record_identifier': 'record-' + page_id, 'confidence': .9,
+                'identity': {'name': 'Stale name', 'peoplegator_id': PERSON_ID,
+                             'description': 'Old description', 'short_description': 'Old summary',
+                             'other_ids': {'wikidata': 'Q1'}},
+            },
+        }
+        custom = escape(json.dumps({'text_entities': [entry]}), quote=True)
+        return ('<TextRegion id="ocr"><Coords points="0,0 30,0 30,16 0,16"/>'
+                f'<TextLine id="line" custom="{custom}"><Coords points="1,1 29,1 29,12 1,12"/>'
+                '<Baseline points="1,9 29,9"/><TextEquiv><Unicode>OCR name</Unicode></TextEquiv>'
+                '</TextLine></TextRegion>')
+
+    def get(url, params=None):
+        if url == API + '/documents/lookup':
+            return response(200, {'source_id': 'app-document'})
+        if url == API + '/pages/lookup':
+            return response(200, {'source_id': SOURCE_IDS[params['page_id']]})
+        if url == API + '/face-models':
+            return response(200, {'items': []})
+        assert url == f'{API}/entities/{PERSON_ID}'
+        if outcome == 'not_found':
+            return response(404)
+        return response(200, record if outcome == 'confirmed' else dict(record, entity_type='organization'))
+
+    def post(url, json):
+        assert url == API + '/text-mentions'
+        source_id_to_payload[json['source_id']] = json
+        return response(201, dict(json, mention_id=EXISTING_ID))
+
+    connector.get.side_effect = get
+    connector.post.side_effect = post
+    connector.put.return_value = response(200, {})
+    with caplog.at_level(logging.WARNING):
+        document = run({page_id: [text_region(page_id)] for page_id in SOURCE_IDS})
+
+    assert connector.get.call_args_list.count(call(f'{API}/entities/{PERSON_ID}')) == 1
+    cluster, = document.text_entity_clusters
+    assert len(cluster.text_entities) == 2
+    for page, mention in zip(document.page_layouts, cluster.text_entities, strict=True):
+        assert mention.page_identity.identity is cluster.identity
+        assert mention.page_identity.tag_id == 'person-' + page.id
+        assert mention.page_identity.mods_id == 'MODS_PERSON-' + page.id
+        assert mention.page_identity.record_identifier == 'record-' + page.id
+        assert mention.page_identity.confidence == .9
+        assert mention.spans == [(page.regions[0].lines[0], 0, 8)]
+        assert source_id_to_payload[SOURCE_IDS[page.id]] == {
+            'name': 'OCR name', 'context': None, 'entity_id': PERSON_ID,
+            'source_id': SOURCE_IDS[page.id], 'entity_link_state': 'automatic',
+        }
+    if outcome == 'confirmed':
+        assert cluster.identity.name == 'Confirmed name'
+        assert cluster.identity.description == 'Confirmed description'
+        assert cluster.identity.short_description == 'Confirmed summary'
+        assert cluster.identity.other_ids == {'wikidata': 'Q155855'}
+    else:
+        assert cluster.identity.name == 'Stale name'
+        assert cluster.identity.description == 'Old description'
+        assert cluster.identity.short_description == 'Old summary'
+        assert cluster.identity.other_ids == {'wikidata': 'Q1'}
+        assert 'linked text identity refresh' in caplog.text.lower()

@@ -51,6 +51,51 @@ def candidate(entity_id='existing', name='Karel Čapek', description='Czech writ
             'aliases': ['K. Čapek'], 'description': description, 'short_description': '', **options}
 
 
+def test_confirmed_create_fields_are_shared_in_place(engine):
+    doc = document()
+    cluster, = doc.text_entity_clusters
+    identity = cluster.identity
+    engine.db_api_service.create_entity.return_value = candidate(
+        'created', description='App-confirmed long description',
+        wikidata_id='Q42', nlcr_authority_id=None) | {'short_description': 'Confirmed summary'}
+
+    engine.process_document(doc)
+
+    assert cluster.identity is identity
+    assert (identity.peoplegator_id, identity.name) == ('created', 'Karel Čapek')
+    assert (identity.description, identity.short_description) == ('App-confirmed long description', 'Confirmed summary')
+    assert identity.other_ids == {'wikidata': 'Q42'}
+    assert all(mention.page_identity.identity is identity for mention in doc.text_entities)
+    engine.db_api_service.get_entity_info.assert_not_called()
+
+
+@pytest.mark.parametrize('update_succeeds', [False, True])
+def test_selection_shares_confirmed_person_and_only_confirmed_description_updates(engine, update_succeeds):
+    doc = document()
+    cluster, = doc.text_entity_clusters
+    identity = cluster.identity
+    selected = candidate('existing', 'Canonical app name', description='Stored details',
+                         wikidata_id='Q42', nlcr_authority_id=None) | {'short_description': 'Stored summary'}
+    updated = selected | {'description': 'New details', 'short_description': 'New summary'}
+    engine.db_api_service.search_entities.return_value = {'items': [selected]}
+    engine.db_api_service.get_entity_info.return_value = selected
+    engine.db_api_service.update_entity_descriptions.return_value = updated if update_succeeds else None
+    engine.llm_prompter.return_value = decision('select', 0, name=selected['name'],
+                                               description='New details', short_description='New summary')
+
+    engine.process_document(doc)
+
+    expected = updated if update_succeeds else selected
+    assert cluster.identity is identity
+    assert (identity.peoplegator_id, identity.name) == ('existing', 'Canonical app name')
+    assert (identity.description, identity.short_description) == (expected['description'], expected['short_description'])
+    assert identity.other_ids == {'wikidata': 'Q42'}
+    assert all(mention.page_identity.identity is identity for mention in doc.text_entities)
+    engine.db_api_service.get_entity_info.assert_called_once_with('existing')
+    engine.db_api_service.update_entity_descriptions.assert_called_once_with(
+        'existing', description='New details', short_description='New summary')
+
+
 def identity(name='Karel Čapek', entity_id=None):
     from people_gator.core.layout import PeopleGatorIdentity
     return PeopleGatorIdentity(name, entity_id, {'wikidata': 'Q155855'})
@@ -473,7 +518,7 @@ def test_protected_ids_and_local_identity_metadata_survive(engine):
     engine.process_document(doc)
     assert m.page_identity is wrapper and wrapper.identity is person
     assert wrapper.to_dict() == before
-    assert all(m.page_identity.identity.peoplegator_id == 'manual' for m in doc.text_entities)
+    assert doc.text_entities[1].page_identity.identity.peoplegator_id is None
     assert f.face_metadata.page_identity.identity.peoplegator_id == 'manual'
     engine.db_api_service.search_entities.assert_not_called()
     engine.db_api_service.create_entity.assert_not_called()
@@ -724,16 +769,18 @@ def test_llm_unresolved_name_only_candidate_does_not_create(engine):
     engine.db_api_service.create_entity.assert_not_called()
 
 
-def test_no_cluster_descriptions_or_existing_mention_identity_gets_lost(engine):
+def test_mention_evidence_survives_until_linking_reuses_the_original_wrapper(engine):
     doc = document()
     cluster = doc.text_entity_clusters[0]
     cluster.identity.description = cluster.identity.short_description = None
     m = doc.text_entities[0]
     m.page_identity = page_identity(identity('K. Čapek'))
     wrapper, person = m.page_identity, m.page_identity.identity
+    original = (m.name, m.context, tuple(m.spans), wrapper.tag_id, wrapper.mods_id)
     engine.process_document(doc)
-    assert wrapper is m.page_identity and wrapper.identity is person
-    assert person.name == 'K. Čapek' and person.peoplegator_id == 'created'
+    assert wrapper is m.page_identity and wrapper.identity is cluster.identity
+    assert wrapper.identity is not person and person.peoplegator_id is None
+    assert (m.name, m.context, tuple(m.spans), wrapper.tag_id, wrapper.mods_id) == original
     assert engine.llm_prompter.call_args.kwargs['data']['context']['descriptions'] == ['Czech writer']
     assert engine.db_api_service.create_entity.call_args.kwargs['description'] == 'Karel Čapek byl český spisovatel.'
     assert cluster.identity.peoplegator_id == 'created'

@@ -146,7 +146,7 @@ use request-local identifiers for correlation.
 
 | Component | Responsibility |
 | --- | --- |
-| `DocumentParser` and import/export functions (`people_gator/core/document_parser.py`) | Document import/export policies, configured engine orchestration and checkpoint boundaries; not engine-specific algorithms or direct HTTP transport. |
+| `DocumentParser` and import/export functions (`people_gator/core/document_parser.py`) | Document import/export, the pre-engine refresh of existing linked text identities, configured engine orchestration and checkpoints. |
 | Data models (`people_gator/core/layout.py` and other existing model modules) | Data representation, operations on their own data, relevant serialization (including ALTO/PAGE I/O) and existing layout/rendering functionality; not external service orchestration. |
 | `people_gator/core/checkpoints.py` | Native Pickle/JSON checkpoint save and load. |
 | `user_scripts/inspect_checkpoint.py` | Read-only CLI for selected JSON diagnostics from a checkpoint. |
@@ -159,7 +159,7 @@ use request-local identifiers for correlation.
 | `people_gator/engines/entity_matching.py` | Candidate lookup, LLM identity decisions and Czech description consolidation. Decides when to create an entity or update its descriptions through the app API. |
 | `people_gator/engines/llm.py` | Shared required-prompt validation, template/data key diagnostics, prompt assembly and structured LLM responses. |
 | `Connector` (`people_gator/core/connector.py`) | HTTP transport, authenticated session and token refresh; not domain-specific entity, processing or export decisions. |
-| `DatabaseApiService` (`people_gator/core/db.py`) | Individual PeopleGatorApp API operations, endpoint URLs, request payload construction and response/error interpretation; not import/export orchestration, decisions about whether to create a person, entity matching or engine algorithms. |
+| Database API (`people_gator/core/db.py`) | Individual PeopleGatorApp operations, endpoint URLs, request payloads and response interpretation, including the shared person fields returned by entity operations. |
 | `user_scripts/parse_folder.py` | Local processing entry point. |
 | `processing_api/api.py`, `client.py`, `worker.py` | Processing job API, CLI client and worker based on DocAPI. |
 

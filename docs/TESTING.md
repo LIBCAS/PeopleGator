@@ -90,7 +90,8 @@ These tests use mocked Responses results. They verify source-grounded structure 
 ## Document text clustering
 
 `tests/test_text_entity_clustering.py` verifies name/alias fuzzy candidates, thresholds, contextual homonym separation and request-local complete partitions. It also checks strict response membership, singleton behavior, deterministic order, protected/pre-linked clusters, unlinked wrappers, consolidated identity creation,
-staged failure atomicity and preservation of original mention identities and source spans. ALTO/PAGE integration uses mocked model output, with no app or GPU inference.
+singleton metadata retention, staged failure atomicity and preservation of original
+mention identities and source spans. ALTO/PAGE integration uses mocked model output, with no app or GPU inference.
 
 ```bash
 python -m pytest -q tests/test_text_entity_clustering.py tests/test_text_entity_detection.py
@@ -115,6 +116,12 @@ python -m pytest -q tests/test_face_assignment_text_entities.py
 ```bash
 python -m pytest -q tests/test_entity_matching.py tests/test_entity_matching_failures.py
 ```
+
+PAGE and export-only regressions exercise identical-but-stale and conflicting
+multi-page snapshots, one lookup per linked app ID, unchanged wrapper and OCR
+information, and continued export after a failed lookup. Matching regressions
+assert identity object sharing and the person fields confirmed by create,
+selection and description updates.
 
 Mocked decisions establish correctness of linking structure and error isolation, not identity accuracy or app database deduplication.
 

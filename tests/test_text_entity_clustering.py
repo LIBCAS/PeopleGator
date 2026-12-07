@@ -87,6 +87,26 @@ def test_singleton_creates_consolidated_identity_without_llm(engine):
     e.llm_prompter.assert_not_called()
 
 
+def test_singleton_retains_person_descriptions_and_authority(engine):
+    member = mention('K. Čapek', 'Karel Čapek', description='Novelist and playwright')
+    wrapper = member.page_identity
+    original = wrapper.identity
+    original.short_description = 'Writer'
+    original.other_ids = {'wikidata': 'Q155855'}
+    before = original.to_dict()
+    doc, e = document([member]), engine()
+    e.llm_prompter = Mock()
+
+    e.process_document(doc)
+
+    cluster, = doc.text_entity_clusters
+    assert cluster.text_entities == [member]
+    assert cluster.identity is not original and cluster.identity.to_dict() == before
+    assert member.page_identity is wrapper and wrapper.identity is original
+    assert original.to_dict() == before
+    e.llm_prompter.assert_not_called()
+
+
 @pytest.mark.parametrize('options', [
     {'CLUSTER_THRESHOLD': x} for x in ['-1', '101', 'nan', 'inf', '-inf', 'no']
 ] + [{'NAME_WEIGHT': x} for x in ['-1', 'nan', 'inf', '-inf', 'bad']]

@@ -87,6 +87,26 @@ class PeopleGatorIdentity:
         """
         return f"PeopleGatorIdentity(name={self.name}, peoplegator_id={self.peoplegator_id}, other_ids={self.other_ids})"
 
+    def has_same_person_fields(self, other):
+        """Compare person values stored in two identity snapshots.
+
+        Args:
+            other: Person identity to compare with this one.
+        """
+        return (self.name == other.name and self.description == other.description
+                and self.short_description == other.short_description and self.other_ids == other.other_ids)
+
+    def update_person_fields(self, source):
+        """Apply another snapshot's person fields to this identity object.
+
+        Args:
+            source: Person identity supplying the complete person fields.
+        """
+        self.name = source.name
+        self.description = source.description
+        self.short_description = source.short_description
+        self.other_ids = source.other_ids.copy() if source.other_ids is not None else None
+
     def to_altoxml(self, mods, mods_namespace):
         """Append the personal name and authority IDs to a MODS element.
 
@@ -1021,6 +1041,12 @@ class PeopleGatorTextEntityCluster:
         self.text_entities: list[PeopleGatorTextEntityMention] = text_entities
         self.identity: PeopleGatorIdentity | None = identity
 
+    def linked_member_identities(self):
+        """Return the existing linked person identities of the cluster's members."""
+        return [mention.page_identity.identity for mention in self.text_entities
+                if mention.page_identity is not None and mention.page_identity.identity is not None
+                and mention.page_identity.identity.peoplegator_id is not None]
+
     def __repr__(self):
         """Return a diagnostic representation of the stored fields.
 
@@ -1338,7 +1364,6 @@ class PeopleGatorDocument:
             alto_version: ALTO writer version; defaults to ALTO v4.4.
         """
         if self.page_layouts:
-            self.distribute_text_entity_identities()
             parser = ET.XMLParser(remove_blank_text=True)
 
             for page_layout in self.page_layouts:
@@ -1391,20 +1416,18 @@ class PeopleGatorDocument:
         self._apply_page_metadata()
 
     def to_pagexml(self, output_dir):
-        """Write PAGE files after distributing shared text identities.
+        """Write PAGE files with the current text mention identity snapshots.
 
         Args:
             output_dir: Existing directory for generated output files.
         """
-        if self.page_layouts:
-            self.distribute_text_entity_identities()
-            for page_layout in self.page_layouts:
-                output_path = os.path.join(output_dir, f"{page_layout.id}.xml")
-                page_layout.to_pagexml(output_path)
-                logger.debug("Document %s: wrote PAGE page %s", self.id, page_layout.id)
+        for page_layout in self.page_layouts:
+            output_path = os.path.join(output_dir, f"{page_layout.id}.xml")
+            page_layout.to_pagexml(output_path)
+            logger.debug("Document %s: wrote PAGE page %s", self.id, page_layout.id)
 
     def build_text_entity_clusters(self, drop_mentions_identities=False, create_clusters_without_identity=False):
-        """Group text mentions by app identity and optionally detach their identities.
+        """Rebuild linked groups and share an existing identity when snapshots agree.
 
         Args:
             drop_mentions_identities: Whether to detach mention identities after clustering; defaults to False.
@@ -1427,31 +1450,43 @@ class PeopleGatorDocument:
                     clusters.append(cluster)
                     identity_to_cluster[identity_id] = cluster
 
-                if drop_mentions_identities and text_entity.page_identity:
-                    text_entity.page_identity.identity = None
-
+        for identity_id, cluster in identity_to_cluster.items():
+            identity = cluster.identity
+            if identity_id is not None and any(not identity.has_same_person_fields(mention.page_identity.identity)
+                                               for mention in cluster.text_entities):
+                logger.warning("Text cluster has inconsistent linked snapshots; original identities preserved")
+                cluster.identity = None
+                continue
+            for mention in cluster.text_entities:
+                if mention.page_identity is None:
+                    continue
+                if drop_mentions_identities:
+                    mention.page_identity.identity = None
+                elif identity_id is not None:
+                    mention.page_identity.identity = identity
         self.text_entity_clusters = clusters
 
-    def distribute_text_entity_identities(self, clusters=None):
-        """Propagate resolved IDs without replacing protected links or local metadata.
+    def distribute_text_entity_identities(self, clusters=None, *, confirmed=False):
+        """Share resolved cluster identities through the original page wrappers.
 
         Args:
             clusters: Optional subset of original clusters; None uses all clusters.
+            confirmed: Whether the cluster person fields were confirmed by the app.
 
-        Unresolved/conflicting clusters remain unchanged. New page wrappers get
-        unique nonblank XML identifiers. Existing identity objects, names, external
-        IDs and page-local provenance are retained; only missing app IDs are filled.
+        Distinct linked IDs are protected. Unconfirmed cluster data cannot
+        overwrite a different linked snapshot even when the IDs agree.
         """
         pages = {id(m): page for page in self.page_layouts for m in page.text_entities}
         for cluster in self.text_entity_clusters if clusters is None else clusters:
             identity = cluster.identity
             if identity is None or identity.peoplegator_id is None:
                 continue
-            protected = {m.page_identity.identity.peoplegator_id for m in cluster.text_entities
-                         if m.page_identity and m.page_identity.identity
-                         and m.page_identity.identity.peoplegator_id is not None}
-            if protected - {identity.peoplegator_id}:
+            linked = cluster.linked_member_identities()
+            if any(person.peoplegator_id != identity.peoplegator_id for person in linked):
                 logger.warning('Text cluster has conflicting protected IDs; distribution skipped')
+                continue
+            if not confirmed and any(not identity.has_same_person_fields(person) for person in linked):
+                logger.warning('Text cluster has inconsistent linked snapshots; distribution skipped')
                 continue
             for mention in cluster.text_entities:
                 if mention.page_identity is None:
@@ -1460,10 +1495,8 @@ class PeopleGatorDocument:
                         continue
                     tag_id, mods_id = new_text_identity_ids(page)
                     mention.page_identity = PeopleGatorPageIdentity(tag_id, mods_id, identity)
-                elif mention.page_identity.identity is None:
+                else:
                     mention.page_identity.identity = identity
-                elif mention.page_identity.identity.peoplegator_id is None:
-                    mention.page_identity.identity.peoplegator_id = identity.peoplegator_id
 
 
 def new_text_identity_ids(page):
