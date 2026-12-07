@@ -365,6 +365,8 @@ def test_llm_success_after_retry(processing, monkeypatch, caplog):
 @pytest.mark.parametrize("count", [0, 1, 3])
 def test_matching_candidates_preserve_identity(processing, count, caplog):
     from people_gator.engines.entity_matching import EntityMatchingEngine
+    from processing_fixtures import UNKNOWN_PERSON_FIELDS
+    from test_entity_matching import candidate
 
     from anno_page.core.layout import AnnoPageRegionLayout
     from anno_page.core.metadata import GraphicalObjectMetadata
@@ -377,18 +379,17 @@ def test_matching_candidates_preserve_identity(processing, count, caplog):
     page = processing.PeopleGatorPageLayout("P1", (100, 100))
     page.regions = [face]
     engine = object.__new__(EntityMatchingEngine)
-    candidates = [{"entity_id": str(i), "entity_type": "person", "name": "private-name",
-                   "description": "Czech writer", "aliases": []} for i in range(count)]
+    candidates = [candidate(str(i), "private-name", aliases=[]) for i in range(count)]
     engine.db_api_service = Mock()
-    engine.db_api_service.search_entities.return_value = {"items": candidates}
-    engine.db_api_service.get_entity_info.side_effect = lambda i: candidates[int(i)]
-    engine.db_api_service.create_entity.return_value = {"entity_id": "new"}
+    engine.db_api_service.search_people.return_value = {"items": candidates}
+    engine.db_api_service.get_person_info.side_effect = lambda i: candidates[int(i)]
+    engine.db_api_service.create_person.return_value = candidate("new", "private-name", description="")
     action = "create" if count == 0 else "select" if count == 1 else "unresolved"
     engine.llm_prompter = Mock(return_value=dict(
         action=action, source_is_person=True, item_id=0 if count == 1 else None,
         name="private-name" if count != 3 else None, reason="Supplied source evidence",
         short_description="Český spisovatel." if count == 1 else "",
-        description="Byl českým spisovatelem." if count == 1 else ""))
+        description="Byl českým spisovatelem." if count == 1 else "", **UNKNOWN_PERSON_FIELDS))
     document = processing.PeopleGatorDocument(page_layouts=[page])
     with caplog.at_level(logging.DEBUG):
         assert engine.process_document(document) is document
@@ -608,17 +609,18 @@ def test_database_lookup_only_logs_failure_response_text(processing, caplog, sta
     service.connector = Mock()
     body = "private-lookup-response"
     response = Mock(status_code=status, text=body)
-    response.json.return_value = {"items": []}
+    data = {"source_id": "app-document"}
+    response.json.return_value = data
     service.connector.get.return_value = response
     with caplog.at_level(logging.DEBUG):
-        assert service.get_document_info("doc1", "library1") == ({"items": []} if status == 200 else None)
+        assert service.get_document_info("doc1", "library1") == (data if status == 200 else None)
     if status == 503:
         record, = caplog.records
         assert record.levelno == logging.WARNING
         assert record.getMessage().endswith("; API response: " + body)
     elif status == 404:
         record, = caplog.records
-        assert record.levelno == logging.DEBUG
+        assert record.levelno == logging.WARNING
         assert "lookup returned no usable record (HTTP 404" in record.getMessage()
         assert body not in record.getMessage()
     else:
@@ -736,3 +738,169 @@ def test_database_invalid_json_logs_operation_and_preserves_exception(processing
     assert "for page page-2 of document doc-1" in caplog.text
     assert "API response: private-invalid-response-body" in caplog.text
     assert "private-exception" not in caplog.text
+
+
+@pytest.mark.parametrize('operation', ['login', 'refresh'])
+@pytest.mark.parametrize('failure', ['transport', 'invalid-json', 'invalid-shape', 'missing-token', 'invalid-token'])
+def test_authentication_response_failures_keep_behavior_and_log_safely(processing, caplog, operation, failure):
+    import requests
+    from people_gator.core.connector import Connector
+
+    connector = Connector('private-user', 'private-password', 'login', 'refresh', [], login=False)
+    connector.refresh_token = 'private-token'
+    connector.session = Mock()
+    error = None
+    if failure == 'transport':
+        error = requests.ConnectionError('private request')
+        connector.session.post.side_effect = error
+    else:
+        response = Mock(status_code=200)
+        connector.session.post.return_value = response
+        if failure == 'invalid-json':
+            error = ValueError('private response')
+            response.json.side_effect = error
+        else:
+            response.json.return_value = {
+                'invalid-shape': [], 'missing-token': {}, 'invalid-token': {'access_token': 42, 'refresh_token': 42},
+            }[failure]
+
+    authenticate = connector.login if operation == 'login' else connector.refresh
+    if error is not None:
+        with pytest.raises(type(error)) as caught:
+            authenticate()
+        assert caught.value is error
+    elif failure == 'invalid-shape':
+        with pytest.raises(AttributeError):
+            authenticate()
+    else:
+        authenticate()
+        assert connector.access_token == (42 if failure == 'invalid-token' else None)
+    assert any(operation in record.message and record.levelno >= logging.WARNING for record in caplog.records)
+    assert 'private' not in caplog.text
+
+
+@pytest.mark.parametrize('retry_fails', [False, True])
+def test_expired_token_and_failed_retry_are_logged(processing, caplog, retry_fails):
+    import requests
+    from people_gator.core.connector import Connector
+
+    connector = Connector('user', 'password', 'login', 'refresh', [], login=False)
+    connector.refresh_token = 'old-private-token'
+    connector.session = Mock()
+    connector.session.post.return_value = Mock(status_code=200, json=Mock(return_value={
+        'access_token': 'new-private-access', 'refresh_token': 'new-private-refresh',
+    }))
+    failure = requests.ConnectionError('private URL')
+    success = Mock(status_code=200)
+    connector.session.get.side_effect = [Mock(status_code=401), failure if retry_fails else success]
+
+    if retry_fails:
+        with pytest.raises(requests.ConnectionError) as caught:
+            connector.get('https://example.invalid')
+        assert caught.value is failure
+        assert any('HTTP operation get failed' in record.message and record.levelno >= logging.WARNING
+                   for record in caplog.records)
+    else:
+        assert connector.get('https://example.invalid') is success
+    assert any('returned 401' in record.message and record.levelno >= logging.WARNING for record in caplog.records)
+    assert connector.session.get.call_count == 2
+    connector.session.post.assert_called_once()
+    assert 'private' not in caplog.text
+
+
+@pytest.mark.parametrize('operation, status, data', [
+    ('search_entities', 200, {'items': None}),
+    ('search_people', 200, {'items': [{}]}),
+    ('get_person_info', 200, {}),
+    ('update_person', 200, {'entity_type': 'person', 'name': 'private response'}),
+    ('create_person', 201, {'entity_id': 'private response'}),
+    ('create_entity', 201, {'entity_id': 'private response'}),
+    ('update_entity_descriptions', 200, {'entity_id': 'entity'}),
+    ('get_faces_for_page', 200, {'items': None}),
+    ('get_faces_for_document', 200, {'items': 'private response'}),
+    ('get_text_mentions_for_page', 200, {'items': [{}]}),
+    ('get_text_mentions_for_document', 200, {'items': [None]}),
+    ('get_entities_for_page', 200, {'items': [{'entity_id': 'entity', 'name': 'private response'}]}),
+    ('get_entities_for_document', 200, {'items': [{'entity_id': 42}]}),
+    ('get_document_pages', 200, {'items': [{'source_id': 'private response'}]}),
+    ('get_face_models', 200, {'items': [{'model_stub': 'private response'}]}),
+    ('get_entity_info', 200, None),
+    ('put_person_entity', 201, {'name': 'private response'}),
+    ('get_document_info', 200, {}),
+    ('create_document', 201, {'name': 'private response'}),
+    ('get_page_info', 200, {'source_id': None}),
+    ('create_page', 201, {'private': 'private response'}),
+    ('create_face', 201, {'identifier': 'private response'}),
+    ('put_page_image', 200, {'media_type': 'image/jpeg'}),
+    ('put_page_layout', 200, {'media_type': 'application/json'}),
+    ('merge_entities', 200, {'merged_entity': 'private response'}),
+])
+def test_invalid_raw_app_response_is_logged_and_returned(processing, caplog, operation, status, data):
+    import numpy as np
+    from people_gator.core.db import DatabaseApiService
+    from test_entity_matching import face_only, identity
+
+    service = object.__new__(DatabaseApiService)
+    service.api_url = 'https://example.invalid/'
+    service.connector = Mock()
+    response = Mock(status_code=status, json=Mock(return_value=data))
+    service.connector.get.return_value = response
+    service.connector.post.return_value = response
+    service.connector.put.return_value = response
+    service.connector.patch.return_value = response
+    person = identity()
+    portrait, = face_only(person).faces
+    requests = {
+        'search_entities': (service.search_entities, ('name',)),
+        'search_people': (service.search_people, ('name',)),
+        'get_person_info': (service.get_person_info, ('entity',)),
+        'update_person': (service.update_person, ('entity',)),
+        'create_person': (service.create_person, ('name',)),
+        'create_entity': (service.create_entity, ('name',)),
+        'update_entity_descriptions': (service.update_entity_descriptions, ('entity',)),
+        'get_faces_for_page': (service.get_faces_for_page, ('source',)),
+        'get_faces_for_document': (service.get_faces_for_document, ('source',)),
+        'get_text_mentions_for_page': (service.get_text_mentions_for_page, ('source',)),
+        'get_text_mentions_for_document': (service.get_text_mentions_for_document, ('source',)),
+        'get_entities_for_page': (service.get_entities_for_page, ('source',)),
+        'get_entities_for_document': (service.get_entities_for_document, ('source',)),
+        'get_document_pages': (service.get_document_pages, ('document', 'library')),
+        'get_face_models': (service.get_face_models, ()),
+        'get_entity_info': (service.get_entity_info, ('entity',)),
+        'put_person_entity': (service.put_person_entity, ('entity', person)),
+        'get_document_info': (service.get_document_info, ('document', 'library')),
+        'create_document': (service.create_document, ('document', 'name', 'library')),
+        'get_page_info': (service.get_page_info, ('document', 'page', 'library')),
+        'create_page': (service.create_page, ('page', 'document', 'library')),
+        'create_face': (service.create_face, (portrait, 'source')),
+        'put_page_image': (service.put_page_image, (np.zeros((2, 2, 3), dtype=np.uint8), 'page')),
+        'put_page_layout': (service.put_page_layout, ({}, 'page')),
+        'merge_entities': (service.merge_entities, ('entity', ['other'])),
+    }
+    request, args = requests[operation]
+
+    assert request(*args) is data
+    response.json.assert_called_once()
+    record, = (record for record in caplog.records if record.levelno >= logging.WARNING)
+    assert operation in record.message
+    assert 'private' not in caplog.text
+
+
+def test_import_logs_unusable_face_geometry_and_preserves_exception(processing, caplog):
+    from people_gator.core.document_parser import import_document
+
+    page = processing.PeopleGatorPageLayout(id='P1', page_size=(10, 10))
+    doc = processing.PeopleGatorDocument(id='doc1', library='library1', page_layouts=[page])
+    service = Mock()
+    service.get_document_info.return_value = {'source_id': 'document-source'}
+    service.get_page_info.return_value = {'source_id': 'page-source'}
+    service.get_faces_for_page.return_value = {'items': [
+        {'entity_id': None, 'detection_id': 'app-face', 'identifier': 'private response', 'bounding_box': {}},
+    ]}
+
+    with pytest.raises(KeyError, match='confidence'):
+        import_document(doc, service)
+
+    assert any('unusable face or entity record' in entry.message and entry.levelno >= logging.WARNING
+               for entry in caplog.records)
+    assert 'private' not in caplog.text and page.regions == []

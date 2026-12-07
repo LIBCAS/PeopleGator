@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from processing_fixtures import responses_result
+from processing_fixtures import UNKNOWN_PERSON_FIELDS, responses_result
 
 
 ENGINE_METHODS = ['LLM_FACE_ASSIGNMENT', 'LLM_BATCH_FACE_ASSIGNMENT', 'ENTITY_MATCHING', 'TEXT_ENTITY_DETECTION', 'TEXT_ENTITY_CLUSTERING']
@@ -274,7 +274,7 @@ def test_all_engine_response_models_keep_existing_shared_request_contract(method
         'ENTITY_MATCHING': (EntityMatchingResult,
             {'name': 'private-payload-value', 'context': '', 'entities': []},
             {'action': 'unresolved', 'source_is_person': True, 'item_id': None, 'name': None,
-             'reason': 'Insufficient evidence', 'short_description': '', 'description': ''}),
+             'reason': 'Insufficient evidence', 'short_description': '', 'description': '', **UNKNOWN_PERSON_FIELDS}),
         'TEXT_ENTITY_DETECTION': (TextEntityDetectionResult, {'text': 'private-payload-value'}, {'entities': []}),
     }
     model, data, payload = cases[method]

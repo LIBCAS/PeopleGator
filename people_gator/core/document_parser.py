@@ -174,7 +174,7 @@ def refresh_linked_text_identities(document: PeopleGatorDocument, db_api_service
 
     Args:
         document: Original document with loaded or previously processed text clusters.
-        db_api_service: Authenticated app client used for entity details.
+        db_api_service: Authenticated app client used for person details.
     """
     groups = {}
     for cluster in document.text_entity_clusters:
@@ -196,9 +196,9 @@ def refresh_linked_text_identities(document: PeopleGatorDocument, db_api_service
 
     for entity_id, clusters in groups.items():
         try:
-            person = AppPersonResponse.model_validate(db_api_service.get_entity_info(entity_id))
+            person = AppPersonResponse.model_validate(db_api_service.get_person_info(entity_id))
             if person.entity_id != entity_id:
-                raise ValueError("Entity detail returned a different app ID")
+                raise ValueError("Person detail returned a different app ID")
         except Exception as exc:
             logger.warning("Linked text identity refresh failed (%s); existing snapshots preserved",
                            type(exc).__name__)
@@ -242,14 +242,23 @@ def import_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
 
         for db_face in db_faces['items']:
             db_entity = None
-            if db_face["entity_id"] is not None:
-                db_entity = db_api_service.get_entity_info(db_face["entity_id"])
+            try:
+                entity_id = db_face["entity_id"]
+            except KeyError:
+                logger.warning("App face import received a face record without an entity reference")
+                raise
+            if entity_id is not None:
+                db_entity = db_api_service.get_entity_info(entity_id)
                 if not db_entity:
                     logger.warning("Document %s page %s: app face import skipped; linked entity lookup returned no usable record",
                                    document.id, page_layout.id)
                     continue
 
-            face_region = PeopleGatorFaceRegionLayout.from_app_dict(db_face, db_entity, page_layout)
+            try:
+                face_region = PeopleGatorFaceRegionLayout.from_app_dict(db_face, db_entity, page_layout)
+            except (KeyError, TypeError, IndexError, ValueError, AttributeError) as exc:
+                logger.warning("App face import received an unusable face or entity record (%s)", type(exc).__name__)
+                raise
             page_layout.regions.append(face_region)
             logger.debug("Document %s page %s: imported face %s", document.id, page_layout.id, face_region.id)
 

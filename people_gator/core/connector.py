@@ -29,17 +29,16 @@ def refresh_token(func):
         Returns:
             The original response, or the response after one authentication retry.
         """
-        try:
-            response = func(self, *args, **kwargs)
-        except requests.RequestException as exc:
-            logger.error("HTTP operation %s failed (%s)", func.__name__, type(exc).__name__)
-            raise
-        if response.status_code == 401:
-            logger.debug("HTTP operation %s returned 401; refreshing authentication before retry", func.__name__)
+        for attempt in range(2):
+            try:
+                response = func(self, *args, **kwargs)
+            except requests.RequestException as exc:
+                logger.error("HTTP operation %s failed (%s)", func.__name__, type(exc).__name__)
+                raise
+            if response.status_code != 401 or attempt == 1:
+                return response
+            logger.warning("HTTP operation %s returned 401; refreshing authentication before retry", func.__name__)
             self.refresh()
-            response = func(self, *args, **kwargs)
-
-        return response
 
     return wrapper
 
@@ -166,17 +165,7 @@ class Connector:
             "scope": " ".join(self.scopes)
         }
 
-        response = self.session.post(self.login_route, data=login_data)
-
-        if response.status_code != 200:
-            logger.error("Authentication login POST rejected (HTTP %s; expected 200)", response.status_code)
-            raise AuthenticationError(f"Login failed with status code {response.status_code}: {response.text}")
-
-        response_data = response.json()
-        self.access_token = response_data.get("access_token")
-        self.refresh_token = response_data.get("refresh_token")
-
-        self.update_session_headers()
+        self._authenticate(self.login_route, login_data, "login", "Login failed")
 
     def refresh(self):
         """Refresh tokens and update the session authentication headers.
@@ -192,15 +181,35 @@ class Connector:
             "refresh_token": self.refresh_token
         }
 
-        response = self.session.post(self.refresh_route, data=refresh_data)
+        self._authenticate(self.refresh_route, refresh_data, "refresh", "Token refresh failed")
 
+    def _authenticate(self, route, payload, operation, failure_message):
+        """Send a token request and apply the existing session authentication update.
+
+        Args:
+            route: Authentication endpoint URL.
+            payload: Private form data sent to the endpoint.
+            operation: Login or refresh operation name for diagnostics.
+            failure_message: Existing HTTP status error prefix for the caller.
+        """
+        try:
+            response = self.session.post(route, data=payload)
+        except requests.RequestException as exc:
+            logger.error("Authentication %s POST failed (%s)", operation, type(exc).__name__)
+            raise
         if response.status_code != 200:
-            logger.error("Authentication refresh POST rejected (HTTP %s; expected 200)", response.status_code)
-            raise AuthenticationError(f"Token refresh failed with status code {response.status_code}: {response.text}")
+            logger.error("Authentication %s POST rejected (HTTP %s; expected 200)", operation, response.status_code)
+            raise AuthenticationError(f"{failure_message} with status code {response.status_code}: {response.text}")
 
-        response_data = response.json()
-        self.access_token = response_data.get("access_token")
-        self.refresh_token = response_data.get("refresh_token")
+        try:
+            response_data = response.json()
+            self.access_token = response_data.get("access_token")
+            self.refresh_token = response_data.get("refresh_token")
+        except (ValueError, AttributeError) as exc:
+            logger.error("Authentication %s POST returned an unusable token response (%s)", operation, type(exc).__name__)
+            raise
+        if any(not isinstance(token, str) or not token.strip() for token in (self.access_token, self.refresh_token)):
+            logger.warning("Authentication %s POST returned unusable token data", operation)
 
         self.update_session_headers()
 

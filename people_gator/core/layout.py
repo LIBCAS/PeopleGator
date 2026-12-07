@@ -151,6 +151,11 @@ class PeopleGatorIdentity:
         self.name = source.name
         self.description = source.description
         self.short_description = source.short_description
+        self.first_name = source.first_name
+        self.middle_names = source.middle_names
+        self.surname = source.surname
+        self.birth_date = source.birth_date
+        self.death_date = source.death_date
         self.other_ids = source.other_ids.copy() if source.other_ids is not None else None
 
     def to_altoxml(self, mods, mods_namespace):
@@ -1591,7 +1596,13 @@ class PeopleGatorDocument:
 
         identity = next((person for person in existing if person.peoplegator_id == entity_id), None)
         if identity is None:
-            identity = existing[0] if existing else confirmed
+            if existing:
+                identity = existing[0]
+            elif wrappers:
+                identity = next((wrapper.identity for wrapper in wrappers
+                                 if wrapper.identity.peoplegator_id == entity_id), wrappers[0].identity)
+            else:
+                identity = confirmed
         identity.update_person_fields(confirmed)
         identity.peoplegator_id = entity_id
         if not self.distribute_text_entity_identities(clusters, shared_identity=identity):

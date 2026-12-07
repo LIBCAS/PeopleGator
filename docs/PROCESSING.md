@@ -306,6 +306,17 @@ The `[DB_API]` section configures the PeopleGatorApp database connection. `Datab
 
 These parameters are needed for the authenticated connection; the code does not define defaults. `DocumentParser` initializes this connection when `[DB_API]` is present. Entity matching and the optional `--import-from-app` / `--export-to-app` stages use it.
 
+### Person API operations
+
+Matching searches `GET /api/v1/search-people` and reads complete records through
+`GET /api/v1/people/{entity_id}`. It creates people with `POST /api/v1/people`
+and sends changed fields to `PATCH /api/v1/people/{entity_id}`. PATCH omission
+preserves a field and explicit null clears it. Matching only sends a structured
+attribute when the consolidated value is known and changed. The app derives
+precision from `YYYY`, `YYYY-MM` or `YYYY-MM-DD` strings and returns dates at
+that precision. Null represents an unknown date. Use a PeopleGatorApp deployment
+that supports partial dates.
+
 ### Text-mention export
 
 When app export is enabled, `export_document()` sends each eligible text
@@ -564,16 +575,16 @@ message to the existing outcome, such as a skipped face or a failed image upload
 followed by a layout upload. A completed processing command can include partial
 transfers. Text mention numbers are one-based positions on the page.
 
-Database failures identify the HTTP method, logical endpoint, actual and
-expected status, and safe local identifiers where available. For example,
+Failed PeopleGatorApp requests produce a warning or error, including unsuccessful
+statuses, transport errors, unusable responses and lookup misses. An expired-token
+response is logged before the existing authentication retry. Database diagnostics
+identify the operation and status where available. For example,
 `create_face failed (HTTP 422); expected 201 [POST faces endpoint] for face face_1`.
 Logical endpoint labels omit request URLs and route overrides, which can carry
-private values. PeopleGatorApp failure warnings and errors in the database
-service include the complete response body when available, including for JSON
-decoding, response shape and response-model errors. Model errors include the
-exception type and, for Pydantic validation failures, the error count. JSON
-decoding errors still propagate after the diagnostic. Successful responses and
-expected lookup misses do not include bodies.
+private values. Some existing database diagnostics include the failure response
+body. Person search, lookup and PATCH diagnostics and authentication diagnostics
+omit response bodies. JSON decoding errors still propagate after the diagnostic.
+Successful responses and expected lookup misses omit response bodies.
 
 Failure response bodies can contain personal information or other sensitive
 server-provided data. Restrict access to processing log files and captured
@@ -1123,9 +1134,9 @@ associations leave units separate. Conflicting non-null app IDs prevent contextu
 reconciliation; explicit groups containing conflicts remain unchanged.
 
 Queries contain distinct canonical names, observed/proposed aliases and supplied
-descriptions. `DatabaseApiService.search_entities(query)` still accepts one string
-and now also accepts a sequence, sent as repeated `query.text` values. Every
-unique retrieval ID is hydrated with `get_entity_info`; malformed hits/details,
+descriptions. `DatabaseApiService.search_people(query)` accepts one string or a
+sequence, sent as repeated `query.text` values. Every unique retrieval ID is
+hydrated with `get_person_info`; malformed hits/details,
 HTTP/JSON failures and `None` are errors, not empty results. Candidate scores and
 untrusted indices are excluded from decision data. Earlier resolved/created
 same-name records are also offered as candidates during this run, covering index
@@ -1135,8 +1146,13 @@ separate, even when both ultimately resolve to the same app ID.
 All decisions use the shared prompter with `raise_on_failure=True` and the strict
 Pydantic class `EntityMatchingResult`. Names, aliases, descriptions and source
 contexts are supplied to the **LLM for semantic assessment**. Mention evidence
-contains its OCR name and context, proposed name, description and
-provisional cluster context. The external prompt
+contains its OCR name and context, proposed name, description and structured
+person fields, plus the corresponding evidence from its provisional cluster.
+For face-only matching, captions support identity assessment and description
+consolidation. Structured fields come from the existing face identity and, when
+selecting, the selected person's structured app record. Names and dates found
+only in captions leave the corresponding structured fields null.
+The external prompt
 instructs it to select a supported existing person, create only when the evidence
 justifies a distinct person (or a reliable named source has no candidates), and
 return `unresolved` on insufficient evidence. A retrieval score or vague hit alone
@@ -1155,18 +1171,19 @@ unchanged and never fall through to creation.
 Equivalent duplicate app records do not require a unique choice: the LLM can
 select a matching existing record. PeopleGatorApp owns duplicate cleanup.
 
-The same LLM decision consolidates short and long descriptions. Creation uses
-source evidence and sends the consolidated descriptions with the source name
-and distinct aliases. Selection uses source evidence and the selected record's
-descriptions, preserving relevant supported facts and adding supported new facts.
-Only changed description fields are sent to the entity PATCH endpoint. Subsequent
-units see successfully saved descriptions in the existing candidate cache. If
-the PATCH fails, the selected ID remains linked, the engine warns, and later
-units continue with the last known candidate details. Unresolved decisions make
-no writes. The app contract remains `entity_type=person`;
-fictional/mythological person-like beings use that same existing category, with
-no new subtype/ontology support. Organizations and other non-person sources
-must not link or create through this engine.
+The same LLM decision consolidates the parsed names, life dates, short and
+long descriptions. Creation uses source evidence and sends these values with the
+source name and distinct aliases. Selection uses source evidence and the selected
+app record. It fills missing values, increases date precision when compatible and
+preserves existing non-null values against conflicting, missing or less precise
+evidence. The engine compares values to send only changed fields. When there are
+no changes, the hydrated GET record stays authoritative. On success, the full
+PATCH response supplies the confirmed person directly, including to later units
+through the existing candidate cache. On failed or unusable PATCH, the selected
+ID remains linked and the previous confirmed record is retained. Creation uses
+the complete POST response. Unresolved decisions make no writes. Fictional and
+mythological person-like beings use the app category `person`. Organizations and
+other non-person sources cannot link or create through this engine.
 
 ### External linking prompt contract
 
@@ -1177,11 +1194,12 @@ the request, and the engine keeps the persistent app ID internally for linking.
 
 The [entity matching template](../resources/prompts/entity_matching.json)
 documents these structured inputs and their evidence limits. Configure it explicitly
-or update your custom template to request all seven required fields:
-`action`, `source_is_person`, `item_id`, `name`, `reason`, `short_description`
-and `description` (the long description). A selection copies the trusted
+or update your custom template to request all twelve required fields. These are
+`action`, `source_is_person`, `item_id`, `name`, `reason`, `short_description`,
+`description`, `first_name`, `middle_names`, `surname`, `birth_date` and
+`death_date`. The five structured person fields are nullable strings. A selection copies the trusted
 candidate index and exact name. Creation uses a null index and the source name.
-An unresolved decision uses null for both. Every decision needs a nonblank reason
+An unresolved decision uses null for both and for all five structured fields. Every decision needs a nonblank reason
 explaining the assessment.
 
 The short description is one concise identifying sentence. The long description
@@ -1198,7 +1216,8 @@ creation when candidates exist. `source_is_person=true` with unresolved means
 person identity remains ambiguous; false means a non-person or unreliable
 person-like source. Fictional/mythological beings share app type `person`.
 The LLM decides whether the evidence supports an identity. Python compares
-description strings for deciding which fields to persist. The engine sends no images.
+returned values to the app record for changed-field persistence. The engine
+sends no images.
 
 No separate schema file is needed; generated Pydantic schemas take precedence
 over inherited `JSON_SCHEMA_PATH`. Strict validation rejects extra keys, booleans
@@ -1223,15 +1242,15 @@ The loader logs the inconsistency. See
 
 With a configured app client, document processing fetches each distinct linked
 text person once before running engines or exporting, including in an
-export-only run. Confirmed records supply the canonical name, descriptions and
-supported authority data. Failed or unusable lookups preserve the original
+export-only run. Confirmed person records supply the canonical name, parsed
+names, life dates, descriptions and supported authority data. Failed or unusable lookups preserve the original
 links and snapshots. XML readers and writers use locally available data.
 An existing linked occurrence remains eligible for app export if its refresh
 fails.
 
 For a new match, the engine reconciles the confirmed person fields before
-distributing the consolidated identity. If the description PATCH fails, a
-successful selection can still link using the previously confirmed record.
+distributing the consolidated identity. Independently resolved faces also
+receive the confirmed person fields through their existing page wrappers.
 A face that already shares a text member's identity follows that member to the
 consolidated person object. The original face wrapper and face metadata are
 preserved. When multiple clusters resolve to the same confirmed app ID, they
@@ -1244,8 +1263,12 @@ values. Other authority IDs retain their original keys and are carried forward
 when their values agree wherever supplied. Conflicting values for an authority
 the app cannot confirm defer refresh or local distribution and preserve the
 snapshots. Matching counts deferred applications as skipped. A completed
-creation receipt can retrieve the app person and retry local distribution
-without repeating the POST.
+creation receipt uses one person GET when replayed, including for a face-only
+unit, and applies confirmed fields through the existing identity references.
+Recovery keeps the receipt when the lookup fails and preserves available local
+fields. Creation responses with incomplete person information leave an uncertain
+receipt and do not supply local or later candidate fields. Recovery never repeats
+the POST.
 
 Successful units apply immediately. A recoverable candidate search/details,
 LLM request/decision or entity-create failure logs an error, leaves that unit's

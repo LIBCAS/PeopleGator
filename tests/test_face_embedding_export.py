@@ -101,11 +101,17 @@ def mock_export(service, *registries):
         if url == f'{API}/pages/lookup':
             return response(200, {'source_id': params['page_id']})
         assert url == f'{API}/entities/{EXISTING_ID}'
-        return response(200, {'entity_id': EXISTING_ID})
+        return response(200, {'entity_id': EXISTING_ID, 'entity_type': 'person', 'name': 'Karel Čapek'})
 
     service.connector.get.side_effect = get
     service.connector.post.return_value = response(201, {'detection_id': 'created'})
-    service.connector.put.return_value = response(200, {'uploaded': True})
+    def put(url, *, json=None, files=None):
+        return response(200, {
+            'source_id': url.split('/')[-2], 'uploaded_at': '2026-01-01T00:00:00Z',
+            'size_bytes': 120, 'media_type': 'image/jpeg' if files else 'application/json',
+        })
+
+    service.connector.put.side_effect = put
 
 
 def test_each_document_export_reads_registry_and_filters_face_payloads(service, document, caplog):

@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from processing_fixtures import responses_result
+from processing_fixtures import UNKNOWN_PERSON_FIELDS, responses_result
 
 
 @pytest.fixture(autouse=True)
@@ -29,27 +29,30 @@ def engine(tmp_path):
     config.read_dict({'ENGINE_1': {'METHOD': 'ENTITY_MATCHING', 'PROMPT_TEMPLATE_PATH': str(prompt),
         'API_URL': 'https://example.invalid', 'API_KEY': 'private-credential', 'MODEL_NAME': 'mock'}})
     db = Mock()
-    db.search_entities.return_value = {'items': []}
-    db.create_entity.return_value = {'entity_id': 'created'}
+    db.search_people.return_value = {'items': []}
+    db.create_person.return_value = candidate(
+        'created', description='Karel Čapek byl český spisovatel.', short_description='Český spisovatel.')
     instance = engine_factory(config['ENGINE_1'], str(tmp_path), 'cpu', db)
     instance.llm_prompter = Mock(return_value=decision('create'))
     return instance
 
 
 def decision(action='unresolved', index=None, name='Karel Čapek', person=True,
-             short_description=None, description=None):
+             short_description=None, description=None, **person_fields):
     if short_description is None:
         short_description = '' if action == 'unresolved' else 'Český spisovatel.'
     if description is None:
         description = '' if action == 'unresolved' else 'Karel Čapek byl český spisovatel.'
     return dict(action=action, source_is_person=person, item_id=index,
                 name=name if action != 'unresolved' else None, reason='Supplied evidence supports this outcome.',
-                short_description=short_description, description=description)
+                short_description=short_description, description=description,
+                **(UNKNOWN_PERSON_FIELDS | person_fields))
 
 
 def candidate(entity_id='existing', name='Karel Čapek', description='Czech writer', **options):
     return {'entity_id': entity_id, 'name': name, 'entity_type': 'person',
-            'aliases': ['K. Čapek'], 'description': description, 'short_description': '', **options}
+            'aliases': ['K. Čapek'], 'description': description, 'short_description': '',
+            'wikidata_id': None, 'nlcr_authority_id': None, **UNKNOWN_PERSON_FIELDS, **options}
 
 
 @pytest.mark.parametrize('portrait_on_member', [False, True])
@@ -64,10 +67,13 @@ def test_confirmed_create_preserves_shared_face_and_text_identity(engine, monkey
     portrait_identity = second.page_identity.identity if portrait_on_member else identity
     portrait = face(doc.page_layouts[0], portrait_identity)
     face_wrapper = portrait.face_metadata.page_identity
+    portrait.face_metadata.creation_date_time = '2026-01-01T00:00:00+00:00'
+    face_wrapper.creation_date_time = '2026-01-01T00:00:00+00:00'
     before_face = deepcopy(portrait.face_metadata.to_dict())
     expected_authorities = {'wikidata_id': 'Q42', 'viaf': '123', 'isni': '456'}
-    engine.db_api_service.create_entity.return_value = candidate(
-        'created', description='App-confirmed long description',
+    engine.db_api_service.create_person.return_value = candidate(
+        'created', description='App-confirmed long description', first_name='Karel',
+        middle_names=None, surname='Čapek', birth_date='1890-01-09', death_date='1938',
         wikidata_id='Q42', nlcr_authority_id=None) | {'short_description': 'Confirmed summary'}
     distribute = doc.distribute_text_entity_identities
 
@@ -85,13 +91,15 @@ def test_confirmed_create_preserves_shared_face_and_text_identity(engine, monkey
     engine.process_document(doc)
 
     assert cluster.identity is identity
+    assert (identity.first_name, identity.middle_names, identity.surname, identity.birth_date, identity.death_date) == (
+        'Karel', None, 'Čapek', '1890-01-09', '1938')
     assert (identity.peoplegator_id, identity.name) == ('created', 'Karel Čapek')
     assert all(mention.page_identity.identity is identity for mention in doc.text_entities)
     assert portrait.face_metadata.page_identity is face_wrapper and face_wrapper.identity is identity
     before_face['page_identity']['identity'] = identity.to_dict()
     assert portrait.face_metadata.to_dict() == before_face
     distribute_once.assert_called_once_with([cluster], shared_identity=identity)
-    engine.db_api_service.get_entity_info.assert_not_called()
+    engine.db_api_service.get_person_info.assert_not_called()
 
 
 def test_create_receipt_survives_deferred_local_authority_reconciliation(engine, caplog):
@@ -101,9 +109,10 @@ def test_create_receipt_survives_deferred_local_authority_reconciliation(engine,
     original_people = [wrapper.identity for wrapper in wrappers]
     original_people[0].other_ids = {'viaf': '123'}
     original_people[1].other_ids = {'viaf': '456'}
-    record = candidate('created', wikidata_id='Q42', nlcr_authority_id='jk01021023')
-    engine.db_api_service.create_entity.return_value = record
-    engine.db_api_service.get_entity_info.return_value = record
+    record = candidate('created', wikidata_id='Q42', nlcr_authority_id='jk01021023',
+                       first_name='Karel', birth_date='1890-01', death_date='1938')
+    engine.db_api_service.create_person.return_value = record
+    engine.db_api_service.get_person_info.return_value = record
 
     with caplog.at_level(logging.INFO):
         engine.process_document(doc)
@@ -121,24 +130,37 @@ def test_create_receipt_survives_deferred_local_authority_reconciliation(engine,
         engine.process_document(doc)
     assert cluster.identity.peoplegator_id == 'created'
     assert cluster.identity.other_ids == {'wikidata_id': 'Q42', 'nlcr_authority_id': 'jk01021023', 'viaf': '123'}
+    assert (cluster.identity.first_name, cluster.identity.birth_date, cluster.identity.death_date) == (
+        'Karel', '1890-01', '1938')
     assert all(wrapper.identity is cluster.identity for wrapper in wrappers)
     assert '1 processed; 1 linked; 0 failed; 0 skipped' in caplog.text
-    engine.db_api_service.create_entity.assert_called_once()
-    engine.db_api_service.get_entity_info.assert_called_once_with('created')
+    engine.db_api_service.create_person.assert_called_once()
+    engine.db_api_service.get_person_info.assert_called_once_with('created')
     engine.llm_prompter.assert_called_once()
 
 
-def test_missing_app_authority_fields_do_not_clear_local_ids(engine):
+def test_incomplete_app_authorities_leave_local_identities_and_receipt_unconfirmed(engine, caplog):
     doc = document()
     cluster, = doc.text_entity_clusters
+    original = cluster.identity
+    members = [member.page_identity.identity for member in cluster.text_entities]
     cluster.identity.other_ids = {'wikidata_id': 'Q42', 'nlcr_authority_id': 'jk01021023'}
-    engine.db_api_service.create_entity.return_value = candidate('created')
+    engine.db_api_service.create_person.return_value = {
+        key: value for key, value in candidate('created').items()
+        if key not in ('wikidata_id', 'nlcr_authority_id')
+    }
 
     engine.process_document(doc)
+    engine.process_document(doc)
 
-    assert cluster.identity.peoplegator_id == 'created'
+    assert cluster.identity is original and original.peoplegator_id is None
     assert cluster.identity.other_ids == {'wikidata_id': 'Q42', 'nlcr_authority_id': 'jk01021023'}
-    assert all(member.page_identity.identity is cluster.identity for member in cluster.text_entities)
+    for member, identity in zip(cluster.text_entities, members, strict=True):
+        assert member.page_identity.identity is identity
+    assert doc.entity_linking_journal[0]['state'] == 'uncertain'
+    assert 'invalid entity create response' in caplog.text
+    engine.db_api_service.create_person.assert_called_once()
+    engine.db_api_service.get_person_info.assert_not_called()
 
 
 @pytest.mark.parametrize('update_succeeds', [False, True])
@@ -150,9 +172,9 @@ def test_selection_shares_confirmed_person_and_only_confirmed_description_update
     selected = candidate('existing', 'Canonical app name', description='Stored details',
                          wikidata_id='Q42', nlcr_authority_id='jk01021023') | {'short_description': 'Stored summary'}
     updated = selected | {'description': 'New details', 'short_description': 'New summary'}
-    engine.db_api_service.search_entities.return_value = {'items': [selected]}
-    engine.db_api_service.get_entity_info.return_value = selected
-    engine.db_api_service.update_entity_descriptions.return_value = updated if update_succeeds else None
+    engine.db_api_service.search_people.return_value = {'items': [selected]}
+    engine.db_api_service.get_person_info.return_value = selected
+    engine.db_api_service.update_person.return_value = updated if update_succeeds else None
     engine.llm_prompter.return_value = decision('select', 0, name=selected['name'],
                                                description='New details', short_description='New summary')
 
@@ -164,8 +186,8 @@ def test_selection_shares_confirmed_person_and_only_confirmed_description_update
     assert (identity.description, identity.short_description) == (expected['description'], expected['short_description'])
     assert identity.other_ids == {'wikidata_id': 'Q42', 'nlcr_authority_id': 'jk01021023'}
     assert all(mention.page_identity.identity is identity for mention in doc.text_entities)
-    engine.db_api_service.get_entity_info.assert_called_once_with('existing')
-    engine.db_api_service.update_entity_descriptions.assert_called_once_with(
+    engine.db_api_service.get_person_info.assert_called_once_with('existing')
+    engine.db_api_service.update_person.assert_called_once_with(
         'existing', description='New details', short_description='New summary')
 
 
@@ -270,19 +292,19 @@ def test_text_only_cross_page_aliases_rerun_and_xml(engine, fmt, tmp_path):
     receipt, = doc.entity_linking_journal
     assert receipt['source']['name'] == 'Karel Čapek'
     assert [record['provenance'] for record in receipt['source']['sources']] == ['text', 'text']
-    engine.db_api_service.search_entities.assert_called_once_with(query=['Karel Čapek', 'K. Čapek', 'writer', 'Czech writer'])
-    engine.db_api_service.create_entity.assert_called_once_with(name='Karel Čapek', aliases=['K. Čapek'],
+    engine.db_api_service.search_people.assert_called_once_with(query=['Karel Čapek', 'K. Čapek', 'writer', 'Czech writer'])
+    engine.db_api_service.create_person.assert_called_once_with(name='Karel Čapek', aliases=['K. Čapek'],
                                                                description='Karel Čapek byl český spisovatel.',
-                                                               short_description='Český spisovatel.')
+                                                               short_description='Český spisovatel.', **UNKNOWN_PERSON_FIELDS)
     data = engine.llm_prompter.call_args.kwargs['data']
     sources = data['context']['sources']
     assert sources == [dict(name=m.name, context=m.context, proposed_name='Karel Čapek',
                             description='Czech writer', cluster=dict(name='Karel Čapek',
                                 short_description='writer', description='Czech writer',
-                                provisional=True)) for m in members]
+                                provisional=True, **UNKNOWN_PERSON_FIELDS), **UNKNOWN_PERSON_FIELDS) for m in members]
     engine.process_document(doc)
     assert [m.page_identity for m in members] == wrappers
-    engine.db_api_service.create_entity.assert_called_once()
+    engine.db_api_service.create_person.assert_called_once()
     out = tmp_path / 'xml'
     out.mkdir()
     if fmt == 'alto':
@@ -299,25 +321,25 @@ def test_text_only_cross_page_aliases_rerun_and_xml(engine, fmt, tmp_path):
 def test_ambiguous_candidates_never_create_or_overwrite(engine, count):
     doc = document()
     candidates = [candidate(str(i)) for i in range(count)]
-    engine.db_api_service.search_entities.return_value = {'items': candidates}
-    engine.db_api_service.get_entity_info.side_effect = lambda i: candidates[int(i)]
+    engine.db_api_service.search_people.return_value = {'items': candidates}
+    engine.db_api_service.get_person_info.side_effect = lambda i: candidates[int(i)]
     engine.llm_prompter.return_value = decision()
     engine.process_document(doc)
     assert doc.text_entity_clusters[0].identity.peoplegator_id is None
     assert all(m.page_identity.identity.peoplegator_id is None for m in doc.text_entities)
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
     assert engine.llm_prompter.call_count == 1
 
 
 def test_one_hit_still_uses_llm_with_hydrated_context(engine):
     doc = document()
     c = candidate()
-    engine.db_api_service.search_entities.return_value = {'items': [dict(c, score=999, item_id=99)]}
-    engine.db_api_service.get_entity_info.return_value = c
+    engine.db_api_service.search_people.return_value = {'items': [dict(c, score=999, item_id=99)]}
+    engine.db_api_service.get_person_info.return_value = c
     engine.llm_prompter.return_value = decision('select', 0)
     engine.process_document(doc)
     assert doc.text_entity_clusters[0].identity.peoplegator_id == 'existing'
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
     supplied = engine.llm_prompter.call_args.kwargs['data']['entities']
     assert supplied[0]['item_id'] == 0 and 'score' not in supplied[0]
     assert supplied[0]['aliases'] == ['K. Čapek']
@@ -332,7 +354,7 @@ def test_malformed_model_results_continue_without_creation(engine, bad):
     doc = document()
     engine.llm_prompter.return_value = bad
     assert engine.process_document(doc) is doc
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
     assert doc.text_entity_clusters[0].identity.peoplegator_id is None
 
 
@@ -351,20 +373,20 @@ def test_malformed_model_results_continue_without_creation(engine, bad):
 ])
 def test_invalid_decisions_never_select_or_fall_through_to_create(engine, invalid):
     doc = document()
-    engine.db_api_service.search_entities.return_value = {'items': [candidate()]}
-    engine.db_api_service.get_entity_info.return_value = candidate()
+    engine.db_api_service.search_people.return_value = {'items': [candidate()]}
+    engine.db_api_service.get_person_info.return_value = candidate()
     payload = {'action': 'select', 'source_is_person': True, 'item_id': 0,
                'name': 'Karel Čapek', 'reason': 'Supplied source context supports this person.'}
     engine.llm_prompter.return_value = dict(payload, **invalid)
     assert engine.process_document(doc) is doc
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
     assert doc.text_entity_clusters[0].identity.peoplegator_id is None
 
 
 def test_positive_different_being_evidence_can_create(engine):
     doc = document()
-    engine.db_api_service.search_entities.return_value = {'items': [candidate(description='French painter')]}
-    engine.db_api_service.get_entity_info.return_value = candidate(description='French painter')
+    engine.db_api_service.search_people.return_value = {'items': [candidate(description='French painter')]}
+    engine.db_api_service.get_person_info.return_value = candidate(description='French painter')
     engine.llm_prompter.return_value = decision('create')
     engine.process_document(doc)
     assert doc.text_entity_clusters[0].identity.peoplegator_id == 'created'
@@ -373,29 +395,32 @@ def test_positive_different_being_evidence_can_create(engine):
 @pytest.mark.parametrize('response', [None, {}, {'items': None}, {'items': [None]}, {'items': [{'entity_id': ''}]}])
 def test_bad_search_is_not_empty_search(engine, response):
     doc = document()
-    engine.db_api_service.search_entities.return_value = response
+    engine.db_api_service.search_people.return_value = response
     assert engine.process_document(doc) is doc
     engine.llm_prompter.assert_not_called()
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
 
 
 @pytest.mark.parametrize('detail', [None, {}, candidate(entity_id='wrong'), candidate(entity_type=None),
-                                         candidate(aliases=[1]), candidate(description=42)])
-def test_invalid_hydration_never_creates(engine, detail):
+                                         candidate(aliases=[1]), candidate(description=42),
+                                         candidate(entity_type='organization')])
+def test_invalid_hydration_stops_before_decision_or_creation(engine, detail, caplog):
     doc = document()
-    engine.db_api_service.search_entities.return_value = {'items': [{'entity_id': 'existing'}]}
-    engine.db_api_service.get_entity_info.return_value = detail
+    engine.db_api_service.search_people.return_value = {'items': [{'entity_id': 'existing'}]}
+    engine.db_api_service.get_person_info.return_value = detail
     assert engine.process_document(doc) is doc
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
+    engine.llm_prompter.assert_not_called()
+    assert doc.text_entity_clusters[0].identity.peoplegator_id is None
+    assert 'candidate retrieval failed' in caplog.text
+    assert 'invalid candidate details response' in caplog.text
+
 
 
 def test_non_person_candidate_cannot_be_selected(engine):
-    doc = document()
-    engine.db_api_service.search_entities.return_value = {'items': [candidate(entity_type='organization')]}
-    engine.db_api_service.get_entity_info.return_value = candidate(entity_type='organization')
     engine.llm_prompter.return_value = decision('select', 0)
-    assert engine.process_document(doc) is doc
-    engine.db_api_service.create_entity.assert_not_called()
+    with pytest.raises(ValueError, match='non-person candidate'):
+        engine.match_entity('Karel Čapek', {}, [candidate(entity_type='organization')])
 
 
 def test_shared_faces_resolve_once_and_unnamed_faces_stay_unchanged(engine):
@@ -404,7 +429,7 @@ def test_shared_faces_resolve_once_and_unnamed_faces_stay_unchanged(engine):
     before = [deepcopy(f.face_metadata.to_dict()) for f in doc.faces]
     engine.process_document(doc)
     assert [f.face_metadata.page_identity.identity.peoplegator_id for f in doc.faces] == ['created', 'created', None, None]
-    engine.db_api_service.create_entity.assert_called_once()
+    engine.db_api_service.create_person.assert_called_once()
     for f, original in zip(doc.faces[2:], before[2:]):
         assert f.face_metadata.to_dict() == original
 
@@ -417,7 +442,7 @@ def test_explicit_face_text_identity_reuses_one_resolution(engine):
     engine.process_document(doc)
     assert doc.text_entity_clusters[0].identity is person
     assert wrapper.identity is person and person.peoplegator_id == 'created'
-    engine.db_api_service.create_entity.assert_called_once()
+    engine.db_api_service.create_person.assert_called_once()
 
 
 def caption_page(text):
@@ -456,12 +481,13 @@ def caption_document():
 
 def test_caption_support_reconciles_named_face_and_cluster(engine):
     doc, cluster, f = caption_document()
-    wrapper, person = f.face_metadata.page_identity, f.face_metadata.page_identity.identity
+    wrapper = f.face_metadata.page_identity
+    engine.db_api_service.create_person.return_value = candidate('created', wikidata_id='Q155855')
     engine.process_document(doc)
-    assert cluster.identity.peoplegator_id == person.peoplegator_id == 'created'
+    assert cluster.identity.peoplegator_id == 'created'
     assert f.face_metadata.page_identity is wrapper
-    assert wrapper.identity is person and person.other_ids == {'wikidata_id': 'Q155855'}
-    engine.db_api_service.create_entity.assert_called_once()
+    assert wrapper.identity is cluster.identity and wrapper.identity.other_ids == {'wikidata_id': 'Q155855'}
+    engine.db_api_service.create_person.assert_called_once()
 
 
 def test_caption_merge_preserves_face_evidence_in_document_order(engine):
@@ -478,7 +504,7 @@ def test_caption_merge_preserves_face_evidence_in_document_order(engine):
     assert evidence['captions'] == ['Karel Čapek, Czech writer.', 'A second portrait']
     assert first_face.face_metadata.page_identity.identity.peoplegator_id == 'created'
     assert later_face.face_metadata.page_identity.identity.peoplegator_id == 'created'
-    engine.db_api_service.create_entity.assert_called_once()
+    engine.db_api_service.create_person.assert_called_once()
 
 
 @pytest.mark.parametrize('with_face', [False, True], ids=['text-only', 'caption-reconciled'])
@@ -505,15 +531,17 @@ def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch
                                     short_description=None, long_description=None,
                                     first_name='Jan', middle_names=None, surname='Novák',
                                     birth_date=None, death_date=None)]}
-    matching = decision('create', name=canonical_name, short_description='', description='')
+    matching = decision('create', name=canonical_name, short_description='', description='',
+                        first_name='Jan', surname='Novák')
     create_response = Mock(side_effect=[
         responses_result(status='completed', output_text=json.dumps(payload))
         for payload in (detection, clustering, matching)
     ])
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create_response))))
     db = Mock()
-    db.search_entities.return_value = {'items': []}
-    db.create_entity.return_value = {'entity_id': 'created'}
+    db.search_people.return_value = {'items': []}
+    db.create_person.return_value = candidate('created', canonical_name, description='',
+                                             aliases=['J. NOVÁK'], first_name='Jan', surname='Novák')
     resources = Path(__file__).resolve().parents[1] / 'resources'
     config = ConfigParser()
     config.read(resources / 'config.example.ini')
@@ -528,11 +556,19 @@ def test_normalized_text_proposal_reaches_entity_creation(with_face, monkeypatch
     engine_factory(config['ENGINE_ENTITY_MATCHING'], str(resources), 'cpu', db).process_document(doc)
 
     assert create_response.call_count == 3
-    db.create_entity.assert_called_once_with(name=canonical_name, aliases=['J. NOVÁK'],
-                                             description='', short_description='')
+    db.create_person.assert_called_once_with(name=canonical_name, aliases=['J. NOVÁK'],
+                                             description='', short_description='',
+                                             first_name='Jan', middle_names=None, surname='Novák',
+                                             birth_date=None, death_date=None)
     assert cluster.identity.peoplegator_id == 'created'
+    assert cluster.identity.first_name == 'Jan' and cluster.identity.surname == 'Novák'
+    rendered = create_response.call_args.kwargs['input'][1]['content'][0]['text']
+    evidence = json.loads(rendered.split('SOURCE EVIDENCE: ', 1)[1].split('CANDIDATES: ', 1)[0])
+    assert not (UNKNOWN_PERSON_FIELDS.keys() & evidence.keys())
+    assert all(record['first_name'] is None for record in evidence['sources'])
+    assert all(record['cluster']['first_name'] == 'Jan' for record in evidence['sources'])
     if with_face:
-        assert person.peoplegator_id == 'created'
+        assert doc.faces[0].face_metadata.page_identity.identity is cluster.identity
     assert page.text_entities == mentions
     assert line.transcription == text
     assert [(m.name, m.context) for m in mentions] == list(zip(original_names, contexts))
@@ -559,20 +595,20 @@ def test_same_name_on_page_or_ambiguous_caption_does_not_reconcile(engine, ambig
     # Prior same-name create is offered as a candidate despite search-index lag.
     assert engine.llm_prompter.call_args.kwargs['data']['entities'][0]['item_id'] == 0
     assert 'entity_id' not in engine.llm_prompter.call_args.kwargs['data']['entities'][0]
-    engine.db_api_service.create_entity.assert_called_once()
+    engine.db_api_service.create_person.assert_called_once()
 
 
 def test_distinct_homonymous_clusters_not_collapsed(engine):
     doc = document()
     other = add_cluster(doc)
-    engine.db_api_service.create_entity.side_effect = [{'entity_id': 'writer'}, {'entity_id': 'painter'}]
+    engine.db_api_service.create_person.side_effect = [candidate('writer'), candidate('painter')]
     engine.llm_prompter.side_effect = [decision('create'), decision('create')]
     original_clusters = list(doc.text_entity_clusters)
     engine.process_document(doc)
     assert doc.text_entity_clusters == original_clusters
     assert [c.identity.peoplegator_id for c in doc.text_entity_clusters] == ['writer', 'painter']
     assert other.text_entities[0].page_identity.identity.peoplegator_id == 'painter'
-    assert engine.db_api_service.create_entity.call_count == 2
+    assert engine.db_api_service.create_person.call_count == 2
 
 
 def test_search_lag_reuses_created_entity_only_with_context(engine):
@@ -582,7 +618,7 @@ def test_search_lag_reuses_created_entity_only_with_context(engine):
     engine.process_document(doc)
     assert other.identity.peoplegator_id == doc.text_entity_clusters[0].identity.peoplegator_id == 'created'
     assert len(doc.text_entity_clusters) == 2
-    engine.db_api_service.create_entity.assert_called_once()
+    engine.db_api_service.create_person.assert_called_once()
 
 
 def test_protected_ids_and_local_identity_metadata_survive(engine):
@@ -597,8 +633,8 @@ def test_protected_ids_and_local_identity_metadata_survive(engine):
     assert wrapper.to_dict() == before
     assert doc.text_entities[1].page_identity.identity.peoplegator_id is None
     assert f.face_metadata.page_identity.identity.peoplegator_id == 'manual'
-    engine.db_api_service.search_entities.assert_not_called()
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.search_people.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
 
 
 def test_conflicting_protected_cluster_members_remain_untouched(engine):
@@ -610,41 +646,48 @@ def test_conflicting_protected_cluster_members_remain_untouched(engine):
     assert doc.text_entity_clusters[0].identity.peoplegator_id == 'one'
     assert m.page_identity.identity.peoplegator_id == 'two'
     assert doc.text_entities[1].page_identity.identity.peoplegator_id is None
-    engine.db_api_service.search_entities.assert_not_called()
+    engine.db_api_service.search_people.assert_not_called()
 
 
-@pytest.mark.parametrize('response', [None, {}, {'entity_id': ''}, {'entity_id': 1}, {'entity_id': 'x', 'entity_type': 'organization'}])
+@pytest.mark.parametrize('response', [
+    None, {}, {'entity_id': ''}, {'entity_id': 1}, {'entity_id': 'created'},
+    candidate('created', entity_type='organization'), candidate('created', name='different person'),
+    {key: value for key, value in candidate('created').items() if key != 'birth_date'},
+    candidate('created', surname=42), candidate('created', aliases=[42]),
+])
 def test_uncertain_write_is_journaled_and_not_retried(engine, response):
     doc = document()
-    engine.db_api_service.create_entity.return_value = response
+    engine.db_api_service.create_person.return_value = response
     assert engine.process_document(doc) is doc
     assert doc.entity_linking_journal[0]['state'] == 'uncertain'
     assert all(m.page_identity.identity.peoplegator_id is None for m in doc.text_entities)
     engine.process_document(doc)
-    engine.db_api_service.create_entity.assert_called_once()
+    engine.db_api_service.create_person.assert_called_once()
+    engine.db_api_service.get_person_info.assert_not_called()
+    engine.llm_prompter.assert_called_once()
 
 
-@pytest.mark.parametrize('operation', ['search_entities', 'get_entity_info', 'llm', 'create_entity'])
+@pytest.mark.parametrize('operation', ['search_people', 'get_person_info', 'llm', 'create_person'])
 def test_failures_keep_private_payloads_out_and_never_fabricate_success(engine, operation, caplog):
     doc = document()
-    if operation == 'get_entity_info':
-        engine.db_api_service.search_entities.return_value = {'items': [{'entity_id': 'existing'}]}
+    if operation == 'get_person_info':
+        engine.db_api_service.search_people.return_value = {'items': [{'entity_id': 'existing'}]}
     target = {
         'llm': engine.llm_prompter,
-        'search_entities': engine.db_api_service.search_entities,
-        'get_entity_info': engine.db_api_service.get_entity_info,
-        'create_entity': engine.db_api_service.create_entity,
+        'search_people': engine.db_api_service.search_people,
+        'get_person_info': engine.db_api_service.get_person_info,
+        'create_person': engine.db_api_service.create_person,
     }[operation]
     target.side_effect = RuntimeError('private-credential OCR name provider body')
     assert engine.process_document(doc) is doc
     assert 'private-credential' not in caplog.text
     assert doc.text_entity_clusters[0].identity.peoplegator_id is None
     assert all(m.page_identity.identity.peoplegator_id is None for m in doc.text_entities)
-    if operation != 'create_entity':
-        engine.db_api_service.create_entity.assert_not_called()
+    if operation != 'create_person':
+        engine.db_api_service.create_person.assert_not_called()
     else:
         engine.process_document(doc)
-        engine.db_api_service.create_entity.assert_called_once()
+        engine.db_api_service.create_person.assert_called_once()
 
 
 def test_partial_retry_preserves_success_and_does_not_repeat_creation(engine):
@@ -654,16 +697,17 @@ def test_partial_retry_preserves_success_and_does_not_repeat_creation(engine):
     assert engine.process_document(doc) is doc
     assert doc.text_entity_clusters[0].identity.peoplegator_id == 'created'
     assert other.identity.peoplegator_id is None
-    engine.db_api_service.create_entity.return_value = {'entity_id': 'ada'}
+    engine.db_api_service.create_person.return_value = candidate('ada', 'Ada Lovelace')
     engine.llm_prompter.side_effect = None
     engine.llm_prompter.return_value = decision('create', name='Ada Lovelace')
     engine.process_document(doc)
     assert other.identity.peoplegator_id == 'ada'
-    assert engine.db_api_service.create_entity.call_count == 2
+    assert engine.db_api_service.create_person.call_count == 2
 
 
 def test_receipt_replays_after_in_memory_propagation_failure(engine, monkeypatch):
     doc = document()
+    engine.db_api_service.get_person_info.return_value = candidate('created')
     apply = engine._apply
     monkeypatch.setattr(engine, '_apply', Mock(side_effect=RuntimeError('private')))
     with pytest.raises(RuntimeError):
@@ -672,28 +716,28 @@ def test_receipt_replays_after_in_memory_propagation_failure(engine, monkeypatch
     monkeypatch.setattr(engine, '_apply', apply)
     engine.process_document(doc)
     assert doc.text_entity_clusters[0].identity.peoplegator_id == 'created'
-    engine.db_api_service.create_entity.assert_called_once()
+    engine.db_api_service.create_person.assert_called_once()
 
 
 @pytest.mark.parametrize('name', [None, '', '   ', 'unknown', '1234'])
 def test_unusable_names_do_not_mutate_app(engine, name):
     doc = face_only(identity(name))
     engine.process_document(doc)
-    engine.db_api_service.search_entities.assert_not_called()
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.search_people.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
 
 
 def test_non_person_source_with_no_candidates_stays_unresolved(engine):
     doc = face_only(identity('A company'))
     engine.llm_prompter.return_value = decision(person=False)
     engine.process_document(doc)
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
 
 
 def test_empty_and_missing_db(engine):
     from people_gator.core.layout import PeopleGatorDocument
     engine.process_document(PeopleGatorDocument())
-    engine.db_api_service.search_entities.assert_not_called()
+    engine.db_api_service.search_people.assert_not_called()
     engine.db_api_service = None
     doc = document()
     assert engine.process_document(doc) is doc
@@ -748,7 +792,7 @@ def test_selected_descriptions_patch_only_changed_fields_and_reach_later_units(e
     later = add_cluster(doc, description='Czech writer')
     long = 'Karel Čapek byl český spisovatel a napsal R.U.R.'
     short = 'Český spisovatel a dramatik.'
-    selected = candidate(description=stored)
+    selected = candidate(description=stored, birth_date='1890')
     service = object.__new__(DatabaseApiService)
     service.api_url = 'https://example.invalid/'
     service.connector = Mock()
@@ -756,22 +800,26 @@ def test_selected_descriptions_patch_only_changed_fields_and_reach_later_units(e
     details = NS(status_code=200, json=lambda: selected)
     service.connector.get.side_effect = [search, details, search]
     service.connector.patch.return_value = NS(
-        status_code=200, json=lambda: dict(selected, description=long, short_description=short))
+        status_code=200, json=lambda: dict(selected, description=long, short_description=short, birth_date='1890-01', death_date='1938'))
     engine.db_api_service = service
-    engine.llm_prompter.return_value = decision('select', 0, short_description=short, description=long)
+    engine.llm_prompter.return_value = decision('select', 0, short_description=short, description=long, birth_date='1890-01')
 
     engine.process_document(doc)
 
     assert doc.text_entity_clusters[0].identity.peoplegator_id == later.identity.peoplegator_id == 'existing'
-    expected = {'short_description': short}
+    expected = {'short_description': short, 'birth_date': '1890-01'}
     if stored != long:
         expected['description'] = long
-    service.connector.patch.assert_called_once_with('https://example.invalid/api/v1/entities/existing', json=expected)
+    service.connector.patch.assert_called_once_with('https://example.invalid/api/v1/people/existing', json=expected)
     service.connector.post.assert_not_called()
     first, second = [call.kwargs['data']['entities'][0] for call in engine.llm_prompter.call_args_list]
     assert first['description'] == stored and first['short_description'] == ''
     assert second['description'] == long and second['short_description'] == short
     assert selected['description'] == stored and selected['short_description'] == ''
+    assert (first['birth_date'], first['death_date']) == ('1890', None)
+    assert (second['birth_date'], second['death_date']) == ('1890-01', '1938')
+    assert (later.identity.birth_date, later.identity.death_date) == ('1890-01', '1938')
+    assert service.connector.get.call_count == 3
 
 
 @pytest.mark.parametrize('outcome', ['updated', 'patch_failure', 'authority_conflict'])
@@ -797,9 +845,9 @@ def test_separate_clusters_share_confirmed_person_after_later_match(engine, tmp_
     selected = candidate(description='Initial details', wikidata_id='Q42', nlcr_authority_id=None)
     selected['short_description'] = 'Initial summary'
     updated = selected | {'description': 'Updated details', 'short_description': 'Updated summary'}
-    engine.db_api_service.search_entities.return_value = {'items': [selected]}
-    engine.db_api_service.get_entity_info.return_value = selected
-    engine.db_api_service.update_entity_descriptions.return_value = None if outcome == 'patch_failure' else updated
+    engine.db_api_service.search_people.return_value = {'items': [selected]}
+    engine.db_api_service.get_person_info.return_value = selected
+    engine.db_api_service.update_person.return_value = None if outcome == 'patch_failure' else updated
     engine.llm_prompter.side_effect = [
         decision('select', 0, description=selected['description'], short_description=selected['short_description']),
         decision('select', 0, description=updated['description'], short_description=updated['short_description']),
@@ -813,8 +861,8 @@ def test_separate_clusters_share_confirmed_person_after_later_match(engine, tmp_
     assert [member.page_identity for member in doc.text_entities] == wrappers
     assert [tuple(member.spans) for member in doc.text_entities] == spans
     assert first.identity is original
-    engine.db_api_service.get_entity_info.assert_called_once_with('existing')
-    engine.db_api_service.update_entity_descriptions.assert_called_once_with(
+    engine.db_api_service.get_person_info.assert_called_once_with('existing')
+    engine.db_api_service.update_person.assert_called_once_with(
         'existing', description='Updated details', short_description='Updated summary')
     if outcome == 'authority_conflict':
         assert later.identity is later_person and later.identity.peoplegator_id is None
@@ -849,21 +897,26 @@ def test_created_descriptions_are_sent_in_post_and_offered_during_search_lag(eng
     service.api_url = 'https://example.invalid/'
     service.connector = Mock()
     service.connector.get.return_value = NS(status_code=200, json=lambda: {'items': []})
-    service.connector.post.return_value = NS(status_code=201, json=lambda: {'entity_id': 'created'})
+    structured = dict(first_name='Karel', middle_names=None, surname='Čapek', birth_date='1890', death_date='1938-12-25')
+    supplied = decision('create', **structured)
+    service.connector.post.return_value = NS(status_code=201, json=lambda: candidate(
+        'created', description=supplied['description'], **structured) | {'short_description': supplied['short_description']})
     engine.db_api_service = service
-    engine.llm_prompter.side_effect = [decision('create'), decision('select', 0)]
+    engine.llm_prompter.side_effect = [supplied, decision('select', 0, **structured)]
 
     engine.process_document(doc)
 
     assert doc.text_entity_clusters[0].identity.peoplegator_id == later.identity.peoplegator_id == 'created'
-    service.connector.post.assert_called_once_with('https://example.invalid/api/v1/entities', json={
-        'entity_type': 'person', 'name': 'Karel Čapek', 'aliases': ['K. Čapek'], 'wikidata_id': '',
-        'nlcr_authority_id': '', 'description': 'Karel Čapek byl český spisovatel.',
+    service.connector.post.assert_called_once_with('https://example.invalid/api/v1/people', json={
+        'name': 'Karel Čapek', 'aliases': ['K. Čapek'], 'wikidata_id': None,
+        'nlcr_authority_id': None, **structured, 'description': 'Karel Čapek byl český spisovatel.',
         'short_description': 'Český spisovatel.',
     })
     second = engine.llm_prompter.call_args.kwargs['data']['entities'][0]
     assert second['description'] == 'Karel Čapek byl český spisovatel.'
     assert second['short_description'] == 'Český spisovatel.'
+    assert {key: second[key] for key in structured} == structured
+    assert (later.identity.birth_date, later.identity.death_date) == ('1890', '1938-12-25')
     service.connector.patch.assert_not_called()
 
 
@@ -872,8 +925,8 @@ def test_blank_descriptions_without_evidence_do_not_mutate_entities(engine, acti
     doc = face_only(identity())
     record = candidate(description=None)
     unrelated = candidate(entity_id='unrelated', name='Another Person', description='French painter')
-    engine.db_api_service.search_entities.return_value = {'items': [record, unrelated]}
-    engine.db_api_service.get_entity_info.side_effect = [record, unrelated]
+    engine.db_api_service.search_people.return_value = {'items': [record, unrelated]}
+    engine.db_api_service.get_person_info.side_effect = [record, unrelated]
     engine.llm_prompter.return_value = decision(action, 0 if action == 'select' else None,
                                                short_description='', description='')
 
@@ -881,8 +934,8 @@ def test_blank_descriptions_without_evidence_do_not_mutate_entities(engine, acti
 
     expected = 'existing' if action == 'select' else None
     assert doc.faces[0].face_metadata.page_identity.identity.peoplegator_id == expected
-    engine.db_api_service.update_entity_descriptions.assert_not_called()
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.update_person.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
 
 
 @pytest.mark.parametrize('invalid', [{'short_description': '   '}, {'description': None},
@@ -890,26 +943,26 @@ def test_blank_descriptions_without_evidence_do_not_mutate_entities(engine, acti
 def test_invalid_consolidation_cannot_erase_existing_descriptions(engine, invalid):
     doc = face_only(identity())
     record = candidate()
-    engine.db_api_service.search_entities.return_value = {'items': [record]}
-    engine.db_api_service.get_entity_info.return_value = record
+    engine.db_api_service.search_people.return_value = {'items': [record]}
+    engine.db_api_service.get_person_info.return_value = record
     engine.llm_prompter.return_value = dict(decision('select', 0), **invalid)
 
     engine.process_document(doc)
 
     assert doc.faces[0].face_metadata.page_identity.identity.peoplegator_id is None
     assert record['description'] == 'Czech writer'
-    engine.db_api_service.update_entity_descriptions.assert_not_called()
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.update_person.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
 
 
 def test_llm_unresolved_name_only_candidate_does_not_create(engine):
     doc = face_only(identity())
-    engine.db_api_service.search_entities.return_value = {'items': [candidate(description='')]}
-    engine.db_api_service.get_entity_info.return_value = candidate(description='')
+    engine.db_api_service.search_people.return_value = {'items': [candidate(description='')]}
+    engine.db_api_service.get_person_info.return_value = candidate(description='')
     engine.llm_prompter.return_value = decision()
     engine.process_document(doc)
     assert doc.faces[0].face_metadata.page_identity.identity.peoplegator_id is None
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
 
 
 def test_mention_evidence_survives_until_linking_reuses_the_original_wrapper(engine):
@@ -925,7 +978,7 @@ def test_mention_evidence_survives_until_linking_reuses_the_original_wrapper(eng
     assert wrapper.identity is not person and person.peoplegator_id is None
     assert (m.name, m.context, tuple(m.spans), wrapper.tag_id, wrapper.mods_id) == original
     assert engine.llm_prompter.call_args.kwargs['data']['context']['descriptions'] == ['Czech writer']
-    assert engine.db_api_service.create_entity.call_args.kwargs['description'] == 'Karel Čapek byl český spisovatel.'
+    assert engine.db_api_service.create_person.call_args.kwargs['description'] == 'Karel Čapek byl český spisovatel.'
     assert cluster.identity.peoplegator_id == 'created'
 
 
@@ -938,7 +991,7 @@ def test_no_source_descriptions_still_supports_reliable_zero_hit_creation(engine
     engine.llm_prompter.return_value = decision('create', short_description='', description='')
     engine.process_document(doc)
     assert c.identity.peoplegator_id == 'created'
-    payload = engine.db_api_service.create_entity.call_args.kwargs
+    payload = engine.db_api_service.create_person.call_args.kwargs
     assert payload['short_description'] == payload['description'] == ''
 
 
@@ -949,7 +1002,7 @@ def test_conflicting_protected_caption_links_are_not_merged(engine):
     engine.process_document(doc)
     assert f.face_metadata.page_identity.identity.peoplegator_id == 'face-manual'
     assert cluster.identity.peoplegator_id == 'text-manual'
-    engine.db_api_service.search_entities.assert_not_called()
+    engine.db_api_service.search_people.assert_not_called()
 
 
 def test_repeated_cluster_and_shared_cluster_identity_resolve_once_in_stable_order(engine):
@@ -962,7 +1015,7 @@ def test_repeated_cluster_and_shared_cluster_identity_resolve_once_in_stable_ord
     assert person.peoplegator_id == second.identity.peoplegator_id == 'created'
     assert f.face_metadata.page_identity.identity is person
     assert engine.llm_prompter.call_args.kwargs['data']['name'] == 'Karel Čapek'
-    engine.db_api_service.create_entity.assert_called_once()
+    engine.db_api_service.create_person.assert_called_once()
 
 
 def test_local_text_ids_avoid_existing_region_and_face_identity_metadata(engine):
@@ -1010,11 +1063,11 @@ def test_multiline_and_single_line_mentions_keep_provenance_and_original_objects
 def test_uncertain_write_also_blocks_other_same_name_sources_on_retry(engine):
     doc = document()
     other = add_cluster(doc)
-    engine.db_api_service.create_entity.side_effect = RuntimeError('lost response')
+    engine.db_api_service.create_person.side_effect = RuntimeError('lost response')
     assert engine.process_document(doc) is doc
     engine.process_document(doc)
     assert other.identity.peoplegator_id is None
-    engine.db_api_service.create_entity.assert_called_once()
+    engine.db_api_service.create_person.assert_called_once()
 
 
 def test_one_page_document_uncertain_write_journal_survives_retry(engine, tmp_path):
@@ -1025,17 +1078,17 @@ def test_one_page_document_uncertain_write_journal_survives_retry(engine, tmp_pa
     doc, _ = load_checkpoint(pending)
     assert doc.entity_linking_journal == []
 
-    engine.db_api_service.create_entity.return_value = None
+    engine.db_api_service.create_person.return_value = None
     assert engine.process_document(doc) is doc
     engine.process_document(doc)
     completed = tmp_path / 'completed'
     save_checkpoint(completed, doc, {'next_step': 1})
     restored, _ = load_checkpoint(completed)
     engine.process_document(restored)
-    engine.db_api_service.create_entity.assert_called_once()
+    engine.db_api_service.create_person.assert_called_once()
 
     engine.process_document(face_only(identity()))
-    assert engine.db_api_service.create_entity.call_count == 2
+    assert engine.db_api_service.create_person.call_count == 2
 
 
 @pytest.mark.parametrize('missing', ['face_metadata', 'page_identity', 'identity'])
@@ -1049,7 +1102,7 @@ def test_face_with_incomplete_identity_is_ignored(engine, missing):
     else:
         face.face_metadata.page_identity.identity = None
     assert engine.process_document(doc) is doc
-    engine.db_api_service.search_entities.assert_not_called()
+    engine.db_api_service.search_people.assert_not_called()
 
 
 @pytest.mark.parametrize('invalid', ['foreign', 'overlap', 'empty'])
@@ -1064,7 +1117,7 @@ def test_invalid_cluster_membership_aborts_before_app_mutation(engine, invalid):
         doc.text_entity_clusters[0].text_entities.append(deepcopy(doc.text_entities[0]))
     with pytest.raises(ValueError, match='original cluster members'):
         engine.process_document(doc)
-    engine.db_api_service.search_entities.assert_not_called()
+    engine.db_api_service.search_people.assert_not_called()
 
 
 @pytest.mark.parametrize('invalid', [
@@ -1074,18 +1127,22 @@ def test_invalid_cluster_membership_aborts_before_app_mutation(engine, invalid):
 def test_strict_schema_and_decision_validation_reject_forged_model_instances(engine, invalid):
     from people_gator.engines.entity_matching import EntityMatchingResult
     doc = document()
-    engine.db_api_service.search_entities.return_value = {'items': [candidate()]}
-    engine.db_api_service.get_entity_info.return_value = candidate()
+    engine.db_api_service.search_people.return_value = {'items': [candidate()]}
+    engine.db_api_service.get_person_info.return_value = candidate()
     payload = decision('select', 0)
     engine.llm_prompter.side_effect = lambda response_model, **_: response_model.model_construct(
         **dict(payload, **invalid))
     assert engine.process_document(doc) is doc
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
     assert doc.text_entity_clusters[0].identity.peoplegator_id is None
     schema = EntityMatchingResult.model_json_schema()
     assert schema['additionalProperties'] is False
     assert schema['properties']['action']['enum'] == ['select', 'create', 'unresolved']
-    assert set(schema['required']) == {'action', 'source_is_person', 'item_id', 'name', 'reason', 'short_description', 'description'}
+    assert set(schema['required']) == {
+        'action', 'source_is_person', 'item_id', 'name', 'reason', 'short_description', 'description',
+    } | UNKNOWN_PERSON_FIELDS.keys()
+    for key in UNKNOWN_PERSON_FIELDS:
+        assert schema['properties'][key]['anyOf'] == [{'type': 'string'}, {'type': 'null'}]
     assert set(schema['properties']) == set(schema['required'])
 
 
@@ -1104,12 +1161,16 @@ def test_documented_external_prompt_renders_new_context_and_typed_provider_schem
     from people_gator.core.document_parser import engine_factory
     e = engine_factory(config['ENGINE_1'], str(tmp_path), 'cpu', engine.db_api_service)
     if with_candidates:
-        engine.db_api_service.search_entities.return_value = {'items': [candidate()]}
-        engine.db_api_service.get_entity_info.return_value = candidate()
+        engine.db_api_service.search_people.return_value = {'items': [candidate()]}
+        engine.db_api_service.get_person_info.return_value = candidate(first_name='Karel', birth_date='1890')
     payload = decision(action, 0 if action == 'select' else None)
     create = Mock(return_value=responses_result(status='completed', output_text=json.dumps(payload)))
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
     doc = document()
+    cluster, = doc.text_entity_clusters
+    cluster.identity.birth_date = '1890-01'
+    doc.text_entities[0].page_identity.identity.birth_date = '1890-01-09'
+    doc.text_entities[1].page_identity = None
     e.process_document(doc)
     request = create.call_args.kwargs
     schema = request['text']['format']['schema']
@@ -1122,13 +1183,20 @@ def test_documented_external_prompt_renders_new_context_and_typed_provider_schem
     assert [record['context'] for record in evidence['sources']] == [
         'Karel Čapek, Czech writer.', 'K. Čapek, Czech writer.']
     for record in evidence['sources']:
-        assert set(record) == {'name', 'context', 'proposed_name', 'description', 'cluster'}
+        assert set(record) == {'name', 'context', 'proposed_name', 'description', 'cluster'} | UNKNOWN_PERSON_FIELDS.keys()
+    first, second = evidence['sources']
+    assert first['birth_date'] == '1890-01-09' and first['cluster']['birth_date'] == '1890-01'
+    assert second['birth_date'] is None and second['cluster']['birth_date'] == '1890-01'
+    assert first['cluster']['description'] == second['cluster']['description'] == 'Czech writer'
+    assert all(record['cluster']['provisional'] for record in (first, second))
+    assert all(part['type'] == 'input_text' for message in request['input'] for part in message['content'])
     if with_candidates:
         candidate_data = json.loads(rendered.split('CANDIDATES: ', 1)[1])
         assert candidate_data[0]['item_id'] == 0
         assert 'entity_id' not in candidate_data[0]
         assert candidate_data[0]['description'] == 'Czech writer'
         assert candidate_data[0]['aliases'] == ['K. Čapek']
+        assert candidate_data[0]['first_name'] == 'Karel' and candidate_data[0]['birth_date'] == '1890'
     else:
         assert 'CANDIDATES: []' in rendered
     system = request['input'][0]['content'][0]['text']
@@ -1137,6 +1205,8 @@ def test_documented_external_prompt_renders_new_context_and_typed_provider_schem
     assert 'equal descriptions do not prove identity' in system
     assert 'different descriptions do not prove distinct people' in system
     assert 'equivalent duplicate records' in system
+    assert '1875 may become 1875-03' in system and 'keep 1875-03 against 1875-06-15' in system
+    assert 'null for all five structured fields' in system and 'For create, use source evidence only' in system
     result = doc.text_entity_clusters[0].identity
     assert (result.peoplegator_id if result else None) == expected
 
@@ -1147,7 +1217,12 @@ def test_mixed_linking_preserves_ocr_and_face_xml_contract(engine, fmt, tmp_path
     doc = document(fmt, linked=identity())
     shared = doc.text_entity_clusters[0].identity
     shared.other_ids['nlcr_authority_id'] = 'jk01021023'
+    engine.db_api_service.create_person.return_value = candidate(
+        'created', description=shared.description, short_description=shared.short_description,
+        wikidata_id='Q155855', nlcr_authority_id='jk01021023')
     f = face(doc.page_layouts[0], shared)
+    f.face_metadata.creation_date_time = '2026-01-01T00:00:00+00:00'
+    f.face_metadata.page_identity.creation_date_time = '2026-01-01T00:00:00+00:00'
     original_metadata = deepcopy(f.face_metadata.to_dict())
     original_ocr = [[ln.transcription for r in p.regions for ln in r.lines] for p in doc.page_layouts]
     original_spans = [tuple(m.spans) for m in doc.text_entities]
@@ -1199,8 +1274,8 @@ def test_mixed_linking_preserves_ocr_and_face_xml_contract(engine, fmt, tmp_path
 def test_llm_decision_controls_linking_without_description_comparisons(engine, description, action):
     doc = document()
     c = candidate(description=description)
-    engine.db_api_service.search_entities.return_value = {'items': [c]}
-    engine.db_api_service.get_entity_info.return_value = c
+    engine.db_api_service.search_people.return_value = {'items': [c]}
+    engine.db_api_service.get_person_info.return_value = c
     # No quoted evidence is part of the revised response contract. The LLM owns
     # the semantic assessment even when descriptions match, differ or are absent.
     engine.llm_prompter.return_value = decision(action, 0 if action == 'select' else None)
@@ -1214,16 +1289,16 @@ def test_llm_decision_controls_linking_without_description_comparisons(engine, d
     assert data['context']['description'] == 'Czech writer'
     assert data['context']['sources'][0]['context'] == doc.text_entities[0].context
     if action == 'create':
-        engine.db_api_service.create_entity.assert_called_once()
+        engine.db_api_service.create_person.assert_called_once()
     else:
-        engine.db_api_service.create_entity.assert_not_called()
+        engine.db_api_service.create_person.assert_not_called()
 
 
 def test_equivalent_duplicate_app_records_can_be_selected_without_merging(engine):
     doc = document()
     candidates = [candidate('duplicate-a'), candidate('duplicate-b')]
-    engine.db_api_service.search_entities.return_value = {'items': candidates}
-    engine.db_api_service.get_entity_info.side_effect = lambda i: next(c for c in candidates if c['entity_id'] == i)
+    engine.db_api_service.search_people.return_value = {'items': candidates}
+    engine.db_api_service.get_person_info.side_effect = lambda i: next(c for c in candidates if c['entity_id'] == i)
     for record in candidates:
         record.update(short_description='Český spisovatel.', description='Karel Čapek byl český spisovatel.')
     engine.llm_prompter.return_value = decision('select', 1)
@@ -1232,7 +1307,7 @@ def test_equivalent_duplicate_app_records_can_be_selected_without_merging(engine
     assert cluster.identity.peoplegator_id == 'duplicate-b'
     assert all(m.page_identity.identity.peoplegator_id == 'duplicate-b' for m in cluster.text_entities)
     assert len(engine.llm_prompter.call_args.kwargs['data']['entities']) == 2
-    assert all(name in {'search_entities', 'get_entity_info'} for name, _, _ in engine.db_api_service.mock_calls)
+    assert all(name in {'search_people', 'get_person_info'} for name, _, _ in engine.db_api_service.mock_calls)
 
 
 
@@ -1241,4 +1316,104 @@ def test_selection_without_search_hits_fails_without_creation(engine):
     engine.llm_prompter.return_value = decision('select', 0)
     assert engine.process_document(doc) is doc
     assert doc.text_entity_clusters[0].identity.peoplegator_id is None
-    engine.db_api_service.create_entity.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
+
+
+@pytest.mark.parametrize('stored_name, source_name, consolidated_name, stored_date, source_date, consolidated_date', [
+    (None, 'Karel', 'Karel', '1890', '1890-01', '1890-01'),
+    ('Karel', 'Josef', 'Karel', '1890-01', '1890-02-09', '1890-01'),
+    ('Karel', None, 'Karel', '1890-01-09', '1890', '1890-01-09'),
+    ('Karel', 'Karel', 'Karel', '1890-01', '1890-01-09', '1890-01-09'),
+    ('Karel', None, None, '1890', None, None),
+])
+def test_select_face_passes_existing_evidence_and_updates_only_changed_fields(
+        engine, stored_name, source_name, consolidated_name, stored_date, source_date, consolidated_date):
+    person = identity()
+    person.first_name, person.birth_date = source_name, source_date
+    person.other_ids = {'viaf': '123', 'wikidata_id': 'old'}
+    doc = face_only(person)
+    wrapper = doc.faces[0].face_metadata.page_identity
+    stored = candidate(first_name=stored_name, birth_date=stored_date, description='')
+    consolidated = {'first_name': consolidated_name, 'birth_date': consolidated_date}
+    changes = {key: value for key, value in consolidated.items() if value is not None and value != stored[key]}
+    updated = stored | changes | {'wikidata_id': 'Q42', 'middle_names': 'Josef', 'death_date': '1938'}
+    engine.db_api_service.search_people.return_value = {'items': [stored]}
+    engine.db_api_service.get_person_info.return_value = stored
+    engine.db_api_service.update_person.return_value = updated
+    engine.llm_prompter.return_value = decision('select', 0, short_description='', description='', **consolidated)
+
+    engine.process_document(doc)
+
+    evidence = engine.llm_prompter.call_args.kwargs['data']
+    assert evidence['context']['sources'] == []
+    assert (evidence['context']['first_name'], evidence['context']['birth_date']) == (source_name, source_date)
+    assert (evidence['entities'][0]['first_name'], evidence['entities'][0]['birth_date']) == (stored_name, stored_date)
+    engine.db_api_service.get_person_info.assert_called_once_with('existing')
+    if changes:
+        engine.db_api_service.update_person.assert_called_once_with('existing', **changes)
+    else:
+        engine.db_api_service.update_person.assert_not_called()
+    confirmed = updated if changes else stored
+    assert doc.faces[0].face_metadata.page_identity is wrapper and wrapper.identity is person
+    assert person.peoplegator_id == 'existing'
+    assert (person.first_name, person.birth_date, person.middle_names, person.death_date) == (
+        confirmed['first_name'], confirmed['birth_date'], confirmed['middle_names'], confirmed['death_date'])
+    assert person.other_ids == ({'viaf': '123', 'wikidata_id': 'Q42'} if changes else {'viaf': '123'})
+
+
+def test_unresolved_matching_rejects_non_null_structured_values(engine, caplog):
+    doc = document()
+    original = doc.text_entity_clusters[0].identity
+    engine.llm_prompter.return_value = decision('unresolved', birth_date='1890')
+
+    engine.process_document(doc)
+
+    assert doc.text_entity_clusters[0].identity is original and original.peoplegator_id is None
+    engine.db_api_service.update_person.assert_not_called()
+    engine.db_api_service.create_person.assert_not_called()
+    assert 'invalid/unusable LLM decision schema' in caplog.text
+
+
+@pytest.mark.parametrize('lookup_fails', [False, True])
+def test_face_only_replays_completed_create_on_original_identity(engine, monkeypatch, caplog, lookup_fails):
+    person = identity()
+    person.birth_date = '1890'
+    doc = face_only(person)
+    wrapper = doc.faces[0].face_metadata.page_identity
+    created = candidate('created')
+    confirmed = candidate('created', 'Confirmed name', description='Confirmed details',
+                          short_description='Confirmed summary', first_name='Karel', middle_names='Josef',
+                          surname='Čapek', birth_date='1890-01-09', death_date='1938-12',
+                          wikidata_id='Q42', nlcr_authority_id='jk01021023')
+    engine.db_api_service.create_person.return_value = created
+    if lookup_fails:
+        engine.db_api_service.get_person_info.side_effect = ConnectionError('private response')
+    else:
+        engine.db_api_service.get_person_info.return_value = confirmed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, '_apply', Mock(side_effect=RuntimeError('interrupted local application')))
+        with pytest.raises(RuntimeError, match='interrupted local application'):
+            engine.process_document(doc)
+
+    receipt, = doc.entity_linking_journal
+    assert receipt['state'] == 'created' and receipt['entity_id'] == 'created'
+    assert person.peoplegator_id is None
+    engine.process_document(doc)
+
+    assert doc.faces[0].face_metadata.page_identity is wrapper and wrapper.identity is person
+    assert person.peoplegator_id == 'created'
+    if lookup_fails:
+        assert person.name == 'Karel Čapek' and person.birth_date == '1890'
+        assert person.death_date is None and person.other_ids == {'wikidata_id': 'Q155855'}
+        assert any('Completed create replay could not refresh' in entry.message and entry.levelno >= logging.WARNING
+                   for entry in caplog.records)
+        assert 'private response' not in caplog.text
+    else:
+        from people_gator.core.db import AppPersonResponse
+
+        expected = AppPersonResponse.model_validate(confirmed)
+        assert person.to_dict() == expected.to_identity(expected.authority_ids()).to_dict()
+    engine.db_api_service.create_person.assert_called_once()
+    engine.db_api_service.get_person_info.assert_called_once_with('created')
+    engine.llm_prompter.assert_called_once()
