@@ -25,7 +25,7 @@ Observed differences between identifiers in code, placeholders, examples, config
 
 ## Data ownership and lifecycle
 
-Trace affected data through the existing model, processing stages, callers and serialization or API boundaries. Identify its owner and representation, who creates, updates and consumes it, when those operations occur, and which behaviors and contracts must be preserved. Follow the real reads and writes to distinguish domain state from a representation used for transport or serialization.
+Identify the existing components, models and interfaces responsible for the requested functionality. Trace affected data through processing stages, callers and serialization or API boundaries. Identify where the information belongs and how it is represented, who creates, updates and consumes it, and when those operations occur. Follow the real reads and writes to distinguish domain state from a representation used for transport or serialization.
 
 Record only the material ownership, representation, lifecycle and contract decisions in the issue, and cite the requester instruction, applicable verified contract or explicitly approved proposal behind each one. Use established conventions for ordinary implementation details. Use the [material-decision guidance](#when-to-ask-rather-than-assume) when the trace reveals a decision the existing contracts leave open.
 
@@ -66,7 +66,7 @@ The root [`AGENTS.md`](../AGENTS.md) instructs the agent to create and work excl
 | **Summary** | The requested change and its purpose in a few sentences. |
 | **Problem / current behavior** | What happens today, with reproduction steps for bugs or links to relevant code. |
 | **Intended behavior** | What should happen after the change; include input/output examples where helpful. |
-| **Scope** | Affected processing stages, modules or documents; important boundaries and exclusions when relevant. |
+| **Scope** | What must change, the responsible components, the behavior and contracts to preserve, and relevant boundaries, exclusions and dependencies. |
 | **Material architecture decisions** | When applicable, affected data ownership, representation, lifecycle, consumers and preserved contracts, with the origin of each material decision. |
 | **Acceptance criteria** | Short, testable checkboxes describing observable results and edge cases. |
 | **Validation plan** | Proposed checks from [TESTING.md](TESTING.md), especially synthetic fixtures and ALTO/PAGE XML assertions. |
@@ -75,7 +75,11 @@ The root [`AGENTS.md`](../AGENTS.md) instructs the agent to create and work excl
 
 Focus technical detail where it matters: image regions and face coordinates; OCR/caption context; proposed versus matched identities; ALTO/PAGE XML contracts; engine configuration; and PeopleGatorApp API interactions. Include DocAPI-related details only when the request concerns that integration.
 
-Write proportionately. A small bug may need only a few paragraphs and checkboxes; a change to the XML format or matching behavior needs a more precise contract. Acceptance criteria should describe **outcomes**, not only tasks such as “write code” or “add tests.”
+Give each implementation issue a focused, coherent scope that can be verified independently. For larger work, use linked issues with clear responsibilities, boundaries and dependencies. Separate model changes, processing changes, persistence, external API integration and architectural refactoring when they can be implemented independently. Group them only when the approved outcome requires them to be implemented together. Preserve established contracts needed by later work and leave speculative preparation and future implementation outside the issue.
+
+Prefer extending existing functionality when it is sufficient. Prescribe a new mechanism or abstraction only when its necessity is demonstrated and it has the required authorization. Specify material architectural decisions and leave routine details to the simplest behavior-preserving implementation.
+
+Keep acceptance criteria and validation proportional to the outcome. Derive criteria from approved requirements and describe observable results. Verify the relevant scope boundaries, preserved behavior and contracts. A small bug may need only a few paragraphs and checkboxes. An XML format or matching change needs a more precise contract.
 
 ## AI-assisted issue writing
 
@@ -104,9 +108,7 @@ An AI agent should:
 
 - Prefer refining a relevant existing issue over creating a duplicate; preserve its original goal and discussion.
 - Explain current behavior only when supported by code, tests or another cited source. Distinguish verified facts, explicit requirements, proposals and open questions.
-- Define testable acceptance criteria derived from approved requirements and a focused validation plan rather than prescribing routine implementation details.
 - Ask the requester about unresolved material decisions (for example person matching, confidence, model choice, coordinates, XML compatibility, error policy or API contracts) instead of assuming the answer.
-- Keep each implementation issue small enough for a focused pull request; use a parent issue with linked tasks for a larger project.
 - Propose labels and priority only when supported by existing repository labels and user instructions.
 
 **Issue preparation and implementation are separate steps.** Drafting or creating an issue does not change code. Tests and actual results belong in the implementation PR.
