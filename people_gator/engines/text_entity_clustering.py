@@ -58,7 +58,8 @@ def _names(mention):
     Args:
         mention: Existing source mention, without a separate NER entity object.
     """
-    proposal = mention.identity_name
+    identity = mention.page_identity.identity if mention.page_identity is not None else None
+    proposal = identity.name if identity is not None else None
     canonical = proposal if proposal and proposal.strip() else mention.name
     return canonical, mention.name
 

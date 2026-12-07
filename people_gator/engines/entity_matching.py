@@ -544,6 +544,8 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 identity.peoplegator_id = entity_id
         for cluster in unit.clusters:
             if cluster.identity is None:
-                cluster.identity = PeopleGatorIdentity(next(
-                    (m.identity_name or m.name for m in cluster.text_entities), None), entity_id)
+                mention = cluster.text_entities[0]
+                identity = mention.page_identity.identity if mention.page_identity is not None else None
+                name = identity.name if identity is not None else None
+                cluster.identity = PeopleGatorIdentity(name or mention.name, entity_id)
         document.distribute_text_entity_identities(clusters=unit.clusters)

@@ -51,9 +51,9 @@ def candidate(entity_id='existing', name='Karel Čapek', description='Czech writ
             'aliases': ['K. Čapek'], 'description': description, 'short_description': '', **options}
 
 
-def identity(name='Karel Čapek', entity_id=None, **descriptions):
+def identity(name='Karel Čapek', entity_id=None):
     from people_gator.core.layout import PeopleGatorIdentity
-    return PeopleGatorIdentity(name, entity_id, {'wikidata': 'Q155855'}, **descriptions)
+    return PeopleGatorIdentity(name, entity_id, {'wikidata': 'Q155855'})
 
 
 def page_identity(person=None, suffix='old'):
