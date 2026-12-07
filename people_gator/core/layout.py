@@ -853,14 +853,13 @@ class PeopleGatorTextEntityMention:
             validated.append((line, start, end))
         return validated
 
-    def to_evidence_record(self, provenance, cluster=None):
+    def to_evidence_record(self, cluster=None):
         """Serialize mention evidence and optional provisional cluster metadata.
 
         Args:
-            provenance: Evidence label selected by the calling engine.
             cluster: Optional owning cluster whose provisional metadata is included.
         """
-        record = dict(provenance=provenance, name=self.name, context=self.context,
+        record = dict(name=self.name, context=self.context,
                       proposed_name=self.proposed_name, description=self.description)
         if cluster is not None:
             record['cluster'] = dict(name=cluster.name, short_description=cluster.short_description,

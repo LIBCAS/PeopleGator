@@ -168,8 +168,10 @@ def test_cross_page_partition_evidence_and_reruns(engine):
     assert result.identity is None and result.short_description == 'spisovatel'
     assert result.description == 'spisovatel a dramatik'
     evidence = json.loads(e.llm_prompter.call_args.args[0]['entities'])
-    assert evidence == [dict(index=i, name=m.proposed_name or m.name, aliases=[m.name],
-                            description=m.description, context=m.context) for i, m in enumerate([a, b], 1)]
+    assert evidence == [
+        dict(index=1, name='Karel Čapek', aliases=['K. Čapek'], description=a.description, context=a.context),
+        dict(index=2, name='Karel Čapek', aliases=[], description=b.description, context=b.context),
+    ]
     assert e.llm_prompter.call_args.kwargs['response_model'] is TextEntityClusteringResult
     previous = doc.text_entity_clusters[:]
     e.process_document(doc)

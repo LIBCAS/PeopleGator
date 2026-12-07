@@ -15,6 +15,7 @@ For **`Implement LIBCAS/PeopleGator issue #N`**, automatically follow the [agent
 
 - [Architecture](docs/ARCHITECTURE.md): module ownership and end-to-end job flow.
 - [Processing](docs/PROCESSING.md): input, engine order and person-occurrence lifecycle.
+- [LLM requests](docs/LLM_REQUESTS.md): prompt placeholders, evidence, images and response contracts.
 - [Output formats](docs/OUTPUT_FORMATS.md): ALTO/PAGE structures, app persistence and re-export goals.
 - [Testing](docs/TESTING.md): regression matrix, fixtures and validation plans.
 - [Creating GitHub issues](docs/ISSUE_WORKFLOW.md): requirements and issue readiness.

@@ -136,14 +136,16 @@ def test_text_only_cross_page_aliases_rerun_and_xml(engine, fmt, tmp_path):
     assert all(m.page_identity.identity is cluster.identity for m in members)
     assert [(m.name, m.context, tuple(m.spans)) for m in members] == before
     assert all(m.page_identity.tag_id and m.page_identity.mods_id for m in members)
-    assert len(doc.entity_linking_journal) == 1
+    receipt, = doc.entity_linking_journal
+    assert receipt['source']['name'] == 'Karel Čapek'
+    assert [record['provenance'] for record in receipt['source']['sources']] == ['text', 'text']
     engine.db_api_service.search_entities.assert_called_once_with(query=['Karel Čapek', 'K. Čapek', 'writer', 'Czech writer'])
     engine.db_api_service.create_entity.assert_called_once_with(name='Karel Čapek', aliases=['K. Čapek'],
                                                                description='Karel Čapek byl český spisovatel.',
                                                                short_description='Český spisovatel.')
     data = engine.llm_prompter.call_args.kwargs['data']
     sources = data['context']['sources']
-    assert sources == [dict(provenance='text', name=m.name, context=m.context, proposed_name=m.proposed_name,
+    assert sources == [dict(name=m.name, context=m.context, proposed_name=m.proposed_name,
                             description=m.description, cluster=dict(name=cluster.name,
                                 short_description=cluster.short_description, description=cluster.description,
                                 provisional=True)) for m in members]
@@ -418,7 +420,8 @@ def test_same_name_on_page_or_ambiguous_caption_does_not_reconcile(engine, ambig
     assert cluster.identity.peoplegator_id == 'created'
     assert f.face_metadata.page_identity.identity.peoplegator_id is None
     # Prior same-name create is offered as a candidate despite search-index lag.
-    assert engine.llm_prompter.call_args.kwargs['data']['entities'][0]['entity_id'] == 'created'
+    assert engine.llm_prompter.call_args.kwargs['data']['entities'][0]['item_id'] == 0
+    assert 'entity_id' not in engine.llm_prompter.call_args.kwargs['data']['entities'][0]
     engine.db_api_service.create_entity.assert_called_once()
 
 
@@ -909,19 +912,22 @@ def test_documented_external_prompt_renders_new_context_and_typed_provider_schem
         assert schema[key] == expected_schema[key]
     rendered = request['input'][1]['content'][0]['text']
     evidence = json.loads(rendered.split('SOURCE EVIDENCE: ', 1)[1].split('CANDIDATES: ', 1)[0])
+    assert set(evidence) == {'aliases', 'short_description', 'description', 'descriptions', 'captions', 'sources'}
     assert [record['context'] for record in evidence['sources']] == [
         'Karel Čapek, Czech writer.', 'K. Čapek, Czech writer.']
     for record in evidence['sources']:
-        assert set(record) == {'provenance', 'name', 'context', 'proposed_name', 'description', 'cluster'}
+        assert set(record) == {'name', 'context', 'proposed_name', 'description', 'cluster'}
     if with_candidates:
         candidate_data = json.loads(rendered.split('CANDIDATES: ', 1)[1])
-        assert candidate_data[0]['entity_id'] == 'existing'
+        assert candidate_data[0]['item_id'] == 0
+        assert 'entity_id' not in candidate_data[0]
         assert candidate_data[0]['description'] == 'Czech writer'
         assert candidate_data[0]['aliases'] == ['K. Čapek']
     else:
         assert 'CANDIDATES: []' in rendered
     system = request['input'][0]['content'][0]['text']
     assert 'return unresolved' in system and 'genuinely different person' in system
+    assert all(field not in system for field in ('entity_id', 'page provenance', 'source spans'))
     assert 'equal descriptions do not prove identity' in system
     assert 'different descriptions do not prove distinct people' in system
     assert 'equivalent duplicate records' in system

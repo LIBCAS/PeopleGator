@@ -31,44 +31,6 @@ def select_entity_context(page, source_region, context_bbox, caption_text, docum
     return select_entity_contexts(page, [(source_region, context_bbox, caption_text)], document)[0]
 
 
-def _off_page_entities(page, document, membership, occurrences):
-    """Group off-page evidence once, preserving encounter order and on-page exclusion.
-
-    Args:
-        page: Current page excluded from document evidence.
-        document: Original document containing the page.
-        membership: First owning cluster keyed by mention identity.
-        occurrences: Current page's resolved original mentions.
-    """
-    result = []
-    on_page = {id(membership[id(m)]) for m, _ in occurrences if id(m) in membership}
-    seen, groups = set(), {}
-    for other_page in document.page_layouts:
-        if other_page is page:
-            continue
-        for mention in other_page.text_entities:
-            if id(mention) in seen:
-                continue
-            seen.add(id(mention))
-            cluster = membership.get(id(mention))
-            if cluster is not None and id(cluster) in on_page:
-                continue
-            record = mention.to_evidence_record('document')
-            if cluster is None:
-                result.append(record)
-            else:
-                if id(cluster) not in groups:
-                    group = dict(provenance='document', provisional=True, name=cluster.name,
-                                 description=cluster.description, short_description=cluster.short_description,
-                                 aliases=[], sources=[])
-                    groups[id(cluster)] = group
-                    result.append(group)
-                groups[id(cluster)]['sources'].append(record)
-    for group in groups.values():
-        group['aliases'] = list(dict.fromkeys(record['name'] for record in group['sources']))
-    return result
-
-
 def select_entity_contexts(page, selections, document: PeopleGatorDocument):
     """Prepare independent face payloads, reusing invariant sources within this call.
 
@@ -78,15 +40,14 @@ def select_entity_contexts(page, selections, document: PeopleGatorDocument):
         document: Original document containing the page.
 
     Returns:
-        Ordered independent payloads. Caption-only requests do not resolve other
-        pages. Reuse ends when this function returns, before any model decisions.
+        Independent payloads in selection order. The document supplies cluster
+        membership for the current page’s mentions.
     """
     if not selections:
         return []
     occurrences = page.resolve_text_entities()
     membership = document.text_entity_membership()
     captions_by_source, selected = {}, {}
-    document_entities = None
     results = []
     for source_region, context_bbox, caption_text in selections:
         selection_key = (id(source_region), tuple(context_bbox), caption_text)
@@ -97,21 +58,20 @@ def select_entity_contexts(page, selections, document: PeopleGatorDocument):
         if caption_key not in captions_by_source:
             captions_by_source[caption_key] = caption_mentions(page, source_region, caption_text, occurrences)
         captions = captions_by_source[caption_key]
-        result = {key: [] for key in ('caption_entities', 'surrounding_entities', 'page_entities', 'document_entities')}
+        result = {key: [] for key in ('caption_entities', 'surrounding_entities', 'page_entities')}
         result['caption_entities'] = [
-            mention.to_evidence_record('caption', membership.get(id(mention)))
+            mention.to_evidence_record(membership.get(id(mention)))
             for mention, _ in captions
         ]
         if not captions:
             crop = box(*context_bbox)
             for mention, sources in occurrences:
                 cluster = membership.get(id(mention))
-                result['page_entities'].append(mention.to_evidence_record('page', cluster))
+                record = mention.to_evidence_record(cluster)
                 if any(Polygon(line.polygon).intersection(crop).area > 0 for line, _, _ in sources):
-                    result['surrounding_entities'].append(mention.to_evidence_record('surrounding', cluster))
-            if document_entities is None:
-                document_entities = _off_page_entities(page, document, membership, occurrences)
-            result['document_entities'] = deepcopy(document_entities)
+                    result['surrounding_entities'].append(record)
+                else:
+                    result['page_entities'].append(record)
         selected[selection_key] = result
         results.append(result)
     return results
@@ -196,7 +156,7 @@ class FaceAssignmentData:
         self.caption_text = caption_text
         self.result = result
         self.entity_context = entity_context or {key: [] for key in (
-            "caption_entities", "surrounding_entities", "page_entities", "document_entities")}
+            "caption_entities", "surrounding_entities", "page_entities")}
 
     def __repr__(self):
         """Return a diagnostic representation of the stored fields.
@@ -390,7 +350,7 @@ class BatchFaceAssignmentData:
         self.face_regions = face_regions
         self.result = result
         self.entity_context = entity_context or {key: [] for key in (
-            "caption_entities", "surrounding_entities", "page_entities", "document_entities")}
+            "caption_entities", "surrounding_entities", "page_entities")}
 
     def to_dict(self):
         """Return faces, OCR text, and caption context for the prompt.
@@ -572,7 +532,6 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
                     {
                         "id": i,
                         "coordinates": face_coordinates,
-                        "color": face_color,
                         "color_name": face_color_name
                     }
                 )

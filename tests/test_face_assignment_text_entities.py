@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from processing_fixtures import mention_fields
+from processing_fixtures import mention_fields, responses_result
 
 
 @pytest.fixture(autouse=True)
@@ -123,8 +123,7 @@ def test_fallback_only_resolves_local_occurrences(monkeypatch):
     result = select_entity_context(p, source('No title match'), (0, 0, 50, 50), 'No title match', doc)
     assert names(result['surrounding_entities']) == ['Local']
     assert [spy.call_count for spy in spies] == [1, 0, 0, 0]
-    assert names(result['document_entities']) == ['Person', 'Homonym']
-    assert names(result['document_entities'][0]['sources']) == ['Alias', 'Other alias']
+    assert set(result) == {'caption_entities', 'surrounding_entities', 'page_entities'}
 
 
 def test_caption_source_objects_override_same_names_and_titles():
@@ -138,29 +137,25 @@ def test_caption_source_objects_override_same_names_and_titles():
     assert names(result['caption_entities']) == ['Karel Čapek']
     record = result['caption_entities'][0]
     assert record == {
-        'provenance': 'caption',
         'name': a.name, 'context': a.context, 'proposed_name': a.proposed_name, 'description': a.description,
         'cluster': {'name': 'Karel', 'short_description': 'writer', 'description': None, 'provisional': True}}
-    assert all(result[k] == [] for k in ['surrounding_entities', 'page_entities', 'document_entities'])
+    assert all(result[k] == [] for k in ['surrounding_entities', 'page_entities'])
     assert names(select([p], source('Ada Lovelace', [p.regions[0].lines[2]]))['caption_entities']) == [c.name]
     # A foreign line with a reused XML ID has no association.
     assert select([p], source('Karel Čapek', [line('Karel Čapek')]))['caption_entities'] == []
 
 
 @pytest.mark.parametrize('title', [None, '', 'An unnamed photograph'])
-def test_fallback_keeps_surrounding_whole_page_and_off_page_separate(title):
+def test_fallback_keeps_surrounding_and_remaining_page_disjoint(title):
     p = page(line('Local'), line('Other on page', y=80))
     local, other = mention(p), mention(p, 1)
     off = page(line('Off page'))
-    background = mention(off)
+    mention(off)
     result = select([p, off], source(title))
     assert result['caption_entities'] == []
     assert names(result['surrounding_entities']) == [local.name]
-    assert names(result['page_entities']) == [local.name, other.name]
-    assert names(result['document_entities']) == [background.name]
-    assert result['surrounding_entities'][0]['provenance'] == 'surrounding'
-    assert result['page_entities'][0]['provenance'] == 'page'
-    json.dumps(result, ensure_ascii=False)
+    assert names(result['page_entities']) == [other.name]
+    assert 'Off page' not in json.dumps(result, ensure_ascii=False)
 
 
 def test_text_only_caption_uses_complete_context_not_proposed_names():
@@ -195,23 +190,22 @@ def test_multiline_unicode_hyphenation_and_repeated_ids():
     assert select([p], source('Karel Čapek 😀'))['caption_entities'] == []
 
 
-def test_cluster_filtering_membership_deduplication_and_unclustered_homonyms():
+def test_fallback_keeps_identical_occurrences_and_cross_page_cluster_summary():
     from people_gator.core.layout import PeopleGatorTextEntityCluster
-    p, q, r = page(line('Local')), page(line('Alias'), line('Off'), line('Off')), page(line('Other alias'))
-    a = mention(p)
-    b, c, d = [mention(q, i) for i in range(3)]
-    e = mention(r)
-    on_page = PeopleGatorTextEntityCluster([a, b], name='Person')
-    off_page = PeopleGatorTextEntityCluster([c, e], name='Person', short_description='provisional')
-    q.text_entities.append(c)  # Repeated object reference is not another occurrence.
-    records = select([p, q, r], clusters=[on_page, off_page])['document_entities']
-    assert len(records) == 2
-    assert records[0]['name'] == 'Person' and records[0]['aliases'] == ['Off', 'Other alias']
-    assert names(records[0]['sources']) == ['Off', 'Other alias']
-    assert records[1]['name'] == d.name and 'sources' not in records[1]
-    assert 'identity' not in json.dumps(records)
-    unclustered = select([p, q, r])['document_entities']
-    assert names(unclustered) == ['Alias', 'Off', 'Off', 'Other alias']
+    p = page(line('Ada'), line('Ada', y=20), line('Ada', y=80))
+    q = page(line('Off-page alias'))
+    first, second, third = [mention(p, i) for i in range(3)]
+    background = mention(q)
+    cluster = PeopleGatorTextEntityCluster([first, background], name='Ada Lovelace',
+                                           short_description='Mathematician', description='Wrote notes')
+    result = select([p, q], clusters=[cluster])
+    assert names(result['surrounding_entities']) == [first.name, second.name]
+    assert names(result['page_entities']) == [third.name]
+    summary = result['surrounding_entities'][0]['cluster']
+    assert summary == dict(name='Ada Lovelace', short_description='Mathematician',
+                           description='Wrote notes', provisional=True)
+    assert 'cluster' not in result['surrounding_entities'][1]
+    assert 'Off-page alias' not in json.dumps(result)
 
 
 @pytest.mark.parametrize('case', ['page', 'document', 'empty', 'missing'])
@@ -229,7 +223,7 @@ def test_empty_locality_and_absent_stages(case):
     result = select([p, q])
     assert result['surrounding_entities'] == []
     assert names(result['page_entities']) == (['Page'] if case == 'page' else [])
-    assert names(result['document_entities']) == (['Background'] if case == 'document' else [])
+    assert 'Background' not in json.dumps(result)
 
 
 def make_engine(tmp_path, mode='single'):
@@ -301,10 +295,8 @@ def test_preparation_reuses_sources_and_selection_across_faces_and_images(tmp_pa
     assert membership.call_count == 1
     off_page.assert_not_called()
     # Reusing a selection must not alias mutable records between requests.
-    key = 'caption_entities' if branch != 'fallback' else 'page_entities'
+    key = 'caption_entities' if branch != 'fallback' else 'surrounding_entities'
     data[0].entity_context[key][0]['name'] = 'changed'
-    if branch == 'fallback':
-        data[0].entity_context['document_entities'][0]['name'] = 'changed off-page'
     for i, item in enumerate(data[1:], 1):
         assert item.entity_context == expected[i // 2 if mode == 'single' else i]
     page.text_entities[0].description = 'updated source description'
@@ -345,10 +337,10 @@ def test_mention_evidence_serialization_is_shared_and_independent(with_cluster):
     p = page(line('Alice'))
     original = mention(p)
     cluster = PeopleGatorTextEntityCluster([original], name='Alice', short_description='writer') if with_cluster else None
-    first = original.to_evidence_record('caption', cluster)
-    second = original.to_evidence_record('text', cluster)
-    assert first == dict(second, provenance='caption')
-    assert set(first) == {'provenance', 'name', 'context', 'proposed_name', 'description'} | (
+    first = original.to_evidence_record(cluster)
+    second = original.to_evidence_record(cluster)
+    assert first == second
+    assert set(first) == {'name', 'context', 'proposed_name', 'description'} | (
         {'cluster'} if with_cluster else set())
     if with_cluster:
         assert first['cluster'] == {'name': 'Alice', 'short_description': 'writer', 'description': None, 'provisional': True}
@@ -359,14 +351,18 @@ def test_mention_evidence_serialization_is_shared_and_independent(with_cluster):
 @pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
 @pytest.mark.parametrize('caption', [True, False])
 @pytest.mark.parametrize('multipage', [False, True])
-def test_all_engine_modes_exact_requests_and_null_preservation(tmp_path, mode, caption, multipage, caplog):
-    from people_gator.core.layout import PeopleGatorTextEntityCluster
+def test_all_engine_modes_exact_requests_and_null_preservation(mode, caption, multipage, caplog, monkeypatch):
+    from people_gator.core.layout import PeopleGatorTextEntityCluster, PeopleGatorTextEntityMention
+    from people_gator.engines import llm
     from people_gator.engines.face_assignment import FaceAssignmentResult, BatchFaceAssignmentResult
     doc, sources = engine_document()
     p, background = doc.page_layouts
     if multipage:
         doc.page_layouts = [background, p]
-        cluster = PeopleGatorTextEntityCluster(background.text_entities, name='Background cluster')
+        cluster = PeopleGatorTextEntityCluster([p.text_entities[0], *background.text_entities],
+                                               name='Cross-page cluster')
+        background.text_entities.extend(PeopleGatorTextEntityMention(f'Background {n}', '')
+                                        for n in range(2000))
         doc.text_entity_clusters.append(cluster)
     else:
         doc.page_layouts = [p]
@@ -376,58 +372,66 @@ def test_all_engine_modes_exact_requests_and_null_preservation(tmp_path, mode, c
     prompt = Path(__file__).resolve().parents[1] / 'resources' / 'prompts' / (
         'face_assignment.json' if mode == 'single' else 'batch_face_assignment.json')
     engine = make_engine_from_prompt(prompt, mode)
-    renderer = engine.llm_prompter
+    from test_llm_prompts import InlinePool
+
+    prepare = engine.llm_prompter._prepare_request_args
     requests = []
     before = [mention_fields(m) for m in doc.text_entities]
     original_lines = [(ln, ln.transcription) for pg in doc.page_layouts for ln in pg.lines_iterator()]
 
-    def respond(data, images, response_model, interactions=None):
+    def capture(data, images, response_model):
         requests.append((deepcopy(data), images, response_model))
-        request = renderer._prepare_request_args(data, images, response_model)
+        return prepare(data, images, response_model)
+
+    def respond(**request):
+        data, images, response_model = requests[create.call_count - 1]
         text = request['input'][1]['content'][0]['text']
-        keys = ['caption_entities'] if caption else ['surrounding_entities', 'page_entities', 'document_entities']
+        assert 'DOCUMENT_ENTITIES' not in text
+        assert 'Background' not in text
+        assert 'document_entities' not in data
+        keys = ['caption_entities'] if caption else ['surrounding_entities', 'page_entities']
         for key in keys:
             actual, _ = json.JSONDecoder().raw_decode(text.split(key.upper() + ':\n', 1)[1].lstrip())
             assert actual == data[key]
             for field in ('page_index', 'region_index', 'line_index', 'page_id', 'region_id',
-                          'line_id', 'source_spans'):
+                          'line_id', 'source_spans', 'provenance'):
                 assert json.dumps(field) + ':' not in json.dumps(actual)
         content = request['input'][1]['content']
-        from people_gator.engines.llm import encode_image_to_base64
-        assert [item['image_url'] for item in content[1:]] == [encode_image_to_base64(image) for image in images]
+        assert [item['image_url'] for item in content[1:]] == [llm.encode_image_to_base64(image) for image in images]
         assert request['text']['format']['schema'] == response_model.model_json_schema()
+        unnamed = dict(name_in_text=None, name_normalized=None)
         if mode == 'single':
             assert response_model is FaceAssignmentResult
-            return FaceAssignmentResult(name_in_text=None, name_normalized=None)
-        assert response_model is BatchFaceAssignmentResult
-        return BatchFaceAssignmentResult(faces=[dict(id=f['id'], coordinates=f['coordinates'], name_in_text=None, name_normalized=None) for f in data['faces']])
+            result = unnamed
+        else:
+            assert response_model is BatchFaceAssignmentResult
+            system = request['input'][0]['content'][0]['text']
+            assert 'Each target face is marked with a colored bounding box.' in system
+            assert 'differently colored' not in system
+            assert 'Colors can repeat in larger batches, so use the coordinates as well.' in system
+            faces, _ = json.JSONDecoder().raw_decode(text.split('FACES:', 1)[1].lstrip())
+            result = {'faces': [dict(unnamed, id=f['id'], coordinates=f['coordinates']) for f in faces]}
+        return responses_result(status='completed', output_text=json.dumps(result))
 
-    def parallel(data_list, images_list, response_model, interactions=None):
-        return [respond(d, i, response_model) for d, i in zip(data_list, images_list)]
-
-    engine.llm_prompter = Mock(side_effect=respond)
-    engine.llm_prompter.process.side_effect = respond
-    engine.llm_prompter.process_parallel.side_effect = parallel
+    create = Mock(side_effect=respond)
+    monkeypatch.setattr(engine.llm_prompter, '_prepare_request_args', capture)
+    monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
+    monkeypatch.setattr(llm.multiprocessing, 'Pool', InlinePool)
     assert engine.process_document(doc) is doc
-    assert len(requests) == (4 if mode == 'single' else 2)
+    assert create.call_count == len(requests) == (4 if mode == 'single' else 2)
     for index, (data, images, model) in enumerate(requests):
         source_index = index // 2 if mode == 'single' else index
         if caption:
             assert data['caption_text'] == f'Caption {"AB"[source_index]}'
             assert names(data['caption_entities']) == [data['caption_text']]
-            assert data['document_entities'] == data['page_entities'] == data['surrounding_entities'] == []
+            assert data['page_entities'] == data['surrounding_entities'] == []
         else:
             assert data['caption_entities'] == []
             assert names(data['surrounding_entities']) == [f'Caption {"AB"[source_index]}']
-            assert names(data['page_entities']) == ['Caption A', 'Caption B', 'Article']
-            if multipage:
-                assert names(data['document_entities']) == ['Background cluster']
-                record, = data['document_entities'][0]['sources']
-                assert record['name'] == 'Background'
-                assert record['context'] == 'Background'
-            else:
-                assert data['document_entities'] == []
+            assert names(data['page_entities']) == [f'Caption {"BA"[source_index]}', 'Article']
         record, = data['caption_entities'] if caption else data['surrounding_entities']
+        if multipage and source_index == 0:
+            assert record['cluster']['name'] == 'Cross-page cluster'
         assert record['context'] == f'Caption {"AB"[source_index]}'
         assert len(images) == (2 if mode == 'single' else 1)
         assert images[-1].shape == (70, 50, 3)
@@ -526,8 +530,10 @@ def batch_ordering_document(boxes):
      [0, 1, 2], [(40, 25), (40, 45), (80, 65)]),
     ([(70, 50, 90, 60), (0, 20, 10, 30)], [1, 0], [(5, 25), (80, 55)]),
     ([(30, 20, 40, 30)], [0], [(35, 25)]),
+    ([(i * 13, 20, i * 13 + 5, 30) for i in range(7)],
+     list(range(7)), [(round(i * 13 + 2.5), 25) for i in range(7)]),
     ([], [], []),
-], ids=['unequal-widths', 'equal-centers', 'reversed', 'one-face', 'zero-faces'])
+], ids=['unequal-widths', 'equal-centers', 'reversed', 'one-face', 'repeated-marker', 'zero-faces'])
 @pytest.mark.parametrize('mode', ['sequential', 'page_parallel', 'document_parallel'])
 def test_batch_horizontal_center_order_and_result_mapping(tmp_path, mode, boxes, order, coordinates, caplog):
     import numpy as np
@@ -537,15 +543,15 @@ def test_batch_horizontal_center_order_and_result_mapping(tmp_path, mode, boxes,
     p = doc.page_layouts[0]
     original_regions = list(p.regions)
     engine = make_engine(tmp_path, mode)
+    engine.max_people = 7
     # Render the real request data through the shared prompter without a model.
     prompt = Path(__file__).resolve().parents[1] / 'resources/prompts/batch_face_assignment.json'
     renderer = make_engine_from_prompt(prompt, mode).llm_prompter
     prepared = engine.prepare_face_data(image, p, doc)
     assert len(prepared) == bool(boxes)
-    descriptors = [dict(id=i, coordinates=xy, color=color, color_name=name)
-                   for i, (xy, color, name) in enumerate(zip(
-                       coordinates, [(255, 0, 0), (0, 255, 0), (0, 0, 255)],
-                       ['red', 'green', 'blue']))]
+    palette = ['red', 'green', 'blue', 'yellow', 'magenta', 'cyan']
+    descriptors = [dict(id=i, coordinates=xy, color_name=palette[i % len(palette)])
+                   for i, xy in enumerate(coordinates)]
     if boxes:
         item, = prepared
         assert all(actual is faces[index] for actual, index in zip(item.face_regions, order))
@@ -555,7 +561,7 @@ def test_batch_horizontal_center_order_and_result_mapping(tmp_path, mode, boxes,
         for index, descriptor in zip(order, descriptors):
             left, top, right, bottom = boxes[index]
             # Midpoint of each left edge avoids overlapping horizontal borders.
-            assert tuple(item.context_image[(top + bottom) // 2, left]) == descriptor['color'][::-1]
+            assert tuple(item.context_image[(top + bottom) // 2, left]) == engine.colors[descriptor['color_name']][::-1]
 
     requests = []
 
@@ -610,57 +616,62 @@ def test_caption_language_dictionaries_shared_between_engines(key):
     assert assigned_caption(source(values[key])) == {'czech': 'Česky', 'english': 'English', 'other': 'Other', 'empty': None}[key]
 
 
-def migration_prompt():
-    # Historical incomplete fragment: a test fixture, never a deployable prompt.
-    path = Path(__file__).parent / 'resources' / 'face_assignment' / 'migration_fragment.json'
-    return json.loads(path.read_text(encoding='utf-8'))
-
-
 @pytest.mark.parametrize('branch', ['caption', 'fallback', 'empty'])
 @pytest.mark.parametrize('mode', ['single', 'sequential'])
-def test_external_prompt_migration_rendering_schema_and_warnings(tmp_path, caplog, branch, mode):
+def test_external_face_prompt_rendering_schema_and_warnings(tmp_path, caplog, branch, mode):
     from people_gator.engines.face_assignment import FaceAssignmentResult, BatchFaceAssignmentResult
-    engine = make_engine(tmp_path, mode)
-    prompt = migration_prompt()
+
+    fixture = Path(__file__).parent / 'resources' / 'face_assignment' / 'migration_fragment.json'
+    prompt = json.loads(fixture.read_text(encoding='utf-8'))
+    data = {'caption_text': 'Source', 'context_text': 'OCR',
+            'caption_entities': [], 'surrounding_entities': [], 'page_entities': []}
     if mode == 'single':
-        prompt['user'] = prompt['user'].replace('FACES: {{ faces | tojson }}', 'FACE_COORDINATES: {{ face_coordinates | tojson }}')
+        prompt['user'] = prompt['user'].replace(
+            'FACES: {{ faces | tojson }}', 'FACE_COORDINATES: {{ face_coordinates | tojson }}')
+        data['face_coordinates'] = [10, 36]
+        label, value, model = 'FACE_COORDINATES', data['face_coordinates'], FaceAssignmentResult
+    else:
+        data['faces'] = [{'id': 0, 'coordinates': [10, 36], 'color_name': 'red'}]
+        label, value, model = 'FACES', data['faces'], BatchFaceAssignmentResult
     path = tmp_path / 'prompt.json'
     path.write_text(json.dumps(prompt))
     engine = make_engine_from_prompt(path, mode)
-    data = {'caption_text': 'Source', 'context_text': 'OCR',
-            'caption_entities': [], 'surrounding_entities': [], 'page_entities': [], 'document_entities': []}
-    if mode == 'single':
-        data['face_coordinates'] = (10, 36)
-        model = FaceAssignmentResult
-    else:
-        data['faces'] = [{'id': 0, 'coordinates': (10, 36), 'color_name': 'red'}]
-        model = BatchFaceAssignmentResult
+
+    expected = {label: value, 'CAPTION_TEXT': 'Source', 'SURROUNDING_TEXT': 'OCR'}
     if branch == 'caption':
-        data['caption_entities'] = [{'name': 'Čapek', 'provenance': 'caption'}]
-    elif branch == 'fallback':
-        data['page_entities'] = [{'name': 'Local', 'provenance': 'page'}]
-        data['document_entities'] = [{'name': 'Background', 'provenance': 'document', 'provisional': True}]
+        data['caption_entities'] = [{'name': 'Čapek'}]
+        expected['CAPTION_ENTITIES'] = data['caption_entities']
+    else:
+        if branch == 'fallback':
+            data['surrounding_entities'] = [{'name': 'Nearby'}]
+            data['page_entities'] = [{'name': 'Elsewhere on page'}]
+        expected['SURROUNDING_ENTITIES'] = data['surrounding_entities']
+        expected['PAGE_ENTITIES'] = data['page_entities']
+
     request = engine.llm_prompter._prepare_request_args(data, response_model=model)
-    messages = request['input']
-    rendered = json.dumps(messages, ensure_ascii=False)
-    assert 'CAPTION_TEXT:' in rendered and 'SURROUNDING_TEXT:' in rendered
-    if branch == 'caption':
-        assert 'CAPTION_ENTITIES:' in rendered and 'DOCUMENT_ENTITIES' not in rendered
-        assert 'PAGE_ENTITIES:' not in rendered and 'SURROUNDING_ENTITIES:' not in rendered
-    else:
-        assert all(label in rendered for label in ['SURROUNDING_ENTITIES:', 'PAGE_ENTITIES:', 'DOCUMENT_ENTITIES'])
-        assert 'CAPTION_ENTITIES:' not in rendered
+    system, user = request['input']
+    assert (system['role'], user['role']) == ('system', 'user')
+    policy = system['content'][0]['text']
+    for instruction in (
+        'CAPTION_ENTITIES has highest priority',
+        'use SURROUNDING_ENTITIES for mentions intersecting the context crop',
+        'then PAGE_ENTITIES for the remaining same-page mentions',
+        'Require positive evidence connecting each face to its source name',
+        'Return null for both names when the association is uncertain or ambiguous',
+        'Decide each face independently',
+        'Preserve the document spelling in name_in_text',
+        'Use conservative normalization in name_normalized',
+    ):
+        assert instruction in policy
+    assert 'off-page' not in policy
+    fields = [line.split(': ', 1) for line in user['content'][0]['text'].splitlines()]
+    assert [(key, json.loads(raw_value)) for key, raw_value in fields] == list(expected.items())
     assert request['text']['format']['schema'] == model.model_json_schema()
     assert not caplog.records
-    policy = prompt['system']
-    for required in ['highest priority', 'weaker local candidates', 'weakest background candidates',
-                     'never guess', 'only candidate', 'occurs frequently', 'null', 'independently', 'normalization']:
-        assert required in policy
-    # Ordinary shared diagnostics still identify an unmigrated external prompt.
-    engine.llm_prompter._template_variables = {'caption_text'}
-    engine.llm_prompter._prepare_request_args(data, response_model=model)
-    assert 'document_entities is unused' in caplog.text
-    assert not any(value in caplog.text for value in ['Čapek', 'Background', 'Source'])
+
+    engine.llm_prompter._prepare_request_args(dict(data, unused_field='private value'), response_model=model)
+    assert 'unused_field is unused' in caplog.text
+    assert 'private value' not in caplog.text
 
 
 def make_engine_from_prompt(path, mode):
@@ -747,7 +758,7 @@ def test_real_document_parser_detection_clustering_then_face_context(tmp_path, m
         assert record['name'] == 'Čapek' and record['cluster']['name'] == 'Karel Čapek'
         assert p.text_entities[0].spans[0][0] is next(
             line for line in p.lines_iterator() if line.id == 'l3')
-        assert data['document_entities'] == []
+        assert 'document_entities' not in data
     assert [region for p in doc.page_layouts for region in p.regions] == original_regions
     assert all(ln.transcription == text for ln, text in ocr)
     assert all(np.count_nonzero(image) == 0 for image in doc.page_images.values())
@@ -810,7 +821,7 @@ def test_assigned_captions_sharing_one_ocr_line_select_only_their_characters():
     for title, name in [('Image A: Alice Smith.', 'Alice Smith'), ('Image B: Bob Jones.', 'Bob Jones')]:
         result = select([p], source(title, [p.regions[0].lines[0]]))
         assert names(result['caption_entities']) == [name]
-        assert all(result[key] == [] for key in ['surrounding_entities', 'page_entities', 'document_entities'])
+        assert all(result[key] == [] for key in ['surrounding_entities', 'page_entities'])
 
 
 @pytest.mark.parametrize('title', [None, 'A paraphrased caption', 'Portrait: Alice.'])
@@ -823,7 +834,7 @@ def test_caption_lines_without_unique_character_association_use_fallback(title):
     result = select([p], source(title, [p.regions[0].lines[0]]))
     assert result['caption_entities'] == []
     assert names(result['surrounding_entities']) == ['Alice', 'Alice']
-    assert names(result['page_entities']) == ['Alice', 'Alice']
+    assert result['page_entities'] == []
 
 
 @pytest.mark.parametrize('kind', ['empty', 'foreign', 'stale', 'untranscribed', 'none'])
@@ -853,7 +864,8 @@ def test_unusable_caption_lines_try_title_mapping_without_weakening_ambiguity(ki
     result = select([p], src)
     assert names(result['caption_entities']) == ([] if repeated else ['Alice Smith'])
     if repeated:
-        assert names(result['page_entities']) == ['Alice Smith', 'Bob Jones', 'Alice Smith']
+        assert names(result['surrounding_entities']) == ['Alice Smith']
+        assert names(result['page_entities']) == ['Bob Jones', 'Alice Smith']
 
 
 def test_unusable_caption_lines_allow_safe_text_evidence_fallback():
@@ -868,7 +880,7 @@ def test_usable_caption_references_do_not_borrow_another_lines_title():
     mention(p, 1, name='Bob Jones')
     result = select([p], source('Image B: Bob Jones.', [p.regions[0].lines[0]]))
     assert result['caption_entities'] == []
-    assert names(result['page_entities']) == ['Alice Smith', 'Bob Jones']
+    assert names(result['page_entities']) == ['Bob Jones']
 
 
 @pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
@@ -904,7 +916,7 @@ def test_noncontiguous_caption_lines_in_all_engine_modes(tmp_path, mode):
     for data in requests:
         assert names(data['caption_entities']) == ['Caption A', 'Caption B', 'Caption A\nCaption B']
         assert data['caption_entities'][-1]['context'] == 'Caption A\nCaption B'
-        assert data['surrounding_entities'] == data['page_entities'] == data['document_entities'] == []
+        assert data['surrounding_entities'] == data['page_entities'] == []
     assert [mention_fields(m) for m in p.text_entities] == before
     assert [ln.transcription for ln in p.regions[0].lines] == ['Caption A', 'Article', 'Caption B']
 
@@ -916,7 +928,8 @@ def test_noncontiguous_caption_reconstruction_keeps_repeated_title_ambiguous():
     refs = [p.regions[0].lines[i] for i in [0, 2, 3, 4]]
     result = select([p], source('Alice Bob', refs))
     assert result['caption_entities'] == []
-    assert names(result['page_entities']) == ['Alice', 'Bob', 'Alice', 'Bob']
+    assert names(result['surrounding_entities']) == ['Alice', 'Bob', 'Alice', 'Bob']
+    assert result['page_entities'] == []
 
 
 def test_foreign_line_mention_remains_page_evidence():
@@ -926,8 +939,8 @@ def test_foreign_line_mention_remains_page_evidence():
     p.text_entities.append(mention(foreign))
     result = select([p])
     assert names(result['surrounding_entities']) == ['Alice Smith']
-    assert names(result['page_entities']) == ['Alice Smith', 'Bob Jones']
-    assert result['page_entities'][1]['context'] == 'Bob Jones'
+    assert names(result['page_entities']) == ['Bob Jones']
+    assert result['page_entities'][0]['context'] == 'Bob Jones'
 
 
 def test_caption_view_retains_region_reading_order_offsets_and_dehyphenation():
