@@ -105,8 +105,17 @@ class PeopleGatorIdentity:
         Args:
             other: Person identity to compare with this one.
         """
-        return (self.name == other.name and self.description == other.description
-                and self.short_description == other.short_description and self.other_ids == other.other_ids)
+        return (
+            self.name == other.name
+            and self.description == other.description
+            and self.short_description == other.short_description
+            and self.other_ids == other.other_ids
+            and self.first_name == other.first_name
+            and self.middle_names == other.middle_names
+            and self.surname == other.surname
+            and self.birth_date == other.birth_date
+            and self.death_date == other.death_date
+        )
 
     @staticmethod
     def reconcile_authority_ids(identities, confirmed=None):

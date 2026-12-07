@@ -580,6 +580,8 @@ def test_document_reload_derives_multiline_addresses_from_page_position_and_id(a
 @pytest.mark.parametrize('changed', [
     {'name': 'Different canonical name'}, {'description': 'Different description'},
     {'other_ids': {'wikidata_id': 'Q2'}},
+    {'first_name': 'Jan'}, {'middle_names': 'Antonín Josef'}, {'surname': 'Novák'},
+    {'birth_date': '1875-03'}, {'death_date': '1942-06-20'},
 ])
 def test_document_reload_keeps_inconsistent_linked_snapshots(annotated_page, tmp_path, caplog, changed):
     from lxml import etree
