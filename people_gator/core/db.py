@@ -789,7 +789,8 @@ class DatabaseApiService:
 
         return result
 
-    def get_document_info(self, document_id, library, route="/api/v1/documents/lookup", response_model=None):
+    def get_document_info(self, document_id, library, route="/api/v1/documents/lookup", response_model=None,
+                          *, allow_missing: bool = False):
         """Get document info through the PeopleGatorApp API.
 
         Args:
@@ -797,6 +798,7 @@ class DatabaseApiService:
             library: Library identifier used for app document lookup.
             route: API route template; defaults to the operation's app endpoint.
             response_model: Optional Pydantic response class; None returns decoded JSON.
+            allow_missing: Whether an HTTP 404 is expected and should return None without a warning.
 
         Returns:
             Decoded JSON or the requested response model; None on an unsuccessful status or model-validation failure.
@@ -811,6 +813,9 @@ class DatabaseApiService:
         }
 
         response = self.connector.get(url, params=params)
+
+        if allow_missing and response.status_code == HTTPStatus.NOT_FOUND:
+            return None
 
         if response.status_code != HTTPStatus.OK:
             logger.warning("Database operation get_document_info lookup returned no usable record (HTTP %s; expected %d) "

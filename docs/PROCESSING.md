@@ -576,7 +576,9 @@ followed by a layout upload. A completed processing command can include partial
 transfers. Text mention numbers are one-based positions on the page.
 
 Failed PeopleGatorApp requests produce a warning or error, including unsuccessful
-statuses, transport errors, unusable responses and lookup misses. An expired-token
+statuses, transport errors and unusable responses. During export, a document lookup
+that returns HTTP 404 is an expected absence. Export logs the creation attempt at
+INFO. Other document and page lookup misses still produce warnings. An expired-token
 response is logged before the existing authentication retry. Database diagnostics
 identify the operation and status where available. For example,
 `create_face failed (HTTP 422); expected 201 [POST faces endpoint] for face face_1`.
@@ -584,7 +586,7 @@ Logical endpoint labels omit request URLs and route overrides, which can carry
 private values. Some existing database diagnostics include the failure response
 body. Person search, lookup and PATCH diagnostics and authentication diagnostics
 omit response bodies. JSON decoding errors still propagate after the diagnostic.
-Successful responses and expected lookup misses omit response bodies.
+Document and page lookup misses and successful responses omit response bodies.
 
 Failure response bodies can contain personal information or other sensitive
 server-provided data. Restrict access to processing log files and captured
