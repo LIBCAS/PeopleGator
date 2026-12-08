@@ -232,8 +232,9 @@ def make_engine(tmp_path, mode='single'):
     prompt = tmp_path / 'prompt.json'
     prompt.write_text(json.dumps({'system': 'Use source evidence.', 'user': '{{ caption_entities }}'}))
     config = ConfigParser()
-    config.read_dict({'engine': {'PROMPT_TEMPLATE_PATH': str(prompt), 'PROCESSING_MODE': mode if mode != 'single' else 'sequential'}})
-    cls = LLMFaceAssignmentEngine if mode == 'single' else LLMBatchFaceAssignmentEngine
+    processing_mode = mode.removeprefix('single_') if mode != 'single' else 'sequential'
+    config.read_dict({'engine': {'PROMPT_TEMPLATE_PATH': str(prompt), 'PROCESSING_MODE': processing_mode}})
+    cls = LLMFaceAssignmentEngine if mode.startswith('single') else LLMBatchFaceAssignmentEngine
     return cls(config['engine'], 'cpu', str(tmp_path))
 
 
@@ -306,6 +307,24 @@ def test_preparation_reuses_sources_and_selection_across_faces_and_images(tmp_pa
     assert local.call_count == 2  # Reuse ends at the preparation boundary.
 
 
+def test_document_parallel_prepares_independent_face_crops(tmp_path):
+    import numpy as np
+
+    doc, _ = engine_document()
+    image, page_layout = next(doc.pages_iterator())
+    image[:] = np.arange(image.shape[1], dtype=image.dtype)[None, :, None]
+    engine = make_engine(tmp_path, 'single_document_parallel')
+
+    prepared = engine.prepare_face_data(image, page_layout, doc)
+
+    assert len(prepared) == len(page_layout.faces) == 4
+    for item, face in zip(prepared, page_layout.faces):
+        assert item.face_region is face
+        left, top, right, bottom = face.get_polygon_bounding_box()
+        np.testing.assert_array_equal(item.face_image, image[top:bottom, left:right])
+        assert not np.shares_memory(item.face_image, image)
+
+
 def test_multi_selection_keeps_crop_specific_surrounding_evidence(monkeypatch):
     from people_gator.engines import face_assignment as assignment
     doc, regions = engine_document()
@@ -353,13 +372,17 @@ def test_mention_evidence_serialization_is_shared_and_independent(with_cluster):
         assert second['cluster']['name'] == cluster.identity.name == 'Alice'
 
 
-@pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
+@pytest.mark.parametrize('mode', [
+    'single', 'single_page_parallel', 'single_document_parallel',
+    'sequential', 'page_parallel', 'document_parallel',
+])
 @pytest.mark.parametrize('caption', [True, False])
 @pytest.mark.parametrize('multipage', [False, True])
 def test_all_engine_modes_exact_requests_and_null_preservation(mode, caption, multipage, caplog, monkeypatch):
     from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorTextEntityCluster, PeopleGatorTextEntityMention
     from people_gator.engines import llm
     from people_gator.engines.face_assignment import FaceAssignmentResult, BatchFaceAssignmentResult
+    single = mode.startswith('single')
     doc, sources = engine_document()
     p, background = doc.page_layouts
     if multipage:
@@ -375,7 +398,7 @@ def test_all_engine_modes_exact_requests_and_null_preservation(mode, caption, mu
         for src in sources:
             src.graphical_metadata.title = 'Unnamed'
     prompt = Path(__file__).resolve().parents[1] / 'resources' / 'prompts' / (
-        'face_assignment.json' if mode == 'single' else 'batch_face_assignment.json')
+        'face_assignment.json' if single else 'batch_face_assignment.json')
     engine = make_engine_from_prompt(prompt, mode)
     from test_llm_prompts import InlinePool
 
@@ -405,7 +428,7 @@ def test_all_engine_modes_exact_requests_and_null_preservation(mode, caption, mu
         assert [item['image_url'] for item in content[1:]] == [llm.encode_image_to_base64(image) for image in images]
         assert request['text']['format']['schema'] == response_model.model_json_schema()
         unnamed = dict(name_in_text=None, name_normalized=None)
-        if mode == 'single':
+        if single:
             assert response_model is FaceAssignmentResult
             result = unnamed
         else:
@@ -423,9 +446,9 @@ def test_all_engine_modes_exact_requests_and_null_preservation(mode, caption, mu
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
     monkeypatch.setattr(llm.multiprocessing, 'Pool', InlinePool)
     assert engine.process_document(doc) is doc
-    assert create.call_count == len(requests) == (4 if mode == 'single' else 2)
+    assert create.call_count == len(requests) == (4 if single else 2)
     for index, (data, images, model) in enumerate(requests):
-        source_index = index // 2 if mode == 'single' else index
+        source_index = index // 2 if single else index
         if caption:
             assert data['caption_text'] == f'Caption {"AB"[source_index]}'
             assert names(data['caption_entities']) == [data['caption_text']]
@@ -438,9 +461,9 @@ def test_all_engine_modes_exact_requests_and_null_preservation(mode, caption, mu
         if multipage and source_index == 0:
             assert record['cluster']['name'] == 'Cross-page cluster'
         assert record['context'] == f'Caption {"AB"[source_index]}'
-        assert len(images) == (2 if mode == 'single' else 1)
+        assert len(images) == (2 if single else 1)
         assert images[-1].shape == (70, 50, 3)
-        if mode == 'single':
+        if single:
             assert data['face_coordinates'] == ((10 if index % 2 == 0 else 40), 36)
         else:
             assert [(f['id'], f['coordinates'], f['color_name']) for f in data['faces']] == [(0, (10, 36), 'red'), (1, (40, 36), 'green')]
@@ -682,9 +705,9 @@ def test_external_face_prompt_rendering_schema_and_warnings(tmp_path, caplog, br
 def make_engine_from_prompt(path, mode):
     from people_gator.engines.face_assignment import LLMFaceAssignmentEngine, LLMBatchFaceAssignmentEngine
     config = ConfigParser()
-    config.read_dict({'engine': {'PROMPT_TEMPLATE_PATH': str(path),
-                                'PROCESSING_MODE': mode if mode != 'single' else 'sequential'}})
-    cls = LLMFaceAssignmentEngine if mode == 'single' else LLMBatchFaceAssignmentEngine
+    processing_mode = mode.removeprefix('single_') if mode != 'single' else 'sequential'
+    config.read_dict({'engine': {'PROMPT_TEMPLATE_PATH': str(path), 'PROCESSING_MODE': processing_mode}})
+    cls = LLMFaceAssignmentEngine if mode.startswith('single') else LLMBatchFaceAssignmentEngine
     return cls(config['engine'], 'cpu', str(path.parent))
 
 

@@ -16,6 +16,8 @@ Proposes a normalized person name for each detected face using its crop, marked 
 | `max_output_tokens` | False | `1000` | Initial output-token allowance per request. |
 | `max_attempts` | False | `5` | Positive integer counting all prompter attempts per request. |
 | `output_tokens_multiplier` | False | `1.5` | Finite number greater than 1.0, applied after explicit output-token exhaustion. |
+| `processing_mode` | False | `sequential` | `sequential`, `page_parallel`, or `document_parallel`. |
+| `num_processes` | False | `4` | Positive worker count for parallel requests. |
 | `vertical_offset` | False | `0` | Vertical context margin in multiples of median OCR line height. |
 | `horizontal_offset` | False | `0` | Horizontal context margin in multiples of median OCR line height. |
 
@@ -26,7 +28,11 @@ for prompt loading, schema generation and request handling.
 
 [Prompt template](../../resources/prompts/face_assignment.json)
 
-Propose a name supported by the document in one request per face.
+Propose a name supported by the document in one request per face. Page-parallel
+mode finishes each page's requests and applies their results before moving to
+the next page. Document-parallel mode dispatches requests across the document.
+Responses and attempt histories are associated with the original faces, and
+responses are applied in source order in every mode.
 
 | Placeholder | Description |
 | --- | --- |

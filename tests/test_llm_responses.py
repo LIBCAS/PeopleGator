@@ -107,7 +107,8 @@ def test_other_failures_preserve_current_allowance_and_next_request_restarts(
     pytest.param(True, marks=pytest.mark.skipif(
         'fork' not in multiprocessing.get_all_start_methods(), reason='requires POSIX fork')),
 ])
-def test_parallel_requests_keep_independent_allowances_and_ordered_histories(monkeypatch, real_pool):
+@pytest.mark.parametrize('stop_on_failure', [False, True])
+def test_parallel_requests_keep_independent_allowances_and_ordered_histories(monkeypatch, real_pool, stop_on_failure):
     from test_llm_prompts import InlinePool
 
     def create(**request):
@@ -126,15 +127,67 @@ def test_parallel_requests_keep_independent_allowances_and_ordered_histories(mon
         max_output_tokens=1001, max_attempts=3, output_tokens_multiplier=1.25, num_processes=2,
         prompt_template_user='{{ name }}')
     interactions = []
-    requests = [{'name': name} for name in ('recovers', 'exhausted', 'immediate')]
-    assert prompter.process_parallel(requests, interactions=interactions) == [
-        {'name': 'recovers', 'allowance': 1252}, None, {'name': 'immediate', 'allowance': 1001}]
+    names_and_allowances = [('recovers', [1001, 1252]), ('immediate', [1001])]
+    expected = [{'name': 'recovers', 'allowance': 1252}, {'name': 'immediate', 'allowance': 1001}]
+    if stop_on_failure:
+        names_and_allowances.append(('next', [1001]))
+        expected.append({'name': 'next', 'allowance': 1001})
+    else:
+        names_and_allowances.insert(1, ('exhausted', [1001, 1252, 1565]))
+        expected.insert(1, None)
+    requests = [{'name': name} for name, _ in names_and_allowances]
+    assert prompter.process_parallel(requests, interactions=interactions,
+                                     stop_on_failure=stop_on_failure) == expected
     assert interactions == [
         [{'prompt': f'[user]\n{name}', 'response': json.dumps({'name': name, 'allowance': allowance})}
          for allowance in allowances]
-        for name, allowances in [
-            ('recovers', [1001, 1252]), ('exhausted', [1001, 1252, 1565]), ('immediate', [1001])]
+        for name, allowances in names_and_allowances
     ]
+
+
+@pytest.mark.skipif('fork' not in multiprocessing.get_all_start_methods(), reason='requires POSIX fork')
+@pytest.mark.parametrize('capture', [False, True])
+def test_fail_fast_observes_later_failure_before_waiting_for_earlier_request(monkeypatch, capture):
+    context = multiprocessing.get_context('fork')
+    earlier_started = context.Event()
+    release_earlier = context.Event()
+    earlier_finished = context.Event()
+
+    def create(**request):
+        name = request['input'][0]['content'][0]['text']
+        if name == 'earlier':
+            earlier_started.set()
+            assert release_earlier.wait(10), 'dispatcher waited for input order'
+            earlier_finished.set()
+            return responses_result(status='completed', output_text='{"ok": true}')
+        if name == 'failure':
+            assert earlier_started.wait(10), 'requests did not overlap'
+            return responses_result(status='failed', output_text='raw failed response')
+        raise AssertionError('a request beyond the initial worker window reached the provider')
+
+    llm, _ = prompter_client(monkeypatch, create)
+    monkeypatch.setattr(llm.multiprocessing, 'Pool', context.Pool)
+
+    def log_stop(message, unsent):
+        assert not earlier_finished.is_set()
+        assert unsent == 2
+        release_earlier.set()
+
+    log = Mock(side_effect=log_stop)
+    monkeypatch.setattr(llm.logger, 'info', log)
+    prompter = llm.LLMPrompter('https://example.invalid', 'secret', 'mock',
+                              max_attempts=1, num_processes=2, prompt_template_user='{{ name }}')
+    prior = [{'prompt': 'previous', 'response': None}]
+    interactions = [prior] if capture else None
+    requests = [{'name': name} for name in ('earlier', 'failure', 'unsent first', 'unsent second')]
+    assert prompter.process_parallel(requests, interactions=interactions, stop_on_failure=True) == [
+        {'ok': True}, None, None, None]
+    assert earlier_finished.is_set()
+    log.assert_called_once()
+    if capture:
+        assert interactions == [
+            prior, [{'prompt': '[user]\nearlier', 'response': '{"ok": true}'}],
+            [{'prompt': '[user]\nfailure', 'response': 'raw failed response'}], [], []]
 
 
 def test_incomplete_response_never_returns_previous_invalid_candidate(monkeypatch, caplog):

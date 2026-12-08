@@ -24,6 +24,7 @@ batch execution mode.
 | `output_tokens_multiplier` | False | `1.5` | Finite number greater than 1.0, applied after explicit output-token exhaustion. |
 | `max_people` | False | `3` | Maximum number of faces per source region to assign. |
 | `processing_mode` | False | `sequential` | `sequential`, `page_parallel`, or `document_parallel` request execution. |
+| `num_processes` | False | `4` | Positive worker count for parallel requests. |
 | `vertical_offset` | False | `0` | Vertical context margin in multiples of median OCR line height. |
 | `horizontal_offset` | False | `0` | Horizontal context margin in multiples of median OCR line height. |
 

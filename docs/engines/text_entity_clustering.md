@@ -17,6 +17,8 @@ access or intermediate files. Detection and clustering remain separate stages.
 | `REASONING_EFFORT`, `MAX_OUTPUT_TOKENS` | No | `low`, `1000` | Reasoning effort and initial output-token allowance per candidate group request. |
 | `MAX_ATTEMPTS` | No | `5` | Positive integer counting all prompter attempts per request. |
 | `OUTPUT_TOKENS_MULTIPLIER` | No | `1.5` | Finite number greater than 1.0, applied after explicit output-token exhaustion. |
+| `PROCESSING_MODE` | No | `sequential` | `sequential` or `document_parallel`. |
+| `NUM_PROCESSES` | No | `4` | Positive worker count for document-parallel requests. |
 | `CLUSTER_THRESHOLD` | No | `92` | Finite candidate score in `0–100`, inclusive. |
 | `NAME_WEIGHT` | No | `0.7` | Finite nonnegative canonical-name weight. |
 | `MENTION_WEIGHT` | No | `0.3` | Finite nonnegative OCR-alias weight; weights must have a finite positive sum. |
@@ -24,6 +26,10 @@ access or intermediate files. Detection and clustering remain separate stages.
 
 See [shared LLM configuration](../PROCESSING.md#shared-llm-prompt-configuration-and-data-diagnostics)
 for prompt loading, schema generation and request handling.
+
+Document-parallel mode dispatches multi-mention groups after candidate grouping
+and resolves their responses in source order. Singletons and protected groups
+are handled locally in either mode.
 
 Select the supplied template or another valid prompt and configure the provider
 and model through the INI. The

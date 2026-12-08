@@ -555,31 +555,43 @@ def test_boolean_numeric_strings_rejected_through_config_section(engine, key):
 
 
 @pytest.mark.parametrize('text', ['', json.dumps({'clusters': [cluster([1, 2], name='Ada Lovelace')]})])
-def test_failed_group_uses_singletons_and_preserves_successful_and_protected_groups(engine, monkeypatch, caplog, text):
+@pytest.mark.parametrize('mode', ['sequential', 'document_parallel'])
+@pytest.mark.parametrize('failure', ['request', 'partition'])
+def test_failed_group_uses_singletons_and_preserves_successful_and_protected_groups(
+        engine, monkeypatch, caplog, text, mode, failure):
     from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorTextEntityCluster
     from people_gator.engines import llm
-    e = engine()
+    from test_llm_prompts import InlinePool
+    e = engine(PROCESSING_MODE=mode)
     manual = mention('Manual')
+    singleton = mention('Isaac Newton')
     first = [mention(), mention()]
     failed_group = [mention('Ada Lovelace'), mention('Ada Lovelace')]
     last = [mention('Marie Curie'), mention('Marie Curie')]
-    mentions = [manual, *first, *failed_group, *last]
-    doc = document([manual, *first], failed_group, last)
+    mentions = [manual, *first, singleton, *failed_group, *last]
+    doc = document([manual, first[0]], [first[1], singleton, *failed_group], last)
     protected = PeopleGatorTextEntityCluster([manual], PeopleGatorIdentity('protected', None))
     doc.text_entity_clusters = [protected]
     before = [mention_fields(m) for m in mentions]
     successful = responses_result(status='completed', output_text=json.dumps({'clusters': [cluster([1, 2])]}))
-    failed = responses_result(status='failed', output_text=text)
+    if failure == 'request':
+        failures = [responses_result(status='failed', output_text=text)] * 5
+    else:
+        failures = [responses_result(status='completed', output_text=json.dumps({
+            'clusters': [cluster([1], name='Ada Lovelace')]}))]
     last_response = responses_result(status='completed', output_text=json.dumps({
         'clusters': [cluster([1, 2], name='Marie Curie')]}))
-    responses = Mock(side_effect=[successful] + [failed] * 5 + [last_response])
+    responses = Mock(side_effect=[successful, *failures, last_response])
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=responses))))
+    pool = Mock(side_effect=InlinePool)
+    monkeypatch.setattr(llm.multiprocessing, 'Pool', pool)
     caplog.set_level('DEBUG')
     assert e.process_document(doc) is doc
-    assert responses.call_count == 7
+    assert responses.call_count == len(failures) + 2
+    assert pool.call_count == (1 if mode == 'document_parallel' else 0)
     assert doc.text_entity_clusters[0] is protected
-    assert membership(doc) == [[manual], first, [failed_group[0]], [failed_group[1]], last]
+    assert membership(doc) == [[manual], first, [singleton], [failed_group[0]], [failed_group[1]], last]
     assert [mention_fields(m) for m in mentions] == before
-    assert 'candidate group 2; retaining 2 singletons' in caplog.text
+    assert 'candidate group 3; retaining 2 singletons' in caplog.text
     assert 'Text clustering completed' in caplog.text
     assert not any(value in caplog.text for value in ['Ada', 'Karel', 'Marie', 'private-key'])

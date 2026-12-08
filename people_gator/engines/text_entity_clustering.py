@@ -11,6 +11,7 @@ from rapidfuzz.fuzz import partial_token_sort_ratio
 from people_gator.core.layout import PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorTextEntityCluster
 from people_gator.engines.base import DocumentProcessingEngine
 from people_gator.engines.llm import LLMBasedEngine
+from people_gator.enums import ProcessingMode
 from people_gator.text.chunking import is_valid_text
 
 
@@ -81,6 +82,9 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
             config_path: Base directory for externally supplied prompt resources.
         """
         super().__init__(config, device, config_path)
+        self.processing_mode = ProcessingMode.from_string(self.config.get('processing_mode', 'sequential'))
+        if self.processing_mode == ProcessingMode.PAGE_PARALLEL:
+            raise ValueError('TEXT_ENTITY_CLUSTERING does not support PROCESSING_MODE=page_parallel')
         self.threshold = self.config.getfloat('cluster_threshold', 92.0)
         if not 0 <= self.threshold <= 100:
             raise ValueError('CLUSTER_THRESHOLD must be in 0–100')
@@ -184,12 +188,12 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
                 raise ValueError('Existing text cluster has conflicting app identities')
         return list(document.text_entity_clusters), covered
 
-    def _resolve(self, mentions, group_number):
-        """Validate one LLM partition or conservatively keep every record separate.
+    @staticmethod
+    def _request_data(mentions):
+        """Serialize one candidate group with request-local member numbers.
 
         Args:
-            mentions: Candidate component, numbered from one for this request only.
-            group_number: Position of the candidate group for diagnostics.
+            mentions: Original mentions in candidate group order.
         """
         records = []
         for index, mention in enumerate(mentions, start=1):
@@ -204,8 +208,16 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
                                 surname=identity.surname if identity is not None else None,
                                 birth_date=identity.birth_date if identity is not None else None,
                                 death_date=identity.death_date if identity is not None else None))
-        result = self.llm_prompter({'entities': json.dumps(records, ensure_ascii=False)},
-                                   response_model=TextEntityClusteringResult)
+        return {'entities': json.dumps(records, ensure_ascii=False)}
+
+    def _resolve(self, mentions, group_number, result):
+        """Validate one LLM partition or conservatively keep every record separate.
+
+        Args:
+            mentions: Original mentions in candidate group order.
+            group_number: Position of the candidate group for diagnostics.
+            result: Returned partition or None on request failure.
+        """
         if result is None:
             self.logger.warning('Text clustering request failed for candidate group %d; retaining %d singletons',
                                 group_number, len(mentions))
@@ -264,8 +276,21 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
         groups = self._candidate_groups(candidates)
         self.logger.info('Text clustering: %d records, %d protected clusters, %d candidate groups',
                          len(mentions), len(staged), len(groups))
+        parallel = self.processing_mode == ProcessingMode.DOCUMENT_PARALLEL
+        if parallel:
+            parallel_results = iter(self.llm_prompter.process_parallel(
+                [self._request_data(group) for group in groups if len(group) > 1],
+                response_model=TextEntityClusteringResult))
+
         for group_number, group in enumerate(groups, start=1):
-            staged.extend(self._resolve(group, group_number) if len(group) > 1 else [self._singleton(group[0])])
+            if len(group) == 1:
+                staged.append(self._singleton(group[0]))
+                continue
+            if parallel:
+                result = next(parallel_results)
+            else:
+                result = self.llm_prompter(self._request_data(group), response_model=TextEntityClusteringResult)
+            staged.extend(self._resolve(group, group_number, result))
         order = {id(m): i for i, m in enumerate(mentions)}
         staged.sort(key=lambda c: min(order[id(m)] for m in c.text_entities))
         document.text_entity_clusters = staged

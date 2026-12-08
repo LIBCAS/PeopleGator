@@ -41,8 +41,18 @@ settings. Configure these options in each LLM engine section.
 | `MAX_OUTPUT_TOKENS` | `1000` | Initial output-token allowance for each request, including reasoning tokens. |
 | `MAX_ATTEMPTS` | `5` | Positive integer counting all prompter attempts per request, including the first. |
 | `OUTPUT_TOKENS_MULTIPLIER` | `1.5` | Finite number greater than 1.0, applied to the current allowance after explicit output-token exhaustion. |
+| `NUM_PROCESSES` | `4` | Positive integer setting the worker count for parallel LLM requests in this engine. Sequential dispatch does not use a pool. |
 
-Invalid retry settings raise a `ValueError` during prompter initialization.
+Invalid retry settings or worker counts raise a `ValueError` during initialization.
+
+| Engine | Supported `PROCESSING_MODE` values |
+| --- | --- |
+| Text entity detection and text entity clustering | `sequential`, `document_parallel` |
+| Single and batch face assignment | `sequential`, `page_parallel`, `document_parallel` |
+| Entity matching | Runs sequentially. |
+
+Engines that expose `PROCESSING_MODE` default to `sequential`, parse mode names
+case-insensitively and raise `ValueError` on an unknown or unsupported mode.
 
 Every engine inheriting `LLMBasedEngine` requires a nonblank
 `PROMPT_TEMPLATE_PATH`: `LLM_FACE_ASSIGNMENT`, `LLM_BATCH_FACE_ASSIGNMENT`,
@@ -102,7 +112,11 @@ values, OCR, rendered prompts and credentials are excluded from these warnings.
 validated against the supplied schema or model. They return `None` if no
 attempt yields usable content. Valid empty responses can complete a request.
 `process_parallel()` returns one result per input request in order, including
-a `None` at each failed request's position.
+a `None` at each failed request's position. Text detection enables early
+stopping. Its dispatcher stops submitting new work when it observes a request
+that exhausted retries, collects already-dispatched work and leaves `None`
+slots for unsent requests. The early-stop log reports how many requests were
+unsent. Other callers dispatch the full workload.
 
 The prompter retries provider request errors, unusable provider responses
 (including unreadable usage metadata), non-completed statuses, JSON decoding
@@ -139,7 +153,7 @@ the affected identity unit without creating or updating an app person for it.
 
 ### Interaction capture
 
-The shared prompter accepts an optional caller-owned `interactions` list and does not keep mutable capture state. `LLMPrompter.process()` and `__call__()` append attempt dictionaries directly; `process_parallel()` appends one attempt list per input request in input order. Existing entries are preserved, and each failed request retains its own attempt history.
+The shared prompter accepts an optional caller-owned `interactions` list and does not keep mutable capture state. `LLMPrompter.process()` and `__call__()` append attempt dictionaries directly. `process_parallel()` appends one attempt list per input request in input order. Existing entries are preserved, each failed request retains its own attempt history, and unsent requests have empty histories.
 
 ## Reusable text chunking
 
