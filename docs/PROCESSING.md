@@ -96,10 +96,11 @@ attempt yields usable content. Valid empty responses can complete a request.
 `process_parallel()` returns one result per input request in order, including
 a `None` at each failed request's position.
 
-The prompter retries provider request errors, non-completed statuses, JSON
-decoding errors and response validation failures within the existing attempt
-limit. It parses output only when the status is explicitly `completed`. Each
-response must pass its own decoding and validation before it can be returned.
+The prompter retries provider request errors, unusable provider responses
+(including unreadable usage metadata), non-completed statuses, JSON decoding
+errors and response validation failures within the existing attempt limit.
+It parses output only when the status is explicitly `completed`. Each response
+must pass its own decoding and validation before it can be returned.
 
 `MAX_OUTPUT_TOKENS` limits the complete model output, including reasoning tokens.
 When the Responses API reports `status=incomplete` with reason

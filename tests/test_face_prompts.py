@@ -408,14 +408,19 @@ def test_explicit_collection_preserves_existing_entries_and_is_request_local(mon
     pytest.param(True, marks=pytest.mark.skipif(
         'fork' not in multiprocessing.get_all_start_methods(), reason='POSIX fork pool')),
 ])
-def test_parallel_capture_preserves_all_request_groups_on_failure(monkeypatch, real_pool):
+@pytest.mark.parametrize('failure', ['json', 'usage'])
+def test_parallel_capture_preserves_all_request_groups_on_failure(monkeypatch, real_pool, failure):
     from test_llm_prompts import InlinePool
     from people_gator.engines.llm import LLMPrompter
 
+    bad_text = 'invalid Čapek' if failure == 'json' else '{"name": "Čapek"}'
+    bad_usage = NS(output_tokens_details=NS(reasoning_tokens=10)) if failure == 'usage' else None
+
     def create(**request):
-        text = rendered(request)
-        raw = 'invalid Čapek' if 'bad' in text else json.dumps({'name': text.splitlines()[-1]})
-        return responses_result(status='completed', output_text=raw)
+        name = rendered(request).splitlines()[-1]
+        if name == 'bad':
+            return responses_result(status='completed', output_text=bad_text, usage=bad_usage)
+        return responses_result(status='completed', output_text=json.dumps({'name': name}))
 
     llm = install_provider(monkeypatch, Mock(side_effect=create))
     pool = multiprocessing.get_context('fork').Pool if real_pool else InlinePool
@@ -429,7 +434,7 @@ def test_parallel_capture_preserves_all_request_groups_on_failure(monkeypatch, r
         {'name': 'first'}, None, {'name': 'last'}]
     assert interactions == [prior,
         [{'prompt': '[user]\nfirst', 'response': '{"name": "first"}'}],
-        [{'prompt': '[user]\nbad', 'response': 'invalid Čapek'}] * 2,
+        [{'prompt': '[user]\nbad', 'response': bad_text}] * 2,
         [{'prompt': '[user]\nlast', 'response': '{"name": "last"}'}]]
 
 

@@ -186,6 +186,10 @@ class LLMPrompter:
                 if status == "completed":
                     usage = response.usage
                     token_details = usage.output_tokens_details if usage is not None else None
+                    output_text = output_text or ""
+                    logger.debug("LLM response: text characters=%d, output tokens=%s, reasoning tokens=%s",
+                                 len(output_text), usage.output_tokens if usage is not None else None,
+                                 token_details.reasoning_tokens if token_details is not None else None)
                 elif status == "incomplete":
                     details = response.incomplete_details
                     reason = details.reason if details is not None else None
@@ -209,10 +213,6 @@ class LLMPrompter:
                                attempt + 1, max_attempts)
                 continue
 
-            output_text = output_text or ""
-            logger.debug("LLM response: text characters=%d, output tokens=%s, reasoning tokens=%s",
-                         len(output_text), usage.output_tokens if usage is not None else None,
-                         token_details.reasoning_tokens if token_details is not None else None)
             try:
                 parsed_json = json.loads(strip_markdown(output_text))
                 if response_model is not None:

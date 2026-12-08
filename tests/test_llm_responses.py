@@ -65,6 +65,30 @@ def test_model_json_error_and_safe_token_metadata(monkeypatch, caplog):
     assert 'private response' not in caplog.text
 
 
+@pytest.mark.parametrize('bad_usage', [
+    pytest.param(NS(output_tokens_details=NS(reasoning_tokens=10)), id='missing-output-tokens'),
+    pytest.param(NS(output_tokens=25, output_tokens_details=NS()), id='missing-reasoning-tokens'),
+])
+@pytest.mark.parametrize('recovers', [False, True])
+def test_malformed_provider_usage_retries_until_success_or_exhaustion(
+        bad_usage, recovers, monkeypatch, caplog):
+    bad_text = '{"private": "malformed usage response"}'
+    invalid = responses_result(status='completed', output_text=bad_text, usage=bad_usage)
+    valid = responses_result(status='completed', output_text='{"ok": true}')
+    llm, create = prompter_client(monkeypatch, [invalid, valid if recovers else invalid])
+    prompter = llm.LLMPrompter('https://example.invalid', 'secret', 'mock', max_attempts=2)
+    interactions = []
+    with caplog.at_level(logging.WARNING):
+        result = prompter.process({}, interactions=interactions)
+    assert result == ({'ok': True} if recovers else None)
+    assert create.call_count == 2
+    assert [attempt['response'] for attempt in interactions] == [
+        bad_text, valid.output_text if recovers else bad_text]
+    assert 'LLM attempt 1/2 returned an unusable provider response (AttributeError)' in caplog.text
+    assert ('LLM request exhausted 2 attempts' in caplog.text) == (not recovers)
+    assert 'malformed usage response' not in caplog.text
+
+
 @pytest.mark.parametrize('incomplete_first', [False, True])
 def test_complete_json_response_without_usage(monkeypatch, caplog, incomplete_first):
     responses = [responses_result(status='completed', output_text='{"entities": []}')]
