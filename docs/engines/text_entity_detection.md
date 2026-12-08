@@ -136,11 +136,12 @@ The engine creates no document clusters or database IDs.
 
 Empty source and whitespace-only chunks trigger no request. Valid empty arrays
 produce no mentions. Malformed entities, unsupported types and invalid/unmatched
-mentions are skipped individually with safe rejection counts. Transport, JSON and
-invalid-envelope responses retry through `LLMPrompter`; unrecoverable failures raise
-`RuntimeError` naming numeric page/chunk positions. New annotations are staged until
-all chunks succeed, so failure leaves the document unchanged. Logs contain counts,
-positions and failure types, never OCR, names, response payloads or credentials.
+mentions are skipped individually with safe rejection counts. If the shared
+prompter returns `None`, the engine logs the page ID and chunk position and
+raises `RuntimeError`. New annotations are staged until all chunks succeed,
+so failure preserves existing annotations and publishes no new mentions.
+The parser stops before later engines run or a completed detection checkpoint
+is saved. Logs omit OCR, names, response payloads and credentials.
 
 PeopleGator writes and reloads linked and unlinked
 [PAGE XML text mentions](../OUTPUT_FORMATS.md#page-text-mentions), including their

@@ -57,17 +57,12 @@ def test_unit_12_safe_validation_reason_and_later_success(engine, caplog, bad, r
     ('search_hit', 'candidate retrieval', 'invalid candidate search hit'),
     ('details', 'candidate retrieval', 'external request or response processing error'),
     ('details_payload', 'candidate retrieval', 'invalid candidate details response'),
-    ('llm_request', 'LLM decision', 'LLM request exhausted without a usable response'),
-    ('llm_response', 'LLM decision', 'invalid/unusable LLM response after retries'),
-    ('pydantic', 'LLM decision', 'invalid/unusable response schema'),
+    ('llm', 'LLM decision', 'no usable response'),
     ('create', 'entity creation', 'external request or response processing error'),
     ('create_payload', 'entity creation', 'invalid entity create response'),
 ])
 def test_request_failures_preserve_unit_and_continue_without_fallback(
         engine, caplog, failure, expected_stage, expected_reason):
-    from people_gator.engines.entity_matching import EntityMatchingResult
-    from people_gator.engines.llm import LLMRequestError, LLMResponseError
-    from pydantic import ValidationError
     from requests.exceptions import ConnectionError
 
     person = identity()
@@ -96,15 +91,8 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
     if failure.startswith('search') or failure.startswith('details'):
         engine.llm_prompter.side_effect = [later_decision]
         engine.db_api_service.create_person.side_effect = [later_record]
-    if failure in ('llm_request', 'llm_response', 'pydantic'):
-        if failure == 'pydantic':
-            try:
-                EntityMatchingResult.model_validate({'private': 'private-response'})
-            except ValidationError as exc:
-                error = exc
-        else:
-            error = (LLMRequestError if failure == 'llm_request' else LLMResponseError)('private-payload')
-        engine.llm_prompter.side_effect = [error, later_decision]
+    if failure == 'llm':
+        engine.llm_prompter.side_effect = [None, later_decision]
         engine.db_api_service.create_person.side_effect = [later_record]
     if failure.startswith('create'):
         engine.db_api_service.create_person.side_effect = [error if failure == 'create' else None, later_record]
@@ -115,12 +103,15 @@ def test_request_failures_preserve_unit_and_continue_without_fallback(
     assert first.text_entities[1].page_identity.identity.peoplegator_id is None
     assert attached.face_metadata.to_dict() == before
     assert later.identity.peoplegator_id == 'later'
-    assert expected_stage + ' failed (' in caplog.text and expected_reason in caplog.text
+    assert f'Entity unit 0: {expected_stage} failed' in caplog.text
+    assert expected_reason in caplog.text
     assert '2 processed; 1 linked; 1 failed; 0 skipped' in caplog.text
     assert 'private-' not in caplog.text and 'Karel Čapek' not in caplog.text
     if failure in ('search', 'details', 'create'):
         assert 'ConnectionError' in caplog.text
     assert 'HTTP status=' not in caplog.text
+    if failure == 'llm':
+        engine.db_api_service.update_person.assert_not_called()
     if failure.startswith('create'):
         receipt = doc.entity_linking_journal[0]
         assert receipt['state'] == 'uncertain' and receipt['entity_id'] is None
@@ -306,7 +297,6 @@ def test_app_status_is_reported_safely_at_the_database_boundary(caplog, operatio
 
 @pytest.mark.parametrize('llm_fails', [False, True])
 def test_face_interaction_storage_failure_propagates(engine, caplog, llm_fails):
-    from people_gator.engines.llm import LLMRequestError
     doc = face_only(identity(), identity('Later'))
     storage_error = RuntimeError('private-storage-payload')
     storage = Mock()
@@ -317,7 +307,7 @@ def test_face_interaction_storage_failure_propagates(engine, caplog, llm_fails):
     def request(*, interactions, **kwargs):
         interactions.append(record)
         if llm_fails:
-            raise LLMRequestError('private-request-payload')
+            return None
         return decision()
 
     engine.llm_prompter.side_effect = request

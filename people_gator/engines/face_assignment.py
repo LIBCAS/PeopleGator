@@ -294,7 +294,8 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
         """
         for face_item in face_data:
             if face_item.result is None:
-                logger.debug("Page %s: no assignment response for face %s", page_layout.id, face_item.face_region.id)
+                logger.warning("Page %s: no assignment response for face %s; preserving existing identity",
+                               page_layout.id, face_item.face_region.id)
             face_region = face_item.face_region
             if face_item.result is not None:
                 if face_region.face_metadata is None:
@@ -433,7 +434,7 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
         self.update_layout(all_face_data)
 
     def _assign_parallel(self, face_data):
-        """Assign ordered batches, retaining all attempts before propagating errors.
+        """Assign ordered batches and record their attempts on the original faces.
 
         Args:
             face_data: Prepared batches for either one page or the whole document.
@@ -562,7 +563,8 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
         """
         for face_item in face_data:
             if face_item.result is None:
-                logger.debug("Batch assignment has no response; preserving existing identities")
+                logger.warning("Batch assignment has no response for faces %s; preserving existing identities",
+                               [face.id for face in face_item.face_regions])
             if face_item.result is not None:
                 for face_result in face_item.result.faces:
                     target_face_region = None

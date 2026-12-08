@@ -348,15 +348,14 @@ def test_llm_failures_are_safe_and_keep_retry_semantics(processing, monkeypatch,
     secret = "secret-person-and-api-key"
     request = Mock()
     if failure == "network":
-        request.side_effect = RuntimeError(secret)
+        request.side_effect = OSError(secret)
     else:
         request.return_value = responses_result(status='completed', output_text=secret if failure == "json" else '{"private": "' + secret + '"}')
     monkeypatch.setattr(llm, "OpenAI", Mock(return_value=SimpleNamespace(responses=SimpleNamespace(create=request))))
     schema = {"type": "object", "required": ["missing"]} if failure == "schema" else None
     with caplog.at_level(logging.DEBUG):
         result = llm.LLMPrompter._send_request("https://example.invalid", secret, {}, 2, schema)
-    # A decoded dictionary survives schema failure in the existing implementation.
-    assert result == ({"private": secret} if failure == "schema" else None)
+    assert result is None
     assert request.call_count == 2
     assert secret not in caplog.text
     assert "exhausted 2 attempts" in caplog.text
@@ -366,7 +365,7 @@ def test_llm_failures_are_safe_and_keep_retry_semantics(processing, monkeypatch,
 def test_llm_success_after_retry(processing, monkeypatch, caplog):
     from people_gator.engines import llm
 
-    request = Mock(side_effect=[RuntimeError("private"), responses_result(status='completed', output_text='```json\n{"ok": true}\n```')])
+    request = Mock(side_effect=[OSError("private"), responses_result(status='completed', output_text='```json\n{"ok": true}\n```')])
     monkeypatch.setattr(llm, "OpenAI", Mock(return_value=SimpleNamespace(responses=SimpleNamespace(create=request))))
     with caplog.at_level(logging.DEBUG):
         assert llm.LLMPrompter._send_request("https://example.invalid", "secret", {}, 2, None) == {"ok": True}
@@ -712,11 +711,11 @@ def test_http_transport_failure_propagates_without_payload(processing, caplog, a
 def test_llm_last_invalid_response_is_not_logged_as_success(processing, monkeypatch, caplog):
     from people_gator.engines import llm
 
-    request = Mock(side_effect=[responses_result(status='completed', output_text="{}"), responses_result(status='completed', output_text='{"unexpected": true}')])
+    request = Mock(side_effect=[responses_result(status='completed', output_text='{"unexpected": false}'), responses_result(status='completed', output_text='{"unexpected": true}')])
     monkeypatch.setattr(llm, "OpenAI", Mock(return_value=SimpleNamespace(responses=SimpleNamespace(create=request))))
     with caplog.at_level(logging.DEBUG):
         result = llm.LLMPrompter._send_request("https://example.invalid", "secret", {}, 2, {"type": "object", "additionalProperties": False})
-    assert result == {"unexpected": True}  # Preserve the existing return contract.
+    assert result is None
     assert "exhausted 2 attempts" in caplog.text
     assert "LLM request completed" not in caplog.text
 

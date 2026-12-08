@@ -65,6 +65,30 @@ def test_model_json_error_and_safe_token_metadata(monkeypatch, caplog):
     assert 'private response' not in caplog.text
 
 
+@pytest.mark.parametrize('bad_usage', [
+    pytest.param(NS(output_tokens_details=NS(reasoning_tokens=10)), id='missing-output-tokens'),
+    pytest.param(NS(output_tokens=25, output_tokens_details=NS()), id='missing-reasoning-tokens'),
+])
+@pytest.mark.parametrize('recovers', [False, True])
+def test_malformed_provider_usage_retries_until_success_or_exhaustion(
+        bad_usage, recovers, monkeypatch, caplog):
+    bad_text = '{"private": "malformed usage response"}'
+    invalid = responses_result(status='completed', output_text=bad_text, usage=bad_usage)
+    valid = responses_result(status='completed', output_text='{"ok": true}')
+    llm, create = prompter_client(monkeypatch, [invalid, valid if recovers else invalid])
+    prompter = llm.LLMPrompter('https://example.invalid', 'secret', 'mock', max_attempts=2)
+    interactions = []
+    with caplog.at_level(logging.WARNING):
+        result = prompter.process({}, interactions=interactions)
+    assert result == ({'ok': True} if recovers else None)
+    assert create.call_count == 2
+    assert [attempt['response'] for attempt in interactions] == [
+        bad_text, valid.output_text if recovers else bad_text]
+    assert 'LLM attempt 1/2 returned an unusable provider response (AttributeError)' in caplog.text
+    assert ('LLM request exhausted 2 attempts' in caplog.text) == (not recovers)
+    assert 'malformed usage response' not in caplog.text
+
+
 @pytest.mark.parametrize('incomplete_first', [False, True])
 def test_complete_json_response_without_usage(monkeypatch, caplog, incomplete_first):
     responses = [responses_result(status='completed', output_text='{"entities": []}')]
@@ -78,15 +102,20 @@ def test_complete_json_response_without_usage(monkeypatch, caplog, incomplete_fi
     assert 'output tokens=None, reasoning tokens=None' in caplog.text
 
 
-@pytest.mark.parametrize('kind', ['json', 'schema', 'transport', 'http-json', 'incomplete', 'token-limit'])
+@pytest.mark.parametrize('kind', ['json', 'schema', 'transport', 'http-status', 'http-json', 'incomplete', 'token-limit'])
 @pytest.mark.parametrize('parallel', [False, True])
-def test_opt_in_failure_types_preserve_request_vs_content(kind, parallel, monkeypatch, caplog):
+def test_failed_requests_return_none(kind, parallel, monkeypatch, caplog):
+    import httpx
+    from openai import APIConnectionError, APIStatusError
+
+    request = httpx.Request('POST', 'https://example.invalid')
     from people_gator.engines import llm
     from test_llm_prompts import InlinePool
     invalid = {
         'json': responses_result(status='completed', output_text='private invalid JSON'),
         'schema': responses_result(status='completed', output_text='{"private": "data"}'),
-        'transport': OSError('private transport'),
+        'transport': APIConnectionError(message='private transport', request=request),
+        'http-status': APIStatusError('private body', response=httpx.Response(503, request=request), body=None),
         'http-json': json.JSONDecodeError('bad', 'private HTTP', 0),
         'incomplete': responses_result(status='incomplete', incomplete_details=NS(reason='other')),
         'token-limit': responses_result(status='incomplete', incomplete_details=NS(reason='max_output_tokens')),
@@ -96,32 +125,24 @@ def test_opt_in_failure_types_preserve_request_vs_content(kind, parallel, monkey
     monkeypatch.setattr(llm.multiprocessing, 'Pool', InlinePool)
     prompter = llm.LLMPrompter('https://example.invalid', 'private-key', 'mock',
         prompt_template_user='{{ entities }}', json_schema={'type': 'object', 'required': ['clusters']},
-        max_attempts=2, raise_on_failure=True)
-    error = llm.LLMResponseError if kind in ['json', 'schema'] else llm.LLMRequestError
-    with pytest.raises(error) as caught:
-        if parallel:
-            prompter.process_parallel([{'entities': 'private OCR'}])
-        else:
-            prompter({'entities': 'private OCR'})
+        max_attempts=2)
+    if parallel:
+        assert prompter.process_parallel([{'entities': 'private OCR'}]) == [None]
+    else:
+        assert prompter({'entities': 'private OCR'}) is None
     assert create.call_count == (1 if kind == 'token-limit' else 2)
     if kind == 'schema':
         assert 'response schema validation failed (schema=response, ValidationError)' in caplog.text
-    assert 'private' not in str(caught.value) + caplog.text
+    assert 'private' not in caplog.text
 
 
 @pytest.mark.parametrize('status', ['failed', 'cancelled', 'queued', 'in_progress', 'unknown', None])
 @pytest.mark.parametrize('text', ['', '{"ok": true}'])
-@pytest.mark.parametrize('strict', [False, True])
-def test_noncompleted_status_is_request_failure_before_parsing(status, text, strict, monkeypatch, caplog):
+def test_noncompleted_status_is_request_failure_before_parsing(status, text, monkeypatch, caplog):
     response = responses_result(status=status, output_text=text)
     llm, create = prompter_client(monkeypatch, [response, response])
     with caplog.at_level(logging.DEBUG):
-        if strict:
-            with pytest.raises(llm.LLMRequestError):
-                llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 2, None,
-                                             raise_on_failure=True)
-        else:
-            assert llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 2, None) is None
+        assert llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 2, None) is None
     assert create.call_count == 2
     assert 'non-completed response' in caplog.text
     assert 'JSONDecodeError' not in caplog.text
@@ -130,38 +151,45 @@ def test_noncompleted_status_is_request_failure_before_parsing(status, text, str
     assert 'private-key' not in caplog.text
 
 
-@pytest.mark.parametrize('strict', [False, True])
-def test_noncompleted_status_retries_until_completed(monkeypatch, strict):
+def test_noncompleted_status_retries_until_completed(monkeypatch):
     llm, create = prompter_client(monkeypatch, [responses_result(status='failed', output_text='{"unusable": true}'),
         responses_result(status='completed', output_text='{"ok": true}')])
-    assert llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 2, None,
-                                       raise_on_failure=strict) == {'ok': True}
+    assert llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 2, None) == {'ok': True}
     assert create.call_count == 2
 
 
-@pytest.mark.parametrize('strict', [False, True])
-def test_failed_status_discards_previous_invalid_content(monkeypatch, strict):
+@pytest.mark.parametrize('later_failure', [
+    responses_result(status='failed'),
+    responses_result(status='completed', output_text='invalid JSON'),
+    OSError('private transport'),
+])
+def test_later_failure_discards_previous_invalid_content(monkeypatch, later_failure):
     llm, create = prompter_client(monkeypatch, [responses_result(status='completed', output_text='{"private": true}'),
-        responses_result(status='failed', output_text='')])
+        later_failure])
     schema = {'type': 'object', 'required': ['ok']}
-    if strict:
-        with pytest.raises(llm.LLMRequestError):
-            llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 2, schema,
-                                         raise_on_failure=True)
-    else:
-        assert llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 2, schema) is None
+    assert llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 2, schema) is None
     assert create.call_count == 2
 
 
-@pytest.mark.parametrize('strict', [False, True])
-def test_missing_status_is_not_completed(monkeypatch, strict):
-    llm, create = prompter_client(monkeypatch, [NS(output_text='{"ok": true}')])
-    if strict:
-        with pytest.raises(llm.LLMRequestError):
-            llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 1, None,
-                                         raise_on_failure=True)
-    else:
-        assert llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 1, None) is None
+@pytest.mark.parametrize('bad_response', [None, 'private gateway response'])
+def test_unusable_http_response_is_retried_without_exposing_body(bad_response, monkeypatch, caplog):
+    llm, create = prompter_client(monkeypatch, [bad_response,
+        responses_result(status='completed', output_text='{"ok": true}')])
+    prompter = llm.LLMPrompter('https://example.invalid', 'secret', 'mock', max_attempts=2)
+    interactions = []
+    assert prompter.process({}, interactions=interactions) == {'ok': True}
+    assert [attempt['response'] for attempt in interactions] == [None, '{"ok": true}']
+    assert create.call_count == 2
+    assert 'unusable provider response' in caplog.text
+    assert 'private gateway response' not in caplog.text
+
+
+def test_provider_response_omitting_status_is_not_completed(monkeypatch):
+    from openai.types.responses import Response
+
+    response = Response.model_construct()
+    llm, create = prompter_client(monkeypatch, [response])
+    assert llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 1, None) is None
     assert create.call_count == 1
 
 
@@ -171,7 +199,25 @@ def test_failed_status_does_not_access_output_text(monkeypatch):
     output = PropertyMock(side_effect=AssertionError('Output must not be read'))
     type(response).output_text = output
     llm, create = prompter_client(monkeypatch, [response])
-    with pytest.raises(llm.LLMRequestError):
-        llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 1, None,
-                                     raise_on_failure=True)
+    assert llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 1, None) is None
     output.assert_not_called()
+
+
+@pytest.mark.parametrize('empty', [{}, []])
+def test_valid_empty_json_completes_on_first_attempt(empty, monkeypatch, caplog):
+    schema = {'type': 'object' if isinstance(empty, dict) else 'array'}
+    llm, create = prompter_client(monkeypatch, [responses_result(status='completed', output_text=json.dumps(empty))])
+    prompter = llm.LLMPrompter('https://example.invalid', 'secret', 'mock', json_schema=schema)
+    assert prompter.process({}) == empty
+    create.assert_called_once()
+    assert 'exhausted' not in caplog.text
+
+
+def test_unexpected_error_is_not_treated_as_request_failure(monkeypatch):
+    error = RuntimeError('programming defect')
+    llm, create = prompter_client(monkeypatch, [error])
+    prompter = llm.LLMPrompter('https://example.invalid', 'secret', 'mock')
+    with pytest.raises(RuntimeError) as caught:
+        prompter.process({})
+    assert caught.value is error
+    create.assert_called_once()

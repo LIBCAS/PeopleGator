@@ -61,8 +61,8 @@ same-name records are also offered as candidates during this run, covering index
 lag; they are not automatically selected. Separate homonymous clusters stay
 separate, even when both ultimately resolve to the same app ID.
 
-All decisions use the shared prompter with `raise_on_failure=True` and the strict
-Pydantic class `EntityMatchingResult`. Names, aliases, descriptions and source
+All decisions use the shared prompter and a strict Pydantic response model
+based on `EntityMatchingResult`. Names, aliases, descriptions and source
 contexts are supplied to the **LLM for semantic assessment**. Mention evidence
 contains its OCR name and context, proposed name, description and structured
 person fields, plus the corresponding evidence from its provisional cluster.
@@ -82,8 +82,10 @@ candidate index, the selected candidate's exact name and `entity_type=person`,
 and the original proposed name for creation. It does not compare free-form
 descriptions or quoted fragments to determine sameness or difference. The `reason`
 is retained on the typed decision without interpreting or logging its contents.
-Malformed/failed decisions leave their identity unit unchanged, log a safe reason
-and allow later units to run. Explicit `unresolved` outcomes also leave annotations
+On `None` from the prompter, the engine warns with the affected unit position,
+leaves its identities unchanged, and continues without creating or updating an
+app person for that unit. Malformed decision references also leave their unit
+unchanged and allow later units to run. Explicit `unresolved` outcomes also leave annotations
 unchanged and never fall through to creation.
 
 Equivalent duplicate app records do not require a unique choice: the LLM can
@@ -215,8 +217,8 @@ receipt and do not supply local or later candidate fields. Recovery never repeat
 the POST.
 
 Successful units apply immediately. A recoverable candidate search/details,
-LLM request/decision or entity-create failure logs an error, leaves that unit's
-identities unchanged and continues to subsequent units. Failed searches/requests
+invalid decision reference or entity-create failure logs an error, leaves that
+unit's identities unchanged and continues to subsequent units. Failed searches/requests
 never become empty candidate sets or fallback creations. The engine returns the
 document so the existing final XML, render and optional face-prompt JSON outputs
 can run; earlier successes and protected resolutions remain intact.

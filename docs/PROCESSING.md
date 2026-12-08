@@ -87,29 +87,25 @@ undefined-variable behavior remains in effect (a plain missing placeholder
 normally renders as an empty string; expressions retain normal Jinja2 semantics).
 Both sequential and parallel requests use this shared preparation path. Variable
 values, OCR, rendered prompts and credentials are excluded from these warnings.
-Pydantic response classes, generated schemas and response handling are unchanged.
 
-### Incomplete LLM output and JSON decoding failures
+### LLM response and failure handling
+
+`LLMPrompter.process()` and `__call__()` return decoded JSON or a response
+validated against the supplied schema or model. They return `None` if no
+attempt yields usable content. Valid empty responses can complete a request.
+`process_parallel()` returns one result per input request in order, including
+a `None` at each failed request's position.
+
+The prompter retries provider request errors, unusable provider responses
+(including unreadable usage metadata), non-completed statuses, JSON decoding
+errors and response validation failures within the existing attempt limit.
+It parses output only when the status is explicitly `completed`. Each response
+must pass its own decoding and validation before it can be returned.
 
 `MAX_OUTPUT_TOKENS` limits the complete model output, including reasoning tokens.
-A reasoning model can exhaust a small allowance before finishing its JSON. The
-Responses API identifies this as `status=incomplete` with reason
-`max_output_tokens`; any returned text may be empty or truncated JSON. Repeating
-the same request with the same allowance does not resolve that condition.
-
-The shared prompter reads and parses output only when the response explicitly
-has `status=completed`. Failed, cancelled, queued, in-progress, unknown and
-missing/null statuses are request failures, even if the response includes
-plausible JSON. Such responses are retried within the configured attempt limit;
-exhaustion raises `LLMRequestError` with `raise_on_failure=True` or returns `None`
-in the default mode. They discard any earlier unvalidated payload. See
-[clustering validation and fallback](engines/text_entity_clustering.md#validation-protection-and-output)
-for how clustering handles request failures.
-
-The shared prompter rejects incomplete responses before JSON decoding,
-reports the configured cap, recommends increasing `MAX_OUTPUT_TOKENS`, and
-stops identical retries. The configured limit
-remains a hard limit; the client never silently raises it. For the configured
+When the Responses API reports `status=incomplete` with reason
+`max_output_tokens`, the prompter logs the configured cap and returns `None`
+immediately. The configured allowance stays fixed across attempts. For the configured
 reasoning model tested with roughly 3,600 synthetic source characters, 1,500
 output tokens truncated the result while 6,000 allowed complete JSON. Choose a
 budget appropriate for the model, reasoning effort and expected mention count.
@@ -119,9 +115,17 @@ token counts. Genuine JSON decoding errors identify whether decoding failed in
 the SDK's HTTP response handling or in the model's output, plus the character
 position. These project diagnostics exclude response bodies, OCR, prompts and credentials.
 
+Each engine decides how to proceed on `None`.
+[Text detection](engines/text_entity_detection.md#response-validation-and-source-mapping) aborts
+the document before publishing mentions or saving its stage checkpoint.
+[Clustering](engines/text_entity_clustering.md#validation-protection-and-output)
+keeps the affected mentions as singletons. Single and batch face assignment
+preserve the affected faces and apply successful results. Entity matching skips
+the affected identity unit without creating or updating an app person for it.
+
 ### Interaction capture
 
-The shared prompter accepts an optional caller-owned `interactions` list and does not keep mutable capture state. `LLMPrompter.process()` and `__call__()` append attempt dictionaries directly; `process_parallel()` appends one attempt list per input request in input order. Existing entries are preserved, and recorded attempts remain available when a request fails or raises.
+The shared prompter accepts an optional caller-owned `interactions` list and does not keep mutable capture state. `LLMPrompter.process()` and `__call__()` append attempt dictionaries directly; `process_parallel()` appends one attempt list per input request in input order. Existing entries are preserved, and each failed request retains its own attempt history.
 
 ## Reusable text chunking
 

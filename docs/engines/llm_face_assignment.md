@@ -46,7 +46,10 @@ empty arrays. See [face mention records](../PROCESSING.md#face-mention-records) 
 
 The shared prompter returns a structured `FaceAssignmentResult` or `None`.
 The response fields `name_in_text` and `name_normalized` are both nullable.
-The caller holds the original face for response correlation.
+The caller holds the original face for response correlation. On `None`, the
+engine warns with the page and face IDs, preserves the face's existing assignment
+attributes, and continues. Successful results still apply, and attempt histories
+remain attached to the original faces.
 
 See [shared face evidence](../PROCESSING.md#text-evidence-in-face-assignment)
 for caption association, fallback selection and name interpretation.

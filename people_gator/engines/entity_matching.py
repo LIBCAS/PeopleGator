@@ -8,7 +8,6 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
-from people_gator.engines.llm import LLMRequestError, LLMResponseError
 from people_gator.core.db import AppPersonResponse
 from people_gator.core.utils import assigned_caption, caption_mentions
 from people_gator.text.chunking import is_valid_text
@@ -162,7 +161,6 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
         """
         super().__init__(config, device, config_path)
         self.db_api_service = db_api_service
-        self.llm_prompter.raise_on_failure = True
 
     @staticmethod
     def _names(unit, identities):
@@ -380,6 +378,10 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 operation = 'LLM decision'
                 interactions = [] if unit.faces else None
                 decision = self.match_entity(name, source, candidates, interactions=interactions)
+                if decision is None:
+                    failed += 1
+                    logger.warning('Entity unit %d: LLM decision failed; no usable response; unchanged', position)
+                    continue
                 if decision.action == 'unresolved':
                     logger.debug('Entity unit %d: unresolved', position)
                     skipped += 1
@@ -419,10 +421,6 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 # can contain names, prompts, credentials or raw response bodies.
                 if isinstance(exc, _MatchingValidationError):
                     reason = str(exc)
-                elif isinstance(exc, LLMResponseError):
-                    reason = 'invalid/unusable LLM response after retries'
-                elif isinstance(exc, LLMRequestError):
-                    reason = 'LLM request exhausted without a usable response'
                 elif isinstance(exc, ValidationError):
                     reason = 'invalid/unusable response schema'
                 else:
@@ -538,7 +536,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
             interactions: Optional output list of rendered prompts and raw response attempts.
 
         Returns:
-            A validated explicit decision; invalid decisions raise safely.
+            A validated decision or None on request failure. Invalid references raise safely.
         """
         source = caption if isinstance(caption, dict) else {'captions': [caption] if caption else []}
         entities = [
@@ -576,6 +574,8 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
 
         result = self.llm_prompter(data={'name': name, 'context': source, 'entities': entities},
                                    response_model=MatchingResponse, interactions=interactions)
+        if result is None:
+            return None
         try:
             result = MatchingResponse.model_validate(result)
         except ValidationError:
