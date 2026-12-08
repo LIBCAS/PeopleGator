@@ -2,6 +2,7 @@
 
 from configparser import ConfigParser
 from copy import deepcopy
+import json
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
@@ -218,7 +219,7 @@ def test_partial_invalid_and_safe_logs(caplog):
     assert all(value not in caplog.text for value in ('Karel', 'secret', 'Invented'))
 
 
-@pytest.mark.parametrize('failure', [None, {}, 'unparseable', RuntimeError('private payload')])
+@pytest.mark.parametrize('failure', [None, {}, 'unparseable'])
 def test_failure_atomicity(failure, caplog):
     doc = document('Karel came', 'Karel came')
     detector = engine(CHUNKING_MAX_CHARS='10')
@@ -226,7 +227,40 @@ def test_failure_atomicity(failure, caplog):
     with pytest.raises(RuntimeError, match='chunk 1'):
         detector.process_document(doc)
     assert not doc.page_layouts[0].text_entities
-    assert 'private payload' not in caplog.text
+    assert 'text detection page=p chunk=1 failed' in caplog.text
+
+
+def test_failed_detection_stops_parser_after_previous_checkpoint(tmp_path, monkeypatch, caplog):
+    from people_gator.core.checkpoints import load_checkpoint
+    from people_gator.core.layout import PeopleGatorTextEntityMention
+    from people_gator.engines import llm
+    from test_checkpoints import pipeline, snapshots
+
+    doc = document('Karel came', 'Karel left', 'Karel came')
+    page, = doc.page_layouts
+    manual = PeopleGatorTextEntityMention('Manual', 'existing annotation', [(page.regions[0].lines[2], 0, 5)])
+    page.text_entities.append(manual)
+    detector = engine(CHUNKING_MAX_CHARS='10')
+    parser, engines, _ = pipeline(tmp_path, monkeypatch)
+    parser.engines[1] = detector
+    success = responses_result(status='completed', output_text=json.dumps({'entities': [entity()]}))
+    invalid = responses_result(status='completed', output_text='private invalid JSON')
+    create = Mock(side_effect=[success, invalid, invalid, invalid])
+    monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
+
+    with pytest.raises(RuntimeError, match='page p, chunk 1'):
+        parser.process_document(doc)
+
+    assert create.call_count == 4
+    assert page.text_entities == [manual]
+    assert page.text_entities[0] is manual
+    engines[2].process_document.assert_not_called()
+    previous, = snapshots(tmp_path)
+    saved, metadata = load_checkpoint(previous)
+    assert metadata['next_step'] == 1
+    assert [mention.name for mention in saved.page_layouts[0].text_entities] == ['Manual']
+    assert 'text detection page=p chunk=1 failed' in caplog.text
+    assert 'private invalid JSON' not in caplog.text
 
 
 def test_no_source_no_request():

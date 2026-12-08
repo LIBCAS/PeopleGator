@@ -236,12 +236,15 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
             try:
                 result = self.llm_prompter({'text': chunk.text},
                                            response_model=TextEntityDetectionResult)
-                result = TextEntityDetectionResult.model_validate(result)
-            except Exception as exc:
-                logger.error('Document %s: text detection page=%s chunk=%d failed (%s); detection stopped',
-                             document.id, chunk.page.id, number, type(exc).__name__)
+                if result is not None:
+                    result = TextEntityDetectionResult.model_validate(result)
+            except ValidationError:
+                result = None
+            if result is None:
+                logger.error('Document %s: text detection page=%s chunk=%d failed; detection stopped',
+                             document.id, chunk.page.id, number)
                 raise RuntimeError(f'Text detection failed at page {chunk.page.id}, chunk {number}; '
-                                   'check LLM service and response format') from None
+                                   'check LLM service and response format')
             rejected = result._rejected_candidates
             for entity in result.entities:
                 for mention in entity.mentions:

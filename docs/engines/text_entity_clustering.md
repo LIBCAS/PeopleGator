@@ -124,20 +124,13 @@ members** under the comparison normalization. Non-null names and descriptions mu
 contain no control or surrogate characters except normal newline, carriage
 return or tab.
 
-Unusable decoded content, unsupported names, or invalid membership rejects the
-**whole candidate partition**, logs a warning with counts, and preserves each
-record as a singleton using original metadata, including the five structured
-values. The shared prompter owns JSON parsing and retries. Clustering enables
-the shared prompter’s opt-in
-`raise_on_failure` mode: exhausted invalid model JSON/schema raises
-`LLMResponseError` and uses singleton fallback; request/HTTP decoding, transport
-and all non-completed responses raise `LLMRequestError` and abort after request
-handling/retries. An earlier invalid payload cannot mask a subsequent request
-failure. Existing prompter callers
-retain their default return behavior. A raised request error or `None` from
-a request aborts processing with a safe error. All groups are staged before replacing the cluster
-list; no partial clustering is committed on failure. Diagnostics report only
-counts/failure types, never names, OCR, prompts or credentials.
+When the prompter returns `None`, the engine logs the affected candidate group
+and keeps each of its mentions as a singleton using original metadata, including
+the five structured values. An invalid local partition, such as unsupported
+names or invalid membership, uses the same fallback. The engine continues
+processing groups and publishes a complete ordered partition with successful
+groups and protected clusters intact. Diagnostics include group positions and
+counts and omit names, OCR, prompts and credentials.
 
 Existing clusters are protected as complete units, retaining their objects,
 membership and identities. An unclustered mention with a non-null app ID

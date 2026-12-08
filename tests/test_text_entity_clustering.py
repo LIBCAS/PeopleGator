@@ -315,26 +315,6 @@ def test_name_must_be_supported_by_its_own_members(engine):
     assert [c.identity.name for c in doc.text_entity_clusters] == [a.name, b.name]
 
 
-@pytest.mark.parametrize('failure', [None, RuntimeError('private OCR'), OSError('private key')])
-def test_transport_failure_no_partial_commit(engine, failure, caplog):
-    from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorTextEntityCluster
-    original = mention('Manual')
-    a, b, c, d = mention(), mention(), mention('Ada Lovelace'), mention('Ada Lovelace')
-    doc, e = document([original, a, b], [c, d]), engine()
-    protected = PeopleGatorTextEntityCluster([original], PeopleGatorIdentity('Manual', None))
-    doc.text_entity_clusters = [protected]
-    original_list = doc.text_entity_clusters
-    before = [mention_fields(m) for m in [original, a, b, c, d]]
-    e.llm_prompter = Mock(side_effect=[{'clusters': [cluster([1, 2])]}, failure])
-    with pytest.raises(RuntimeError, match='Text clustering failed'):
-        e.process_document(doc)
-    assert e.llm_prompter.call_count == 2
-    assert doc.text_entity_clusters is original_list
-    assert doc.text_entity_clusters == [protected]
-    assert [mention_fields(m) for m in [original, a, b, c, d]] == before
-    assert 'private' not in caplog.text
-
-
 def test_linked_manual_and_existing_cluster_protection(engine):
     from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorPageIdentity, PeopleGatorTextEntityCluster
     a, b, c, d = [mention() for _ in range(4)]
@@ -527,10 +507,8 @@ def test_real_responses_typed_retry_invalid_partition_and_service_failure(engine
         responses.side_effect = failure if isinstance(failure, Exception) else None
         responses.return_value = failure
         doc = document([a, b])
-        original = doc.text_entity_clusters
-        with pytest.raises(RuntimeError):
-            e.process_document(doc)
-        assert doc.text_entity_clusters is original
+        e.process_document(doc)
+        assert membership(doc) == [[a], [b]]
 
 
 def test_prior_invalid_content_cannot_mask_later_transport_failure(engine, monkeypatch):
@@ -539,11 +517,11 @@ def test_prior_invalid_content_cannot_mask_later_transport_failure(engine, monke
     responses = Mock(side_effect=[responses_result(status='completed', output_text='{"clusters": [null]}'),
                                   OSError('private transport'), OSError('private transport')])
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=responses))))
-    doc = document([mention(), mention()])
-    before = doc.text_entity_clusters
-    with pytest.raises(RuntimeError):
-        e.process_document(doc)
-    assert doc.text_entity_clusters is before
+    first, second = mention(), mention()
+    doc = document([first, second])
+    e.process_document(doc)
+    assert membership(doc) == [[first], [second]]
+    assert responses.call_count == 3
 
 
 def test_typed_result_is_revalidated_and_logs_only_counts(engine, caplog):
@@ -577,28 +555,31 @@ def test_boolean_numeric_strings_rejected_through_config_section(engine, key):
 
 
 @pytest.mark.parametrize('text', ['', json.dumps({'clusters': [cluster([1, 2], name='Ada Lovelace')]})])
-def test_failed_response_on_later_group_preserves_original_cluster_list(engine, monkeypatch, caplog, text):
+def test_failed_group_uses_singletons_and_preserves_successful_and_protected_groups(engine, monkeypatch, caplog, text):
     from people_gator.core.layout import PeopleGatorIdentity, PeopleGatorTextEntityCluster
     from people_gator.engines import llm
     e = engine()
     manual = mention('Manual')
-    mentions = [manual, mention(), mention(), mention('Ada Lovelace'), mention('Ada Lovelace')]
-    doc = document(mentions[:3], mentions[3:])
+    first = [mention(), mention()]
+    failed_group = [mention('Ada Lovelace'), mention('Ada Lovelace')]
+    last = [mention('Marie Curie'), mention('Marie Curie')]
+    mentions = [manual, *first, *failed_group, *last]
+    doc = document([manual, *first], failed_group, last)
     protected = PeopleGatorTextEntityCluster([manual], PeopleGatorIdentity('protected', None))
     doc.text_entity_clusters = [protected]
-    original = doc.text_entity_clusters
     before = [mention_fields(m) for m in mentions]
     successful = responses_result(status='completed', output_text=json.dumps({'clusters': [cluster([1, 2])]}))
     failed = responses_result(status='failed', output_text=text)
-    responses = Mock(side_effect=[successful, failed, failed, failed])
+    last_response = responses_result(status='completed', output_text=json.dumps({
+        'clusters': [cluster([1, 2], name='Marie Curie')]}))
+    responses = Mock(side_effect=[successful, failed, failed, failed, last_response])
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=responses))))
     caplog.set_level('DEBUG')
-    with pytest.raises(RuntimeError, match='Text clustering failed'):
-        e.process_document(doc)
-    assert responses.call_count == 4
-    assert doc.text_entity_clusters is original
-    assert doc.text_entity_clusters == [protected]
+    assert e.process_document(doc) is doc
+    assert responses.call_count == 5
+    assert doc.text_entity_clusters[0] is protected
+    assert membership(doc) == [[manual], first, [failed_group[0]], [failed_group[1]], last]
     assert [mention_fields(m) for m in mentions] == before
-    assert 'singletons' not in caplog.text
-    assert 'Text clustering completed' not in caplog.text
-    assert not any(value in caplog.text for value in ['Ada', 'Karel', 'private-key'])
+    assert 'candidate group 2; retaining 2 singletons' in caplog.text
+    assert 'Text clustering completed' in caplog.text
+    assert not any(value in caplog.text for value in ['Ada', 'Karel', 'Marie', 'private-key'])

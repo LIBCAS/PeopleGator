@@ -54,10 +54,9 @@ def test_metadata_lists_checkpoint_fidelity_and_separate_persistence(tmp_path):
 
 @pytest.mark.parametrize('parallel', [False, True])
 @pytest.mark.parametrize('failure', ['malformed', 'schema', 'transport', 'failed', 'incomplete', 'token-limit'])
-@pytest.mark.parametrize('raise_on_failure', [False, True])
-def test_raw_attempts_keep_existing_results_and_failure_semantics(monkeypatch, parallel, failure, raise_on_failure):
+def test_raw_attempts_are_retained_when_request_returns_none(monkeypatch, parallel, failure):
     from test_llm_prompts import InlinePool
-    from people_gator.engines.llm import LLMPrompter, LLMRequestError, LLMResponseError
+    from people_gator.engines.llm import LLMPrompter
     invalid = {
         'malformed': responses_result(status='completed', output_text=' ```json\n{Čapek\n``` '),
         'schema': responses_result(status='completed', output_text='{"wrong": "Čapek"}'),
@@ -71,20 +70,13 @@ def test_raw_attempts_keep_existing_results_and_failure_semantics(monkeypatch, p
     monkeypatch.setattr(llm.multiprocessing, 'Pool', InlinePool)
     prompter = LLMPrompter('https://example.invalid', 'private-api-key', 'mock',
         prompt_template_system='Use {{ name }}.', prompt_template_user='Name {{ name }}',
-        json_schema={'type': 'object', 'required': ['ok']}, max_attempts=2, raise_on_failure=raise_on_failure)
+        json_schema={'type': 'object', 'required': ['ok']}, max_attempts=2)
     interactions = []
     operation = lambda: prompter.process_parallel(
         [{'name': 'Čapek'}], images_list=[{'crop label': 'data:image/jpeg;base64,PRIVATE'}],
         interactions=interactions) if parallel else prompter.process(
             {'name': 'Čapek'}, images={'crop label': 'data:image/jpeg;base64,PRIVATE'}, interactions=interactions)
-    if raise_on_failure:
-        error = LLMResponseError if failure in ('malformed', 'schema') else LLMRequestError
-        with pytest.raises(error):
-            operation()
-    else:
-        result = operation()
-        expected = {'wrong': 'Čapek'} if failure == 'schema' else None
-        assert result == ([expected] if parallel else expected)
+    assert operation() == ([None] if parallel else None)
     expected_count = 1 if failure == 'token-limit' else 2
     assert create.call_count == expected_count
     records = interactions[0] if parallel else interactions
@@ -411,32 +403,34 @@ def test_explicit_collection_preserves_existing_entries_and_is_request_local(mon
     assert create.call_count == 4
 
 
-@pytest.mark.parametrize('raise_on_failure', [False, True])
-def test_parallel_capture_preserves_all_request_groups_on_failure(monkeypatch, raise_on_failure):
+@pytest.mark.parametrize('real_pool', [
+    False,
+    pytest.param(True, marks=pytest.mark.skipif(
+        'fork' not in multiprocessing.get_all_start_methods(), reason='POSIX fork pool')),
+])
+def test_parallel_capture_preserves_all_request_groups_on_failure(monkeypatch, real_pool):
     from test_llm_prompts import InlinePool
-    from people_gator.engines.llm import LLMPrompter, LLMResponseError
+    from people_gator.engines.llm import LLMPrompter
 
     def create(**request):
         text = rendered(request)
-        raw = 'invalid Čapek' if 'bad' in text else '{"ok": true}'
+        raw = 'invalid Čapek' if 'bad' in text else json.dumps({'name': text.splitlines()[-1]})
         return responses_result(status='completed', output_text=raw)
 
     llm = install_provider(monkeypatch, Mock(side_effect=create))
-    monkeypatch.setattr(llm.multiprocessing, 'Pool', InlinePool)
+    pool = multiprocessing.get_context('fork').Pool if real_pool else InlinePool
+    monkeypatch.setattr(llm.multiprocessing, 'Pool', pool)
     prompter = LLMPrompter('https://example.invalid', 'private-key', 'mock',
-        prompt_template_user='{{ name }}', max_attempts=2, raise_on_failure=raise_on_failure)
+        prompt_template_user='{{ name }}', max_attempts=2)
     prior = [{'prompt': 'earlier', 'response': None}]
     interactions = [prior]
     requests = [{'name': 'first'}, {'name': 'bad'}, {'name': 'last'}]
-    if raise_on_failure:
-        with pytest.raises(LLMResponseError):
-            prompter.process_parallel(requests, interactions=interactions)
-    else:
-        assert prompter.process_parallel(requests, interactions=interactions) == [{'ok': True}, None, {'ok': True}]
+    assert prompter.process_parallel(requests, interactions=interactions) == [
+        {'name': 'first'}, None, {'name': 'last'}]
     assert interactions == [prior,
-        [{'prompt': '[user]\nfirst', 'response': '{"ok": true}'}],
+        [{'prompt': '[user]\nfirst', 'response': '{"name": "first"}'}],
         [{'prompt': '[user]\nbad', 'response': 'invalid Čapek'}] * 2,
-        [{'prompt': '[user]\nlast', 'response': '{"ok": true}'}]]
+        [{'prompt': '[user]\nlast', 'response': '{"name": "last"}'}]]
 
 
 def test_empty_parallel_requests_do_not_change_the_output_collection(monkeypatch):
@@ -454,59 +448,54 @@ def test_empty_parallel_requests_do_not_change_the_output_collection(monkeypatch
 
 
 @pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
-def test_assignment_retains_attempts_when_an_explicit_request_raises(tmp_path, monkeypatch, mode):
+def test_assignment_preserves_failed_faces_and_applies_successes(tmp_path, monkeypatch, mode, caplog):
+    from jinja2 import Template
     from test_face_assignment_text_entities import make_engine
     from test_llm_prompts import InlinePool
-    from people_gator.core.layout import PeopleGatorFaceRegionLayout
-    from people_gator.engines.llm import LLMResponseError
+
     engine = make_engine(tmp_path, mode)
-    engine.llm_prompter.raise_on_failure = True
     engine.llm_prompter.max_attempts = 2
-    llm = install_provider(monkeypatch, Mock(return_value=responses_result(status='completed', output_text='bad Čapek')))
-    monkeypatch.setattr(llm.multiprocessing, 'Pool', InlinePool)
-    doc = diagnostic_document()
-    with pytest.raises(LLMResponseError):
-        engine.process_document(doc)
-    groups = [[r for r in p.regions if isinstance(r, PeopleGatorFaceRegionLayout)] for p in doc.page_layouts]
-    expected_faces = groups[0][:1] if mode == 'single' else groups[0][:2] if mode == 'sequential' else groups[0] if mode == 'page_parallel' else sum(groups, [])
-    for face in sum(groups, []):
-        records = face.face_metadata.prompts
-        if face in expected_faces:
-            assert len(records) == 2
-            assert all(record['response'] == 'bad Čapek' for record in records)
-        else:
-            assert records == []
-
-
-@pytest.mark.parametrize('mode', ['page_parallel', 'document_parallel'])
-def test_parallel_assignment_keeps_mixed_attempts_without_applying_partial_results(tmp_path, monkeypatch, mode):
-    from test_face_assignment_text_entities import make_engine
-    from test_llm_prompts import InlinePool
-    from people_gator.core.layout import PeopleGatorFaceRegionLayout
-    from people_gator.engines.llm import LLMResponseError
-    engine = make_engine(tmp_path, mode)
-    engine.llm_prompter.raise_on_failure = True
-    engine.llm_prompter.max_attempts = 1
-    requests = []
+    engine.llm_prompter.prompt_template_system = None
+    single = mode == 'single'
+    engine.llm_prompter.prompt_template_user = Template(
+        '{{ face_coordinates | tojson }}' if single else '{{ faces | tojson }}')
+    attempts = []
 
     def create(**request):
-        requests.append(request)
-        raw = 'invalid' if len(requests) == 2 else '{"faces": []}'
-        return responses_result(status='completed', output_text=raw)
+        payload = json.loads(rendered(request).splitlines()[-1])
+        attempts.append(request)
+        if len(attempts) in (2, 3):
+            return responses_result(status='completed', output_text='private invalid JSON')
+        name = f'Assigned {len(attempts)}'
+        prediction = {'name_in_text': name, 'name_normalized': name}
+        result = prediction if single else {'faces': [
+            dict(id=face['id'], coordinates=face['coordinates'], **prediction) for face in payload]}
+        return responses_result(status='completed', output_text=json.dumps(result))
 
     llm = install_provider(monkeypatch, create)
     monkeypatch.setattr(llm.multiprocessing, 'Pool', InlinePool)
-    engine.update_layout = Mock()
     doc = diagnostic_document()
-    with pytest.raises(LLMResponseError):
-        engine.process_document(doc)
+    faces = doc.faces
+    identities = [face.face_metadata.page_identity.identity for face in faces]
+    original_names = [identity.name for identity in identities]
+    assert engine.process_document(doc) is doc
 
-    engine.update_layout.assert_not_called()
-    expected = ['{"faces": []}', '{"faces": []}', 'invalid', 'invalid']
-    if mode == 'document_parallel':
-        expected.extend(['{"faces": []}', '{"faces": []}'])
-    records = [f.face_metadata.prompts for p in doc.page_layouts for f in p.regions
-               if isinstance(f, PeopleGatorFaceRegionLayout)]
-    assert [r[0]['response'] if r else None for r in records] == expected + [None] * (6 - len(expected))
-    assert all(r[0]['engine'] == 'LLM_BATCH_FACE_ASSIGNMENT' for r in records if r)
-    assert all(r[0]['prompt'] == rendered(requests[i // 2]) for i, r in enumerate(records) if r)
+    batch_size = 1 if single else 2
+    failed = faces[batch_size:2 * batch_size]
+    expected_names = (['Assigned 1', original_names[1], 'Assigned 4', 'Assigned 5', 'Assigned 6', 'Assigned 7']
+                      if single else ['Assigned 1'] * 2 + original_names[2:4] + ['Assigned 4'] * 2)
+    assert [face.face_metadata.page_identity.identity for face in faces] == identities
+    assert [identity.name for identity in identities] == expected_names
+    for face in faces:
+        records = face.face_metadata.prompts
+        if face in failed:
+            assert [record['response'] for record in records] == ['private invalid JSON'] * 2
+            assert face.id in caplog.text
+        else:
+            assert len(records) == 1
+            assert json.loads(records[0]['response'])
+    assignment_warnings = [record for record in caplog.records
+                           if record.name == 'people_gator.engines.face_assignment' and record.levelname == 'WARNING']
+    warning, = assignment_warnings
+    assert 'preserving existing identit' in warning.message
+    assert 'private invalid JSON' not in caplog.text

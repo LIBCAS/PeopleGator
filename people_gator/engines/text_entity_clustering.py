@@ -10,7 +10,7 @@ from rapidfuzz.fuzz import partial_token_sort_ratio
 
 from people_gator.core.layout import PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorTextEntityCluster
 from people_gator.engines.base import DocumentProcessingEngine
-from people_gator.engines.llm import LLMBasedEngine, LLMResponseError
+from people_gator.engines.llm import LLMBasedEngine
 from people_gator.text.chunking import is_valid_text
 
 
@@ -93,7 +93,6 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
         self.aggregation = self.config.get('similarity_aggregation', 'max')
         if self.aggregation not in {'max', 'mean', 'min'}:
             raise ValueError('SIMILARITY_AGGREGATION must be max, mean or min')
-        self.llm_prompter.raise_on_failure = True
 
     def similarity(self, first, second):
         """Compare canonical/alias pairs using the reference weighted fuzzy score.
@@ -185,14 +184,12 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
                 raise ValueError('Existing text cluster has conflicting app identities')
         return list(document.text_entity_clusters), covered
 
-    def _resolve(self, mentions):
+    def _resolve(self, mentions, group_number):
         """Validate one LLM partition or conservatively keep every record separate.
 
         Args:
             mentions: Candidate component, numbered from one for this request only.
-
-        Raises:
-            RuntimeError: Transport or exhausted request; caller commits no clusters.
+            group_number: Position of the candidate group for diagnostics.
         """
         records = []
         for index, mention in enumerate(mentions, start=1):
@@ -207,18 +204,12 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
                                 surname=identity.surname if identity is not None else None,
                                 birth_date=identity.birth_date if identity is not None else None,
                                 death_date=identity.death_date if identity is not None else None))
-        try:
-            result = self.llm_prompter({'entities': json.dumps(records, ensure_ascii=False)},
-                                       response_model=TextEntityClusteringResult)
-        except (ValidationError, LLMResponseError):
-            self.logger.warning('Rejected text clustering partition; retaining %d singletons', len(mentions))
-            return [self._singleton(m) for m in mentions]
-        except Exception as exc:
-            self.logger.error('Text clustering request failed (%s)', type(exc).__name__)
-            raise RuntimeError('Text clustering failed; check LLM service and request limits') from None
+        result = self.llm_prompter({'entities': json.dumps(records, ensure_ascii=False)},
+                                   response_model=TextEntityClusteringResult)
         if result is None:
-            self.logger.error('Text clustering request exhausted without a result')
-            raise RuntimeError('Text clustering failed; check LLM service and request limits')
+            self.logger.warning('Text clustering request failed for candidate group %d; retaining %d singletons',
+                                group_number, len(mentions))
+            return [self._singleton(m) for m in mentions]
         try:
             result = TextEntityClusteringResult.model_validate(result)
             indices = [i for c in result.clusters for i in c.entity_indices]
@@ -244,18 +235,18 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
                 clusters.append(PeopleGatorTextEntityCluster(members, identity))
             return clusters
         except (ValidationError, ValueError):
-            self.logger.warning('Rejected text clustering partition; retaining %d singletons', len(mentions))
+            self.logger.warning('Rejected text clustering partition for candidate group %d; retaining %d singletons',
+                                group_number, len(mentions))
             return [self._singleton(m) for m in mentions]
 
     def process_document(self, document: PeopleGatorDocument) -> PeopleGatorDocument:
-        """Commit a complete partition only after every request succeeds.
+        """Commit a complete partition after resolving groups or falling back to singletons.
 
         Args:
             document: Source document, returned unchanged except its cluster list.
 
         Raises:
             ValueError: Prior annotations cannot form a safe partition.
-            RuntimeError: LLM request failure; all prior annotations remain intact.
         """
         mentions = document.text_entities
         if len({id(m) for m in mentions}) != len(mentions):
@@ -273,8 +264,8 @@ class LLMTextEntityClusteringEngine(DocumentProcessingEngine, LLMBasedEngine):
         groups = self._candidate_groups(candidates)
         self.logger.info('Text clustering: %d records, %d protected clusters, %d candidate groups',
                          len(mentions), len(staged), len(groups))
-        for group in groups:
-            staged.extend(self._resolve(group) if len(group) > 1 else [self._singleton(group[0])])
+        for group_number, group in enumerate(groups, start=1):
+            staged.extend(self._resolve(group, group_number) if len(group) > 1 else [self._singleton(group[0])])
         order = {id(m): i for i, m in enumerate(mentions)}
         staged.sort(key=lambda c: min(order[id(m)] for m in c.text_entities))
         document.text_entity_clusters = staged

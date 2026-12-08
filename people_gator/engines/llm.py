@@ -6,7 +6,7 @@ import numpy as np
 import multiprocessing
 
 from typing import Any
-from openai import OpenAI
+from openai import APIError, OpenAI
 from jinja2 import Template, TemplateError, meta
 from functools import partial
 from jsonschema import validate, ValidationError
@@ -23,14 +23,6 @@ class LLMPromptConfigurationError(ValueError):
     """Safe, actionable prompt-file configuration error for every LLM engine."""
 
 
-class LLMRequestError(RuntimeError):
-    """Request transport, incomplete output or request exhaustion failed safely."""
-
-
-class LLMResponseError(ValueError):
-    """A completed provider response contained unusable structured content."""
-
-
 class LLMPrompter:
     """Render prompts and request structured LLM responses with bounded retries."""
 
@@ -44,8 +36,7 @@ class LLMPrompter:
                  prompt_template_user: str|None = None,
                  json_schema = None,
                  max_attempts: int = 3,
-                 num_processes: int = 4,
-                 raise_on_failure: bool = False):
+                 num_processes: int = 4):
         """Configure prompt rendering, response validation, and LLM request limits.
 
         Args:
@@ -59,7 +50,6 @@ class LLMPrompter:
             json_schema: Optional output schema used when no response model is supplied.
             max_attempts: Maximum request attempts; defaults to 3.
             num_processes: Parallel request pool size; defaults to 4.
-            raise_on_failure: Raise safe request/content errors after retries; defaults to False.
         """
         self.api_url = api_url
         self.api_key = api_key
@@ -76,7 +66,6 @@ class LLMPrompter:
         self.json_schema = json_schema
         self.max_attempts = max_attempts
         self.num_processes = num_processes
-        self.raise_on_failure = raise_on_failure
 
     def __call__(self, data: dict, images: list|dict|None = None, response_model=None, interactions=None):
         """Delegate to the primary operation with the supplied arguments.
@@ -88,12 +77,12 @@ class LLMPrompter:
             interactions: Optional caller-owned output list; existing entries are preserved.
 
         Returns:
-            The result of the delegated operation.
+            The decoded and optionally validated response, or None on request failure.
         """
         return self.process(data, images, response_model, interactions=interactions)
 
     def process_parallel(self, data_list: list[dict], images_list: list[list|dict|None]|None = None, response_model=None, interactions=None):
-        """Return LLM results in request order using a multiprocessing pool.
+        """Return one validated or decoded response or None per request, in input order.
 
         Args:
             data_list: Prompt-context dictionaries in request order.
@@ -110,14 +99,11 @@ class LLMPrompter:
 
         sender = self._send_request if interactions is None else self._send_request_with_interactions
         with multiprocessing.Pool(processes=self.num_processes) as pool:
-            results = pool.starmap(sender, [(self.api_url, self.api_key, args, self.max_attempts, self.json_schema, response_model, self.raise_on_failure) for args in request_args])
+            results = pool.starmap(sender, [(self.api_url, self.api_key, args, self.max_attempts, self.json_schema, response_model) for args in request_args])
 
         if interactions is not None:
             interactions.extend(records for _, records in results)
             results = [result for result, _ in results]
-            for result in results:
-                if isinstance(result, Exception):
-                    raise result
 
         return results
 
@@ -131,29 +117,26 @@ class LLMPrompter:
             interactions: Optional caller-owned output list; existing entries are preserved.
 
         Returns:
-            The latest LLM result; see _send_request for failure semantics.
+            The decoded and optionally validated response, or None on request failure.
         """
         request_args = self._prepare_request_args(data, images, response_model)
         return self._send_request(
             self.api_url, self.api_key, request_args, self.max_attempts,
-            self.json_schema, response_model, self.raise_on_failure, interactions=interactions)
+            self.json_schema, response_model, interactions=interactions)
 
     @staticmethod
     def _send_request_with_interactions(*args):
-        """Return attempt records across a process boundary, retaining request errors.
+        """Return the response and captured attempts across a process boundary.
 
         Args:
-            *args: Positional arguments for the unchanged request operation.
+            *args: Positional arguments for the request operation.
         """
         records = []
-        try:
-            result = LLMPrompter._send_request(*args, interactions=records)
-        except Exception as exc:
-            result = exc
+        result = LLMPrompter._send_request(*args, interactions=records)
         return result, records
 
     @staticmethod
-    def _send_request(api_url, api_key, request_args: dict, max_attempts: int, json_schema, response_model=None, raise_on_failure=False, interactions=None):
+    def _send_request(api_url, api_key, request_args: dict, max_attempts: int, json_schema, response_model=None, interactions=None):
         """Request and validate an LLM response with bounded retries.
 
         Args:
@@ -163,23 +146,14 @@ class LLMPrompter:
             max_attempts: Maximum number of request attempts.
             json_schema: Output schema used when no response model is supplied; may be None.
             response_model: Optional Pydantic response class; None returns decoded JSON.
-            raise_on_failure: Distinguish failed requests from invalid response content; defaults to False.
             interactions: Optional list receiving rendered text and raw output for each attempt.
 
         Returns:
-            The latest decoded result, optionally validated, or None. A decoded
-            value can survive a subsequent validation failure, as in existing callers.
-            Only explicitly completed responses are parsed; other statuses are
-            request failures and discard earlier unvalidated content.
-            Incomplete output is rejected; an exhausted output allowance stops
-            retries immediately without parsing or accepting a partial result.
-            Opt-in raise_on_failure raises LLMRequestError or LLMResponseError
-            instead of returning stale content from an unsuccessful last attempt.
+            A decoded and optionally validated response, or None if no attempt
+            succeeds. Only completed output is parsed. Exhausting the output
+            allowance ends the request immediately.
         """
         logger.debug("Starting structured LLM request; maximum attempts=%d", max_attempts)
-        result = None
-        validated = False
-        failure_type = LLMRequestError
         client = OpenAI(base_url=api_url, api_key=api_key)
 
         prompt = "\n".join(
@@ -189,86 +163,78 @@ class LLMPrompter:
             if any(part['type'] == 'input_text' for part in message['content'])
         ) if interactions is not None else None
         for attempt in range(max_attempts):
-            validated = False
-            failure_type = LLMRequestError
-            decode_stage = "HTTP response decoding"
             if interactions is not None:
                 record = {'prompt': prompt, 'response': None}
                 interactions.append(record)
             try:
                 response = client.responses.create(**request_args)
-                if interactions is not None:
-                    record['response'] = response.output_text
-                status = response.status
-                if status == "incomplete":
-                    result = None
-                    details = response.incomplete_details
-                    reason = details.reason if details is not None else None
-                    if reason == "max_output_tokens":
-                        logger.error("LLM response reached MAX_OUTPUT_TOKENS=%s before completing JSON; "
-                                     "increase MAX_OUTPUT_TOKENS. "
-                                     "The output allowance includes reasoning tokens. No identical retry will help.",
-                                     request_args.get("max_output_tokens", "unknown"))
-                        if raise_on_failure:
-                            raise LLMRequestError('LLM output allowance exhausted')
-                        return None
-                    logger.warning("LLM attempt %d/%d returned an incomplete response",
-                                   attempt + 1, max_attempts)
-                    continue
-                if status != "completed":
-                    result = None
-                    logger.warning("LLM attempt %d/%d returned a non-completed response",
-                                   attempt + 1, max_attempts)
-                    continue
-                decode_stage = "model output decoding"
-                output_text = response.output_text or ""
-                usage = response.usage
-                token_details = usage.output_tokens_details if usage is not None else None
-                logger.debug("LLM response: text characters=%d, output tokens=%s, reasoning tokens=%s",
-                             len(output_text), usage.output_tokens if usage is not None else None,
-                             token_details.reasoning_tokens if token_details is not None else None)
-                parsed_json = json.loads(strip_markdown(output_text))
-
-                result = parsed_json
-
-                if response_model:
-                    result = response_model.model_validate(parsed_json)
-                elif json_schema:
-                    validate(instance=parsed_json, schema=json_schema)
-
-            except LLMRequestError:
-                raise
-
             except json.JSONDecodeError as e:
-                failure_type = LLMResponseError if decode_stage == "model output decoding" else LLMRequestError
-                logger.warning("LLM attempt %d/%d failed (JSONDecodeError) during %s at character %d",
-                               attempt + 1, max_attempts, decode_stage, e.pos)
+                logger.warning("LLM attempt %d/%d failed (JSONDecodeError) during HTTP response decoding at character %d",
+                               attempt + 1, max_attempts, e.pos)
+                continue
+            except (APIError, OSError) as e:
+                logger.warning("LLM attempt %d/%d request or response handling failed (%s)",
+                               attempt + 1, max_attempts, type(e).__name__)
                 continue
 
+            try:
+                status = response.status
+                if interactions is not None or status == "completed":
+                    output_text = response.output_text
+                    if interactions is not None:
+                        record['response'] = output_text
+                if status == "completed":
+                    usage = response.usage
+                    token_details = usage.output_tokens_details if usage is not None else None
+                elif status == "incomplete":
+                    details = response.incomplete_details
+                    reason = details.reason if details is not None else None
+            except (AttributeError, TypeError) as e:
+                logger.warning("LLM attempt %d/%d returned an unusable provider response (%s)",
+                               attempt + 1, max_attempts, type(e).__name__)
+                continue
+
+            if status == "incomplete":
+                if reason == "max_output_tokens":
+                    logger.error("LLM attempt %d/%d reached MAX_OUTPUT_TOKENS=%s before completing JSON; "
+                                 "increase MAX_OUTPUT_TOKENS. "
+                                 "The output allowance includes reasoning tokens. No identical retry will help.",
+                                 attempt + 1, max_attempts, request_args.get("max_output_tokens", "unknown"))
+                    return None
+                logger.warning("LLM attempt %d/%d returned an incomplete response",
+                               attempt + 1, max_attempts)
+                continue
+            if status != "completed":
+                logger.warning("LLM attempt %d/%d returned a non-completed response",
+                               attempt + 1, max_attempts)
+                continue
+
+            output_text = output_text or ""
+            logger.debug("LLM response: text characters=%d, output tokens=%s, reasoning tokens=%s",
+                         len(output_text), usage.output_tokens if usage is not None else None,
+                         token_details.reasoning_tokens if token_details is not None else None)
+            try:
+                parsed_json = json.loads(strip_markdown(output_text))
+                if response_model is not None:
+                    parsed_json = response_model.model_validate(parsed_json)
+                elif json_schema is not None:
+                    validate(instance=parsed_json, schema=json_schema)
+            except json.JSONDecodeError as e:
+                logger.warning("LLM attempt %d/%d failed (JSONDecodeError) during model output decoding at character %d",
+                               attempt + 1, max_attempts, e.pos)
+                continue
             except (ValidationError, PydanticValidationError) as e:
-                failure_type = LLMResponseError
                 logger.warning("LLM attempt %d/%d: response schema validation failed (schema=%s, %s)",
                                attempt + 1, max_attempts,
                                request_args.get("text", {}).get("format", {}).get("name", "unspecified"),
                                type(e).__name__)
                 continue
 
-            except Exception as e:
-                logger.warning("LLM attempt %d/%d request or response handling failed (%s)",
-                               attempt + 1, max_attempts, type(e).__name__)
-                continue
-
-            validated = True
-            if result:
-                break
-
-        if not validated or not result:
-            logger.error("LLM request exhausted %d attempts without a usable response", max_attempts)
-            if raise_on_failure:
-                raise failure_type("LLM request exhausted without a usable result")
-        else:
             logger.debug("LLM request completed")
-        return result
+            return parsed_json
+
+        logger.error("LLM request exhausted %d attempts without a usable response", max_attempts)
+        return None
 
     def _prepare_request_args(self, data: dict, images: list|dict|None = None, response_model=None):
         """Build Responses API arguments from templates, images, and output schema.

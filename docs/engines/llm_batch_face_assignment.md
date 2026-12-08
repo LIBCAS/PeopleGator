@@ -62,5 +62,10 @@ a `faces` array. Each entry supplies `id`, `coordinates` and nullable
 engine checks both its ID and its complete coordinate pair, rejecting partial
 pairs. Python does not enforce array coverage or order.
 
+When the prompter returns `None`, the engine logs the affected face IDs,
+preserves those faces' existing assignment attributes, and applies successful
+batch results. All three processing modes retain each batch's attempt history
+on its participating faces, including failed batches.
+
 See [shared face evidence](../PROCESSING.md#text-evidence-in-face-assignment)
 for caption association, fallback selection and name interpretation.

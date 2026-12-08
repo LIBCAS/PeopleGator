@@ -189,7 +189,6 @@ def test_text_engines_retain_inherited_configuration(tmp_path, method):
     assert prompter.reasoning_effort == 'high' and prompter.max_output_tokens == 2345
     assert prompter.prompt_template_user.render(text='OCR') == 'OCR'
     assert engine.json_schema == prompter.json_schema == {'type': 'object'}
-    assert prompter.raise_on_failure is (method == 'TEXT_ENTITY_CLUSTERING')
 
 
 class InlinePool:
