@@ -1,5 +1,6 @@
 import logging
 from pathlib import Path
+from time import perf_counter
 from uuid import UUID, uuid4
 
 from requests.exceptions import RequestException
@@ -81,7 +82,10 @@ class DocumentParser:
         for index, engine in enumerate(self.engines[start:], start=start):
             engine_name = type(engine).__name__
             logger.debug("Document %s: running engine %s", document.id, engine_name)
+            engine_start = perf_counter()
             document = engine.process_document(document)
+            elapsed_seconds = perf_counter() - engine_start
+            logger.info("Document %s: engine %s completed in %.2f s", document.id, engine_name, elapsed_seconds)
             if run_dir is not None:
                 save_checkpoint(run_dir / f'{index + 1:04d}-{engine_name}', document, {
                     'document_id': document.id,
