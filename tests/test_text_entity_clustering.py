@@ -514,14 +514,14 @@ def test_real_responses_typed_retry_invalid_partition_and_service_failure(engine
 def test_prior_invalid_content_cannot_mask_later_transport_failure(engine, monkeypatch):
     from people_gator.engines import llm
     e = engine()
-    responses = Mock(side_effect=[responses_result(status='completed', output_text='{"clusters": [null]}'),
-                                  OSError('private transport'), OSError('private transport')])
+    invalid = responses_result(status='completed', output_text='{"clusters": [null]}')
+    responses = Mock(side_effect=[invalid] + [OSError('private transport')] * 4)
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=responses))))
     first, second = mention(), mention()
     doc = document([first, second])
     e.process_document(doc)
     assert membership(doc) == [[first], [second]]
-    assert responses.call_count == 3
+    assert responses.call_count == 5
 
 
 def test_typed_result_is_revalidated_and_logs_only_counts(engine, caplog):
@@ -572,11 +572,11 @@ def test_failed_group_uses_singletons_and_preserves_successful_and_protected_gro
     failed = responses_result(status='failed', output_text=text)
     last_response = responses_result(status='completed', output_text=json.dumps({
         'clusters': [cluster([1, 2], name='Marie Curie')]}))
-    responses = Mock(side_effect=[successful, failed, failed, failed, last_response])
+    responses = Mock(side_effect=[successful] + [failed] * 5 + [last_response])
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=responses))))
     caplog.set_level('DEBUG')
     assert e.process_document(doc) is doc
-    assert responses.call_count == 5
+    assert responses.call_count == 7
     assert doc.text_entity_clusters[0] is protected
     assert membership(doc) == [[manual], first, [failed_group[0]], [failed_group[1]], last]
     assert [mention_fields(m) for m in mentions] == before

@@ -14,7 +14,9 @@ access or intermediate files. Detection and clustering remain separate stages.
 | `METHOD` | Yes | — | `TEXT_ENTITY_CLUSTERING` |
 | `API_URL`, `API_KEY`, `MODEL_NAME` | Yes | — | Existing shared LLM connection settings, supplied externally. |
 | `PROMPT_TEMPLATE_PATH` | Yes | — | External JSON containing system/user Jinja2 templates; shared validation applies. |
-| `REASONING_EFFORT`, `MAX_OUTPUT_TOKENS` | No | `low`, `1000` | Existing request controls; size the token allowance for candidate groups. |
+| `REASONING_EFFORT`, `MAX_OUTPUT_TOKENS` | No | `low`, `1000` | Reasoning effort and initial output-token allowance per candidate group request. |
+| `MAX_ATTEMPTS` | No | `5` | Total prompter attempts per request. |
+| `OUTPUT_TOKENS_MULTIPLIER` | No | `1.5` | Allowance multiplier after explicit output-token exhaustion. |
 | `CLUSTER_THRESHOLD` | No | `92` | Finite candidate score in `0–100`, inclusive. |
 | `NAME_WEIGHT` | No | `0.7` | Finite nonnegative canonical-name weight. |
 | `MENTION_WEIGHT` | No | `0.3` | Finite nonnegative OCR-alias weight; weights must have a finite positive sum. |

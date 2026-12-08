@@ -5,6 +5,7 @@ import logging
 import numpy as np
 import multiprocessing
 
+from math import ceil
 from typing import Any
 from openai import APIError, OpenAI
 from jinja2 import Template, TemplateError, meta
@@ -17,6 +18,9 @@ from people_gator.core.utils import compose_path
 
 
 logger = logging.getLogger(__name__)
+
+_DEFAULT_MAX_ATTEMPTS = 5
+_DEFAULT_OUTPUT_TOKENS_MULTIPLIER = 1.5
 
 
 class LLMPromptConfigurationError(ValueError):
@@ -35,8 +39,9 @@ class LLMPrompter:
                  prompt_template_system: str|None = None, 
                  prompt_template_user: str|None = None,
                  json_schema = None,
-                 max_attempts: int = 3,
-                 num_processes: int = 4):
+                 max_attempts: int = _DEFAULT_MAX_ATTEMPTS,
+                 num_processes: int = 4,
+                 output_tokens_multiplier: float = _DEFAULT_OUTPUT_TOKENS_MULTIPLIER):
         """Configure prompt rendering, response validation, and LLM request limits.
 
         Args:
@@ -44,12 +49,13 @@ class LLMPrompter:
             api_key: Service authentication key.
             model_name: LLM model identifier.
             reasoning_effort: Requested reasoning effort; defaults to low.
-            max_output_tokens: Response token limit; defaults to 1000.
+            max_output_tokens: Initial output-token allowance; defaults to 1000.
             prompt_template_system: Optional Jinja2 system-prompt source.
             prompt_template_user: Optional Jinja2 user-prompt source.
             json_schema: Optional output schema used when no response model is supplied.
-            max_attempts: Maximum request attempts; defaults to 3.
+            max_attempts: Maximum prompter attempts including the first; defaults to 5.
             num_processes: Parallel request pool size; defaults to 4.
+            output_tokens_multiplier: Retry allowance factor after token exhaustion; defaults to 1.5.
         """
         self.api_url = api_url
         self.api_key = api_key
@@ -65,6 +71,7 @@ class LLMPrompter:
                 self._template_variables.update(meta.find_undeclared_variables(template.environment.parse(source)))
         self.json_schema = json_schema
         self.max_attempts = max_attempts
+        self.output_tokens_multiplier = output_tokens_multiplier
         self.num_processes = num_processes
 
     def __call__(self, data: dict, images: list|dict|None = None, response_model=None, interactions=None):
@@ -99,7 +106,11 @@ class LLMPrompter:
 
         sender = self._send_request if interactions is None else self._send_request_with_interactions
         with multiprocessing.Pool(processes=self.num_processes) as pool:
-            results = pool.starmap(sender, [(self.api_url, self.api_key, args, self.max_attempts, self.json_schema, response_model) for args in request_args])
+            results = pool.starmap(sender, [
+                (self.api_url, self.api_key, args, self.max_attempts, self.json_schema,
+                 response_model, self.output_tokens_multiplier)
+                for args in request_args
+            ])
 
         if interactions is not None:
             interactions.extend(records for _, records in results)
@@ -122,7 +133,8 @@ class LLMPrompter:
         request_args = self._prepare_request_args(data, images, response_model)
         return self._send_request(
             self.api_url, self.api_key, request_args, self.max_attempts,
-            self.json_schema, response_model, interactions=interactions)
+            self.json_schema, response_model, self.output_tokens_multiplier,
+            interactions=interactions)
 
     @staticmethod
     def _send_request_with_interactions(*args):
@@ -136,7 +148,10 @@ class LLMPrompter:
         return result, records
 
     @staticmethod
-    def _send_request(api_url, api_key, request_args: dict, max_attempts: int, json_schema, response_model=None, interactions=None):
+    def _send_request(api_url, api_key, request_args: dict, max_attempts: int,
+                      json_schema, response_model=None,
+                      output_tokens_multiplier: float = _DEFAULT_OUTPUT_TOKENS_MULTIPLIER,
+                      interactions=None):
         """Request and validate an LLM response with bounded retries.
 
         Args:
@@ -146,12 +161,13 @@ class LLMPrompter:
             max_attempts: Maximum number of request attempts.
             json_schema: Output schema used when no response model is supplied; may be None.
             response_model: Optional Pydantic response class; None returns decoded JSON.
+            output_tokens_multiplier: Factor for the next allowance after explicit token exhaustion.
             interactions: Optional list receiving rendered text and raw output for each attempt.
 
         Returns:
             A decoded and optionally validated response, or None if no attempt
-            succeeds. Only completed output is parsed. Exhausting the output
-            allowance ends the request immediately.
+            succeeds. Only completed output is parsed. Confirmed token exhaustion
+            increases the allowance for remaining attempts of this request.
         """
         logger.debug("Starting structured LLM request; maximum attempts=%d", max_attempts)
         client = OpenAI(base_url=api_url, api_key=api_key)
@@ -200,11 +216,15 @@ class LLMPrompter:
 
             if status == "incomplete":
                 if reason == "max_output_tokens":
-                    logger.error("LLM attempt %d/%d reached MAX_OUTPUT_TOKENS=%s before completing JSON; "
-                                 "increase MAX_OUTPUT_TOKENS. "
-                                 "The output allowance includes reasoning tokens. No identical retry will help.",
-                                 attempt + 1, max_attempts, request_args.get("max_output_tokens", "unknown"))
-                    return None
+                    current_allowance = request_args["max_output_tokens"]
+                    logger.warning("LLM attempt %d/%d exhausted its allowance of %d output tokens "
+                                   "(including reasoning tokens)", attempt + 1, max_attempts, current_allowance)
+                    if attempt + 1 < max_attempts:
+                        next_allowance = ceil(current_allowance * output_tokens_multiplier)
+                        logger.info("Increasing LLM output-token allowance from %d to %d for attempt %d/%d",
+                                    current_allowance, next_allowance, attempt + 2, max_attempts)
+                        request_args = {**request_args, "max_output_tokens": next_allowance}
+                    continue
                 logger.warning("LLM attempt %d/%d returned an incomplete response",
                                attempt + 1, max_attempts)
                 continue
@@ -364,7 +384,10 @@ class LLMBasedEngine(BaseEngine):
             max_output_tokens=self.max_output_tokens,
             prompt_template_system=self.prompt_template_system,
             prompt_template_user=self.prompt_template_user,
-            json_schema=self.json_schema
+            json_schema=self.json_schema,
+            max_attempts=self.config.getint("max_attempts", _DEFAULT_MAX_ATTEMPTS),
+            output_tokens_multiplier=self.config.getfloat(
+                "output_tokens_multiplier", _DEFAULT_OUTPUT_TOKENS_MULTIPLIER),
         )
 
     def load_prompt_template(self):

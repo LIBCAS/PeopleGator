@@ -18,14 +18,19 @@ MODEL_NAME = your-model
 PROMPT_TEMPLATE_PATH = ./prompts/text_entity_detection.json
 REASONING_EFFORT = low
 MAX_OUTPUT_TOKENS = 2000
+MAX_ATTEMPTS = 5
+OUTPUT_TOKENS_MULTIPLIER = 1.5
 CHUNKING_METHOD = LINES
 CHUNKING_MAX_CHARS = 4000
 CHUNKING_OVERLAP_CHARS = 400
 MENTION_MATCH_SCORE_CUTOFF = 80
 ```
 
-This example sets `MAX_OUTPUT_TOKENS` to `2000`. It defaults to `1000`.
-The default `REASONING_EFFORT` is `low`, with three request attempts.
+This example starts each chunk request at `2000` output tokens. The default
+initial allowance is `1000`, and `REASONING_EFFORT` defaults to `low`. The
+prompter allows five attempts by default and multiplies the current allowance by
+`1.5` after explicit output-token exhaustion if another attempt remains. See
+[shared retry behavior](../PROCESSING.md#llm-response-and-failure-handling).
 The engine passes only `CHUNKING_*` options to the
 [chunker factory](../PROCESSING.md#reusable-text-chunking), stripping the prefix.
 Omitted options retain the factory defaults. Unknown chunking keys raise an

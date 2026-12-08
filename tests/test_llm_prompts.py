@@ -4,6 +4,7 @@ import builtins
 from configparser import ConfigParser
 import json
 from pathlib import Path
+from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
 import pytest
@@ -132,6 +133,28 @@ def test_valid_prompt_uses_text_and_preserves_shared_configuration(method, conte
     assert any('Unicode OCR 😀' in message['content'][0]['text'] for message in request['input'])
     assert all(message['content'][0]['text'].strip() for message in request['input'])
     client.assert_not_called()
+
+
+@pytest.mark.parametrize('method', ENGINE_METHODS)
+@pytest.mark.parametrize('settings, allowances', [
+    ({}, [1000, 1500, 2250, 3375, 5063]),
+    ({'MAX_OUTPUT_TOKENS': '1001', 'MAX_ATTEMPTS': '3', 'OUTPUT_TOKENS_MULTIPLIER': '1.25'},
+     [1001, 1252, 1565]),
+])
+def test_engine_factory_passes_shared_retry_configuration(method, settings, allowances, tmp_path, monkeypatch):
+    from people_gator.core.document_parser import engine_factory
+    from people_gator.engines import llm
+
+    (tmp_path / 'prompt.json').write_text('{"user": "{{ text }}"}', encoding='utf-8')
+    config = ConfigParser()
+    config.read_dict({'ENGINE_1': {'METHOD': method, 'PROMPT_TEMPLATE_PATH': 'prompt.json', **settings}})
+    create = Mock(return_value=responses_result(
+        status='incomplete', incomplete_details=NS(reason='max_output_tokens')))
+    monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
+
+    engine = engine_factory(config['ENGINE_1'], config_path=str(tmp_path), device='cpu')
+    assert engine.llm_prompter.process({'text': 'sample'}) is None
+    assert [call.kwargs['max_output_tokens'] for call in create.call_args_list] == allowances
 
 
 def test_all_inheritors_use_shared_validation():

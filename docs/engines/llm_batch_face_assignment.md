@@ -19,7 +19,9 @@ batch execution mode.
 | `prompt_template_path` | True | — | JSON file defining the system/user Jinja2 prompt templates. |
 | `json_schema_path` | False | `None` | Optional JSON response schema. |
 | `reasoning_effort` | False | `low` | Reasoning effort requested from the model. |
-| `max_output_tokens` | False | `1000` | Maximum response token count. |
+| `max_output_tokens` | False | `1000` | Initial output-token allowance per request. |
+| `max_attempts` | False | `5` | Total prompter attempts per request. |
+| `output_tokens_multiplier` | False | `1.5` | Allowance multiplier after explicit output-token exhaustion. |
 | `max_people` | False | `3` | Maximum number of faces per source region to assign. |
 | `processing_mode` | False | `sequential` | `sequential`, `page_parallel`, or `document_parallel` request execution. |
 | `vertical_offset` | False | `0` | Vertical context margin in multiples of median OCR line height. |
