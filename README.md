@@ -5,9 +5,9 @@ PeopleGator is a **Python document-processing tool** for detecting faces on scan
 ## Key features
 
 - **Face detection:** detect faces in graphical regions of digitized pages using a configurable YOLO model, recording face coordinates, confidence and facial landmarks.
-- **Face embeddings:** optionally compute normalized 512-dimensional vectors for existing faces, retain them in processing checkpoints, and export them as JSON or JSON Lines. See [engine configuration](docs/PROCESSING.md#face_embedding) and [file output](docs/OUTPUT_FORMATS.md#face-embeddings).
+- **Face embeddings:** optionally compute normalized 512-dimensional vectors for existing faces, retain them in processing checkpoints, and export them as JSON or JSON Lines. See [engine configuration](docs/engines/face_embedding.md#configuration) and [file output](docs/OUTPUT_FORMATS.md#face-embeddings).
 - **Person identification:** use page imagery, nearby OCR text and available captions to propose person names with single-face or batch LLM processing.
-- **Text entity detection and clustering:** extract source-mapped OCR mentions and group them across a document using LLM-assisted detection and disambiguation before app linking. See [configuration and contracts](docs/PROCESSING.md#document-text-entity-clustering-text_entity_clustering).
+- **Text entity detection and clustering:** extract source-mapped OCR mentions and group them across a document using LLM-assisted detection and disambiguation before app linking. See the specifications for [detection](docs/engines/text_entity_detection.md) and [clustering](docs/engines/text_entity_clustering.md).
 - **Entity matching:** resolve proposed names against person records through the PeopleGatorApp API and associate detected faces with identities.
 - **Document annotation:** enrich ALTO XML or PAGE XML with face regions, identity references and processing metadata, and optionally generate annotated page previews.
 - **Database integration:** import face records from PeopleGatorApp and export document/page/face data and linked text mentions through its HTTP API.
@@ -146,5 +146,5 @@ python -m user_scripts.detect_text_entities --config ./config.ini --input-alto-p
 
 Use `--input-xml-path` for PAGE XML and `--output-path ./output/entities.json`
 to save UTF-8 JSON grouped by source page (including pages with no mentions), containing exact OCR mentions and source spans. See the
-[diagnostic CLI contract](docs/PROCESSING.md#standalone-text-detection-inspection-cli)
+[diagnostic CLI contract](docs/engines/text_entity_detection.md#standalone-text-detection-inspection-cli)
 for configuration, output fields and failure behavior.

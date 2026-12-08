@@ -63,7 +63,7 @@ flowchart TD
     SAVE --> XML
 ```
 
-The available engines perform text entity detection and clustering, face detection, face embedding computation, LLM-assisted naming, and entity matching. See [Processing](PROCESSING.md).
+The available engines perform text entity detection and clustering, face detection, face embedding computation, LLM-assisted naming, and entity matching. See the [engine specifications](PROCESSING.md#current-engines).
 
 ### Processing implementation principles
 
@@ -175,4 +175,4 @@ use request-local identifiers for correlation.
 - [PeopleGatorApp](https://github.com/DCGM/PeopleGatorApp) provides the person/face database API and the interface for reviewing and correcting assigned identities.
 - The configured YOLO and LLM engines supply detection and contextual identification.
 
-The pipeline links source-mapped text mentions and document-level clusters with faces and person identities. Engine ordering, candidate selection, prompt inputs, validation and standalone detection are described in [Processing](PROCESSING.md); ALTO/PAGE, in-memory and app persistence boundaries are described in [Output formats](OUTPUT_FORMATS.md). Optional [checkpoints](CHECKPOINTS.md) preserve post-engine document state. PAGE persists text occurrences and their page identities. Checkpoints also preserve cluster membership.
+The pipeline links source-mapped text mentions and document-level clusters with faces and person identities. See the [processing overview](PROCESSING.md) for orchestration, the [engine specifications](PROCESSING.md#current-engines) for engine options and contracts, and [Output formats](OUTPUT_FORMATS.md) for ALTO/PAGE, in-memory and app persistence boundaries. Optional [checkpoints](CHECKPOINTS.md) preserve post-engine document state. PAGE persists text occurrences and their page identities. Checkpoints also preserve cluster membership.

@@ -398,7 +398,7 @@ the chosen name and optional descriptions. Newly resolved clusters have a null
 app ID. Clustering leaves each member's page wrapper and person identity
 untouched. Cluster membership is an in-memory and checkpoint contract. Member occurrences can later be written to PAGE XML or sent
 through app export below. See
-[clustering configuration and safety](PROCESSING.md#document-text-entity-clustering-text_entity_clustering).
+[clustering configuration and safety](engines/text_entity_clustering.md).
 
 
 ## In-memory linked text and face identities
@@ -434,7 +434,7 @@ but is not part of either XML format or the app persistence contract. Reconstruc
 a document from XML loses these receipts. Optional [processing checkpoints](CHECKPOINTS.md)
 preserve the receipts present after each completed engine. Resuming an older
 snapshot can repeat later writes. Reconcile the app after an uncertain write. See
-[linking/retry rules](PROCESSING.md#propagation-protected-links-and-retry-limits).
+[linking/retry rules](engines/entity_matching.md#propagation-protected-links-and-retry-limits).
 
 
 The existing face ALTO writer assumes a default ALTO namespace on its enclosing
