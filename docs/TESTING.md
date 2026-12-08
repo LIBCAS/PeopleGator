@@ -62,7 +62,7 @@ python -m pytest -q tests/test_text_chunking.py
 5. Remove or replace tests of superseded implementation details and requester-approved contract changes; distinguish approved changes from behavior preservation. Do not weaken meaningful coverage just to pass tests.
 6. Keep tests focused and readable. Avoid duplicating equivalent fixtures or building helpers used only to hide straightforward setup. Run the affected modules and the applicable complete suite as described above, and report **actual** results and any unverified criteria.
 
-See [Output formats](OUTPUT_FORMATS.md) for ALTO/PAGE examples and [Processing](PROCESSING.md) for engine contracts.
+See [Output formats](OUTPUT_FORMATS.md) for ALTO/PAGE examples and the [engine specifications](PROCESSING.md#current-engines) for engine contracts.
 
 ## Logging and inline documentation
 

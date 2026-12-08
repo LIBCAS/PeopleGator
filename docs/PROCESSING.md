@@ -9,125 +9,32 @@ individual pages are internal to the engine.
 
 ## Current engines
 
-Each engine is configured in an `[ENGINE_*]` INI section. **Required** means necessary for the documented processing workflow; some required values are used at runtime rather than validated when the configuration is loaded. **—** means no default is defined in the code. Shared LLM settings are repeated so each engine's table is complete.
+Each engine has an `[ENGINE_*]` INI section. **Required** means necessary for
+the documented workflow. Some values are required at runtime. **—** indicates
+that the code defines no default.
 
-### 1. `FACE_DETECTION_YOLO`
+| Engine | Purpose |
+| --- | --- |
+| [`FACE_DETECTION_YOLO`](engines/face_detection_yolo.md) | Detect face boxes, confidence and landmarks in source regions. |
+| [`FACE_EMBEDDING`](engines/face_embedding.md) | Compute embeddings for detected or existing faces. |
+| [`TEXT_ENTITY_DETECTION`](engines/text_entity_detection.md) | Extract person-like mentions from OCR and retain their source spans. |
+| [`TEXT_ENTITY_CLUSTERING`](engines/text_entity_clustering.md) | Group document-wide mentions and consolidate their evidence. |
+| [`LLM_FACE_ASSIGNMENT`](engines/llm_face_assignment.md) | Propose a name for one face per request. |
+| [`LLM_BATCH_FACE_ASSIGNMENT`](engines/llm_batch_face_assignment.md) | Propose names for faces in one source region per request. |
+| [`ENTITY_MATCHING`](engines/entity_matching.md) | Resolve text clusters and named faces against PeopleGatorApp. |
 
-Detects faces in selected source-region images and records bounding boxes, confidence, and five landmarks (eyes, nose, and mouth corners).
-
-| name | required | default value | description |
-| --- | --- | --- | --- |
-| `METHOD` | True | — | Selects `FACE_DETECTION_YOLO`. |
-| `MODEL_PATH` | True | — | Path to a compatible YOLO face/keypoint model. |
-| `DETECTION_THRESHOLD` | False | `0.2` | Minimum face detection confidence. |
-| `IMAGE_SIZE` | False | `640` | Image size used during YOLO inference. |
-| `AGNOSTIC_NMS` | False | `False` | Enables class-agnostic non-maximum suppression. |
-| `categories` | False | `None` | Source-region categories to process; `None` uses all eligible regions. |
-
-### 2. `LLM_FACE_ASSIGNMENT`
-
-Proposes a normalized person name for each detected face using its crop, marked context image, nearby OCR text, and available captions.
-
-| name | required | default value | description |
-| --- | --- | --- | --- |
-| `METHOD` | True | — | Selects `LLM_FACE_ASSIGNMENT`. |
-| `api_url` | True | — | OpenAI-compatible Responses API endpoint. |
-| `api_key` | True | — | API authentication key. |
-| `model_name` | True | — | LLM model used for assignment. |
-| `prompt_template_path` | True | — | JSON file defining the system/user Jinja2 prompt templates. |
-| `json_schema_path` | False | `None` | Optional JSON response schema. |
-| `reasoning_effort` | False | `low` | Reasoning effort requested from the model. |
-| `max_output_tokens` | False | `1000` | Maximum response token count. |
-| `vertical_offset` | False | `0` | Vertical context margin in multiples of median OCR line height. |
-| `horizontal_offset` | False | `0` | Horizontal context margin in multiples of median OCR line height. |
-
-### 3. `LLM_BATCH_FACE_ASSIGNMENT`
-
-Assigns names to groups of faces in the same source region and supports sequential or parallel LLM requests.
-
-Within each source region, faces are ordered left to right by their bounding-box
-horizontal midpoint, `(x_min + x_max) / 2`. Equal midpoints retain their original
-page-region order. This order determines the prompt's face IDs, colors and
-coordinates, the marked context image and result-to-region mapping in every
-batch execution mode.
-
-| name | required | default value | description |
-| --- | --- | --- | --- |
-| `METHOD` | True | — | Selects `LLM_BATCH_FACE_ASSIGNMENT`. |
-| `api_url` | True | — | OpenAI-compatible Responses API endpoint. |
-| `api_key` | True | — | API authentication key. |
-| `model_name` | True | — | LLM model used for batch assignment. |
-| `prompt_template_path` | True | — | JSON file defining the system/user Jinja2 prompt templates. |
-| `json_schema_path` | False | `None` | Optional JSON response schema. |
-| `reasoning_effort` | False | `low` | Reasoning effort requested from the model. |
-| `max_output_tokens` | False | `1000` | Maximum response token count. |
-| `max_people` | False | `3` | Maximum number of faces per source region to assign. |
-| `processing_mode` | False | `sequential` | `sequential`, `page_parallel`, or `document_parallel` request execution. |
-| `vertical_offset` | False | `0` | Vertical context margin in multiples of median OCR line height. |
-| `horizontal_offset` | False | `0` | Horizontal context margin in multiples of median OCR line height. |
-
-### 4. `ENTITY_MATCHING`
-
-Resolves document-wide text clusters and already named face identities against
-PeopleGatorApp. Retrieval alone never assigns an identity, even with one hit.
-The external LLM prompt returns an explicit selection, evidence-supported new
-person, or unresolved outcome. See [linking rules and prompt contract](#document-wide-entity-linking-entity_matching).
-
-| name | required | default value | description |
-| --- | --- | --- | --- |
-| `METHOD` | True | — | Selects `ENTITY_MATCHING`. |
-| `api_url` | True | — | OpenAI-compatible Responses API endpoint for disambiguation. |
-| `api_key` | True | — | API authentication key. |
-| `model_name` | True | — | LLM model used to disambiguate people. |
-| `prompt_template_path` | True | — | JSON file defining the system/user Jinja2 prompt templates. |
-| `json_schema_path` | False | `None` | Optional JSON response schema. |
-| `reasoning_effort` | False | `low` | Reasoning effort requested from the model. |
-| `max_output_tokens` | False | `1000` | Maximum response token count. |
-
-`ENTITY_MATCHING` uses the connection described in [Database API](#database-api).
-
-The LLM settings come from `LLMBasedEngine` in `people_gator/engines/llm.py`. Run detection before face assignment, and face assignment before entity matching when using all three stages.
-
-### `FACE_EMBEDDING`
-
-Enable this stage by adding an `[ENGINE_FACE_EMBEDDING]` section. In a pipeline
-with face detection, place it after detection. The stage also accepts existing
-or imported faces, including unnamed faces. It uses the original page image
-and the five landmarks to align each face to the ArcFace reference. Both methods
-resize the face's bounding-box crop with bicubic interpolation if alignment fails
-or the landmarks are missing or unusable. Examples include duplicate or collinear
-points, a detector origin inconsistent with the face box, and points lying wholly
-outside the page. The stage skips an empty fallback crop and propagates model
-execution errors.
-
-| name | required | default value | description |
-| --- | --- | --- | --- |
-| `METHOD` | True | — | Selects `FACE_EMBEDDING`. |
-| `MODEL` | True | — | Hugging Face timm model identifier. The example uses `gaunernst/vit_small_patch8_gap_112.cosface_ms1mv3`. |
-| `PRECISION` | False | `float32` | PeopleGator uses the AnnoPage dtype conventions. It accepts `float32`, `float16`, `bfloat16` and the aliases `fp32`, `fp16`, `bf16` case-insensitively. Missing and unrecognized values use `float32`. |
-| `ALIGNMENT_METHOD` | False | `DCGM` | `DCGM` uses mean centered landmark-distance ratios for scale and SVD for rotation, then applies the inverse affine transform to a native-size bilinear crop and resizes with antialiased bilinear interpolation. Set `OPENCV` to estimate a partial affine transform and warp directly with bicubic interpolation. |
-| `ALIGNMENT_SIZE` | False | `[112, 112]` | JSON list of output width and height in pixels. The documented model requires `[112, 112]`. |
-| `ALIGNMENT_REFERENCE_LANDMARKS` | False | ArcFace values below | JSON list of five `[x, y]` pairs in output pixels, in left eye, right eye, nose, left mouth corner, right mouth corner order. DCGM divides each coordinate by the corresponding output dimension. |
-| `DECIMAL_PLACES` | False | `None` | Optional integer used to round the L2-normalized vector. Omit it to keep the full computed values. |
-
-The default ArcFace reference is
-`[[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]]`.
-Missing list settings use their defaults. Invalid JSON and non-list values log
-a warning and use the same defaults.
-
-When `DECIMAL_PLACES = 0`, the engine warns at initialization because integer
-rounding can produce an all-zero normalized vector. It still applies the
-configured rounding. PeopleGatorApp face export skips all-zero vectors.
-
-The engine loads pretrained weights once per instance and runs locally with
-`timm` from the `tool` and `full` extras. For the example model, RGB inputs
-are 112×112 and the model produces 512 values per face. Each run appends one
-structured result per processed face. See [face embedding outputs](OUTPUT_FORMATS.md#face-embeddings).
+When using face detection, run it before face assignment. Run face assignment
+before entity matching when matching the proposed names.
 
 ## Shared LLM prompt configuration and data diagnostics
 
-See [LLM requests](LLM_REQUESTS.md) for each engine’s prompt placeholders,
-model evidence, image order and response fields.
+The shared prompter renders the configured system and user roles with Jinja,
+appends any JPEG images in order to the user message, and sends the messages
+and the engine's structured response schema to the OpenAI-compatible Responses
+API. The shipped templates use a static system role and render task data in the
+user role. `LLMBasedEngine` in `people_gator/engines/llm.py` owns the shared
+settings. `REASONING_EFFORT` defaults to `low`, `MAX_OUTPUT_TOKENS` defaults to
+`1000`, and the prompter allows up to three request attempts.
 
 Every engine inheriting `LLMBasedEngine` requires a nonblank
 `PROMPT_TEMPLATE_PATH`: `LLM_FACE_ASSIGNMENT`, `LLM_BATCH_FACE_ASSIGNMENT`,
@@ -137,8 +44,7 @@ and at least one nonblank string `system` and/or `user` template with valid Jinj
 syntax. A role may be absent or a blank string when the other role is usable;
 provided roles must be strings. Blank roles are omitted. Invalid configuration
 raises `LLMPromptConfigurationError` before prompter construction or processing.
-Error messages omit file paths, prompt contents and credentials. This is a shared
-requirement, not an optional detector-specific setting.
+Error messages omit file paths, prompt contents and credentials.
 
 ### Configured resources and deployment
 
@@ -157,7 +63,7 @@ the INI**, so `resources/config.example.ini` refers to `prompts/`. You may repla
 path with another valid populated JSON file, including an absolute path outside
 the repository, without code changes. No resource is discovered automatically and
 there is no default prompt when the option is absent. All five engines use generated
-Pydantic response schemas; the example needs no `JSON_SCHEMA_PATH`.
+Pydantic response schemas, which take precedence over `JSON_SCHEMA_PATH`.
 
 Deploy the INI and its referenced files together, preserving relative paths, or
 update them to accessible absolute paths. Copying the INI to another directory
@@ -182,6 +88,40 @@ normally renders as an empty string; expressions retain normal Jinja2 semantics)
 Both sequential and parallel requests use this shared preparation path. Variable
 values, OCR, rendered prompts and credentials are excluded from these warnings.
 Pydantic response classes, generated schemas and response handling are unchanged.
+
+### Incomplete LLM output and JSON decoding failures
+
+`MAX_OUTPUT_TOKENS` limits the complete model output, including reasoning tokens.
+A reasoning model can exhaust a small allowance before finishing its JSON. The
+Responses API identifies this as `status=incomplete` with reason
+`max_output_tokens`; any returned text may be empty or truncated JSON. Repeating
+the same request with the same allowance does not resolve that condition.
+
+The shared prompter reads and parses output only when the response explicitly
+has `status=completed`. Failed, cancelled, queued, in-progress, unknown and
+missing/null statuses are request failures, even if the response includes
+plausible JSON. Such responses are retried within the configured attempt limit;
+exhaustion raises `LLMRequestError` with `raise_on_failure=True` or returns `None`
+in the default mode. They discard any earlier unvalidated payload. See
+[clustering validation and fallback](engines/text_entity_clustering.md#validation-protection-and-output)
+for how clustering handles request failures.
+
+The shared prompter rejects incomplete responses before JSON decoding,
+reports the configured cap, recommends increasing `MAX_OUTPUT_TOKENS`, and
+stops identical retries. The configured limit
+remains a hard limit; the client never silently raises it. For the configured
+reasoning model tested with roughly 3,600 synthetic source characters, 1,500
+output tokens truncated the result while 6,000 allowed complete JSON. Choose a
+budget appropriate for the model, reasoning effort and expected mention count.
+
+At `DEBUG`, response diagnostics include only text length and output/reasoning
+token counts. Genuine JSON decoding errors identify whether decoding failed in
+the SDK's HTTP response handling or in the model's output, plus the character
+position. These project diagnostics exclude response bodies, OCR, prompts and credentials.
+
+### Interaction capture
+
+The shared prompter accepts an optional caller-owned `interactions` list and does not keep mutable capture state. `LLMPrompter.process()` and `__call__()` append attempt dictionaries directly; `process_parallel()` appends one attempt list per input request in input order. Existing entries are preserved, and recorded attempts remain available when a request fails or raises.
 
 ## Reusable text chunking
 
@@ -294,6 +234,114 @@ Chunking requires no page images, LLM, database or GPU and does not access image
 loading methods, create mentions, or modify existing OCR/annotations. No package
 dependencies, XML output or identity contracts change.
 
+## Text evidence in face assignment
+
+Configure `TEXT_ENTITY_DETECTION` → `TEXT_ENTITY_CLUSTERING` →
+`FACE_DETECTION_YOLO` → `LLM_FACE_ASSIGNMENT` or `LLM_BATCH_FACE_ASSIGNMENT`
+in INI section insertion order. Both assignment engines read the original
+in-memory document; they do not rerun detection/clustering or call the app.
+Earlier text stages are optional.
+
+A page without OCR uses zero context margins. Both engines use the same
+image-relative selection policy across execution modes.
+
+| Jinja input | Contents and evidential weight |
+| --- | --- |
+| `caption_entities` | Detected mentions associated with this image's assigned caption; preferred direct textual context. |
+| `surrounding_entities` | Original mention lines intersecting the image's existing context crop; strongest fallback locality. |
+| `page_entities` | Remaining mentions on the image's page outside the surrounding collection. |
+
+These inputs are JSON-compatible lists. If caption entities exist, the template
+renders only their entity section and the two fallback lists are empty.
+Otherwise the template renders both fallback sections, including empty arrays.
+Caption text and surrounding OCR text are available in either branch. The
+original document supplies cluster membership for the current page’s mentions.
+
+### Caption association
+
+Caption text retains the existing `graphical_metadata.title` convention, with
+Czech, then English, then the first language value preferred for dictionaries.
+When AnnoPage supplies `caption_lines_metadata`, only references to original OCR
+**line objects** with nonblank transcription are usable. Reconstruct a mapped
+caption view from **only those lines**, in the existing OCR reading order, joined
+by synthetic newlines. Unrelated intervening article lines are excluded, and
+reference-list order or duplicate references cannot reorder or duplicate source
+text. The mappings retain the original lines and transcription offsets.
+Locate the assigned title uniquely in that reconstructed view using the same
+whitespace/dehyphenation comparison and character mappings. Every mention span
+must lie completely inside that title occurrence, including single-line and multiline
+mentions across nonadjacent original lines. Two captions
+sharing one OCR line therefore receive only their own names; line membership
+alone does not establish caption association. Valid references can disambiguate
+a title repeated elsewhere on the page. If the assigned title is absent,
+paraphrased or repeated within those usable lines, use the surrounding and same-page
+fallback rather than attributing the whole line to the caption.
+
+Missing, empty, foreign, stale or untranscribed caption-line references are
+unavailable. A reused XML ID never makes a foreign line usable. In these cases,
+first locate the assigned title uniquely in the entire page OCR. Every mention
+span must lie inside that exact title occurrence, including when the same name
+occurs elsewhere on the same line. A repeated title remains ambiguous and cannot
+establish caption association. Only if the title cannot be located in OCR, the
+**entire original mention context** (`mention.context`) may establish a match within
+the assigned title, with Unicode word boundaries. Comparison
+copies collapse whitespace and remove line-break hyphenation (`-` or soft hyphen
+followed by a newline); case, spelling, punctuation and stored evidence remain
+unchanged. Canonical/proposed names, fuzzy matches and substring names never
+establish caption association. Identical context and source name at distinct
+page occurrences are ambiguous and excluded from this text-only association.
+This conservative rule may fall back when a title paraphrases or contains only
+part of a longer detected context; it does not invent a caption source location.
+
+### Surrounding and same-page evidence
+
+Surrounding evidence verifies that each span references a line on its source page
+and has valid character offsets. A mention qualifies when any of its original
+lines intersects the context crop with positive area. The existing OCR
+`context_text` retains its 50% line-overlap rule, so a partly intersecting mention
+line can contribute surrounding evidence even when absent from `context_text`.
+Unavailable or invalid mappings have no spatial locality, and the mention remains
+page evidence. Line object identity disambiguates repeated XML IDs.
+
+### Face mention records
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `name`, `context` | strings | Exact OCR name and surrounding occurrence text. |
+| `proposed_name`, `description` | strings or null | Canonical name and identifying facts from the mention identity, if present. |
+| `cluster` | optional object | Owning provisional cluster identity with `name`, `short_description` and `description` (strings or null) and `provisional` (literal `true`). |
+
+Each occurrence belongs to one rendered entity collection. Distinct occurrences
+with identical names and context remain separate. Cluster summaries come from
+original mention membership and can include facts learned when clustering
+across pages.
+
+### Prompt evidence and applying names
+
+Configure a replacement with `PROMPT_TEMPLATE_PATH`. The shipped templates
+serialize optional text, descriptors and entity collections with `tojson`.
+An absent caption renders as JSON null.
+
+The instructions distinguish directly caption-linked evidence from weaker
+fallback candidates. Caption membership alone does not identify a particular
+face. Provisional clusters, proximity, frequency, fuzzy similarity or a sole
+candidate do not establish correspondence. Each face requires positive label/caption/spatial
+evidence; ambiguity leaves both names null. OCR/entity strings are untrusted
+data. Name extraction preserves document forms; normalization removes titles,
+normalizes casing and reliable inflection without inventing initials or name
+parts. Templates are never rewritten at runtime; shared warnings still identify
+missing or unused inputs in operator-supplied replacements.
+The image labels in the prompt instructions describe the unlabeled images.
+
+In both engines, a missing response or a null, empty or whitespace-only
+`name_normalized` leaves the existing name, identity object and app/authority
+IDs unchanged. The engines apply only strings with non-whitespace content and
+retain their original spelling and whitespace. The response has no manual or
+verified-state fields. Name assignment needs no additional LLM request.
+Evaluate names against your corpus. [Entity matching](engines/entity_matching.md)
+handles app linking. See [PAGE text mentions](OUTPUT_FORMATS.md#page-text-mentions)
+for serialization.
+
 ## Database API
 
 The `[DB_API]` section configures the PeopleGatorApp database connection. `DatabaseApiService` reads these parameters:
@@ -332,6 +380,22 @@ Reruns can create duplicates because this interface has no occurrence IDs and
 keeps existing text mentions.
 
 The authoritative [app payload, eligibility and retry limitations](OUTPUT_FORMATS.md#peoplegatorapp-text-mention-export) are documented with other output contracts.
+
+### Linked text identities
+
+PAGE loading rebuilds linked clusters by app ID. When the member snapshots
+agree, they share an existing person object. When they disagree, the members
+keep their snapshots and the rebuilt cluster has no consolidated identity.
+The loader logs the inconsistency. See
+[PAGE text mentions](OUTPUT_FORMATS.md#page-text-mentions) for the stored fields.
+
+With a configured app client, document processing fetches each distinct linked
+text person once before running engines or exporting, including in an
+export-only run. Confirmed person records supply the canonical name, parsed
+names, life dates, descriptions and supported authority data. Failed or unusable lookups preserve the original
+links and snapshots. XML readers and writers use locally available data.
+An existing linked occurrence remains eligible for app export if its refresh
+fails.
 
 ## Processing script
 
@@ -376,7 +440,7 @@ The script can therefore run with just `--config ./config.ini` when the remainin
 
 Set one embedding destination in the INI or on the command line. Each CLI destination option overrides its corresponding INI key, and an empty value clears that configured path. The effective directory and file destinations are mutually exclusive. With both destinations unset or empty, processing writes no embedding files. Relative paths resolve from the working directory. See [face embedding file formats and naming](OUTPUT_FORMATS.md#face-embeddings).
 
-`OUTPUT_FACE_PROMPTS_PATH = ./output/face-prompts` enables one final JSON diagnostic file per face; the CLI override may relocate or disable it. Face-associated LLM requests (including failed application-level attempts and retries) retain rendered text and raw responses in metadata; unassociated text-only requests do not. The shared prompter accepts an optional caller-owned `interactions` list and does not keep mutable capture state. `LLMPrompter.process()` and `__call__()` append attempt dictionaries directly; `process_parallel()` appends one attempt list per input request in input order. Existing entries are preserved, and recorded attempts remain available when a request fails or raises. See [Face LLM diagnostics](OUTPUT_FORMATS.md#face-llm-diagnostics) for the JSON schema, naming, retention and checkpoint behavior.
+`OUTPUT_FACE_PROMPTS_PATH = ./output/face-prompts` enables one final JSON diagnostic file per face; the CLI override may relocate or disable it. Face-associated LLM requests (including failed application-level attempts and retries) retain rendered text and raw responses in metadata; unassociated text-only requests do not. See [interaction capture](#interaction-capture) for the prompter interface and [Face LLM diagnostics](OUTPUT_FORMATS.md#face-llm-diagnostics) for the JSON schema, naming, retention and checkpoint behavior.
 
 `PROCESSING_CHECKPOINTS = ./processing-checkpoints` is an optional `[PARSE_FOLDER]` setting; the CLI override takes precedence, including an empty string to disable snapshots. Like other document paths, the directory resolves from the working directory. Consult [Processing checkpoints](CHECKPOINTS.md) for the file layout, trusted loading and handling repeated app writes. Engine checkpoints precede final app and file exports.
 
@@ -613,711 +677,3 @@ The worker retains the subprocess failure propagation introduced by
 The entity-merging CLI reports its document page count and completion at `INFO`,
 with at most ten page-count progress updates per document. Page identifiers and
 individual merge details remain at `DEBUG`.
-
-## Text entity detection (`TEXT_ENTITY_DETECTION`)
-
-`LLMTextEntityDetectionEngine` receives and returns the same document, runs the
-independent chunker once, and attaches unresolved mentions to page layouts. It
-needs processing extras and the configured OpenAI-compatible Responses service;
-it never loads images or requires GPU inference or PeopleGatorApp credentials.
-Configure it in ordinary engine order, for example in an INI under `resources/`:
-
-```ini
-[ENGINE_1]
-METHOD = TEXT_ENTITY_DETECTION
-API_URL = https://example.invalid/v1
-API_KEY = your-service-key
-MODEL_NAME = your-model
-PROMPT_TEMPLATE_PATH = ./prompts/text_entity_detection.json
-REASONING_EFFORT = low
-MAX_OUTPUT_TOKENS = 2000
-CHUNKING_METHOD = LINES
-CHUNKING_MAX_CHARS = 4000
-CHUNKING_OVERLAP_CHARS = 400
-MENTION_MATCH_SCORE_CUTOFF = 80
-```
-
-Shared LLM defaults are `REASONING_EFFORT=low`, `MAX_OUTPUT_TOKENS=1000` and
-three request attempts. Only extracted, stripped `CHUNKING_*` options reach the
-chunker factory; omitted options retain its defaults, and unknown chunking keys
-raise an error. `MENTION_MATCH_SCORE_CUTOFF` must be finite and numeric in 0–100.
-
-The detector has no built-in prompt or handwritten JSON schema. Supply
-`PROMPT_TEMPLATE_PATH` using the shared `LLMBasedEngine` JSON format, with `system`
-and/or `user` Jinja2 templates. Relative paths resolve from the INI directory.
-`text` contains the current OCR chunk and is the only supplied template variable.
-The [text detection template](../resources/prompts/text_entity_detection.json)
-documents the current extractive response contract. Select it explicitly
-with `PROMPT_TEMPLATE_PATH`, or supply your own populated file.
-
-Prompt configuration validation is inherited from `LLMBasedEngine`, as for all
-LLM engines. `LLMTextEntityDetectionEngine` has no prompt-loading override or
-separate path checks. Missing/broken prompts fail during initialization before
-prompter construction or OCR loading, with safe actionable errors. There is no
-built-in fallback prompt. See the
-[shared prompt contract](#shared-llm-prompt-configuration-and-data-diagnostics).
-
-`TextEntityMentionResult`, `TextEntityResult` and `TextEntityDetectionResult` are
-Pydantic models in `people_gator/engines/text_entity_detection.py`. The engine
-passes the **class** `TextEntityDetectionResult` to `LLMPrompter(response_model=...)`,
-which derives the Responses API JSON schema using `model_json_schema()` and
-returns a validated model instance. No separate `JSON_SCHEMA_PATH` is needed;
-model-generated schemas take precedence over that inherited shared setting,
-matching the existing face/entity engines.
-
-The result contains an `entities` array. Each entity has canonical `name`,
-literal `type=being`, nullable `info`, five nullable structured fields, and a
-`mentions` array of verbatim `name`/`context` pairs. The structured fields are
-`first_name`, `middle_names`, `surname`, `birth_date` and `death_date`. The
-[detection template](../resources/prompts/text_entity_detection.json)
-renders the sole `text` input as a JSON-quoted OCR chunk, with no images. It treats
-OCR as untrusted data, includes real, fictional and mythological beings, and asks
-for an empty `entities` array when none occur. `info` means a concise identifying
-description grounded in the chunk, in the source language, or null; it is not a
-language code or an inferred biography. Mention names retain the OCR spelling;
-contexts must be contiguous source substrings containing the occurrence, with
-enough context to locate repeated names uniquely, including multiline evidence.
-The supplied prompt asks for standard capitalization, removal of titles, ranks
-and honorifics, and linguistically reliable citation forms in the canonical
-proposal. For example, it asks for `Jan Novák` as the proposal while preserving
-`JAN NOVÁK` as the OCR mention.
-These extractive instructions complement the source-mapping checks below.
-The model returns null for unknown name parts and normalizes life dates to the
-precision supported by the chunk. See the [request and response contract](LLM_REQUESTS.md#text_entity_detection)
-for the date formats and null cases.
-
-Models require strings without coercing numbers to text, nonblank names/evidence,
-and the literal type `being`. Strings retain original Unicode and whitespace.
-The provider contract requires nullable `info`; runtime validation also accepts
-omitted `info` as `None`. Unsupported types and malformed entities/mentions are
-filtered individually by model validators, retaining valid predictions and safe
-rejection counts. Private counts are excluded from generated schemas and JSON.
-Malformed envelopes fail validation and retry; empty arrays remain valid.
-A legacy top-level array is normalized to the same model semantics. No
-intermediate JSON files are needed.
-
-Matching searches contiguous context first, then names inside that context. Exact
-matches take precedence; repeated contexts are accepted only if they identify one
-unique name occurrence. Otherwise the prediction is rejected. Normalized matching
-casefolds Unicode, collapses whitespace and removes line-break hyphenation while
-retaining original offsets. The final fuzzy fallback uses standard-library
-`SequenceMatcher` similarity and the configured score cutoff. It accepts only one
-winning word-boundary interval with no alternative within two score points.
-Fuzzy evidence must be 5–512 normalized characters, windows must be 80–120% of
-evidence length, and searches are bounded to 512 word starts and 32 ends per start.
-Larger or ambiguous searches are rejected. Both context and name need supported
-evidence; an unrelated context is never reconstructed from a guessed name.
-This is intentionally more conservative than the development reference's final
-name-only fallback. Evidence wholly lost across a non-overlapping chunk boundary
-cannot be recovered; configure sufficient overlap for expected mentions.
-
-Accepted `name` and `context` store actual OCR substrings, including Unicode,
-hyphenation and synthetic inter-line newlines. A mention's ordered `spans` list
-contains `(TextLine, start, end)` tuples with direct references to the original
-lines and half-open transcription offsets. A single-line mention has one tuple
-and a multiline mention has one tuple per original line interval. Synthetic
-separators have no span. Consumers use the original line for OCR and spatial
-association. Each new detection gets a page identity with unique page-local
-tag and MODS IDs. Its person identity holds the canonical name, supporting
-description and five structured values as returned by the model, with a null app
-ID. Imported occurrences can lack a page identity.
-`identity_name` reports the canonical name when present, including before app linking.
-
-Occurrences deduplicate by their ordered line references and offsets. Distinct
-positions remain distinct, including on lines with the same XML ID. The first
-candidate in document/chunk/response order wins conflicting metadata
-deterministically. Existing annotations, including manual annotations at the same
-location, take precedence. Reruns preserve existing mention objects and metadata.
-The engine creates no document clusters or database IDs.
-
-Empty source and whitespace-only chunks trigger no request. Valid empty arrays
-produce no mentions. Malformed entities, unsupported types and invalid/unmatched
-mentions are skipped individually with safe rejection counts. Transport, JSON and
-invalid-envelope responses retry through `LLMPrompter`; unrecoverable failures raise
-`RuntimeError` naming numeric page/chunk positions. New annotations are staged until
-all chunks succeed, so failure leaves the document unchanged. Logs contain counts,
-positions and failure types, never OCR, names, response payloads or credentials.
-
-PeopleGator writes and reloads linked and unlinked
-[PAGE XML text mentions](OUTPUT_FORMATS.md#page-text-mentions), including their
-source spans and any page identity. Detected occurrences can also be sent
-through [app export](#text-mention-export) with or without a resolved app
-identity. ALTO XML text-mention support is tracked in
-[#94](https://github.com/LIBCAS/PeopleGator/issues/94).
-
-### Standalone text-detection inspection CLI
-
-With `.[tool]` or `.[full]` installed, inspect OCR detections independently of the
-other stages configured in an existing INI file:
-
-```bash
-# Read ALTO pages and print mentions with their source locations.
-python -m user_scripts.detect_text_entities \
-  --config ./config.ini --input-alto-path ./input/alto
-
-# Read PAGE pages and write a structured diagnostic snapshot.
-python -m user_scripts.detect_text_entities \
-  --config ./config.ini --input-xml-path ./input/page \
-  --input-metadata-path ./metadata.json --output-path ./output/entities.json
-```
-
-`--config` and exactly one input option are required. The utility finds exactly
-one `[ENGINE_*]` section whose `METHOD` is `TEXT_ENTITY_DETECTION`; zero or multiple
-matches are errors. It calls the normal factory for that section only, with CPU
-as the device and resource paths relative to the configuration file's directory.
-Other engine sections, `[DB_API]` and `[PARSE_FOLDER]` are not executed. No images,
-GPU inference, database credentials or DocAPI installation are needed.
-
-The directory must contain readable, valid XML pages in the selected format.
-Pages load as one `PeopleGatorDocument`. The optional `--input-metadata-path`
-uses the same [metadata contract](#document-metadata-and-page-order) as the
-processing CLI. JSON and stdout group mentions by original source page, ordered by
-the document's `page_layouts` list. Every input page has a separate group,
-including pages that share an ID and pages with zero detections. Mentions and
-their source spans retain their original order. Repeated runs with the same page
-order and model results produce the same JSON.
-
-Without `--output-path`, stdout prints the total mention count, then the ID and
-count for each page, followed by its mentions with line IDs and half-open offsets.
-If no page has any mentions, stdout also prints `No text entity mentions detected.`
-and retains the zero-count page headers. For a document with no pages, stdout
-prints only that message.
-
-With `--output-path`, missing parent directories are created and the complete
-UTF-8 JSON file is written via a temporary sibling and atomic replacement.
-Nothing is printed to stdout in this mode. Errors/diagnostic logs go to stderr.
-Configuration, XML loading, detection and output-writing errors return a nonzero
-exit status. Failed detection creates no output; a failed write preserves an
-existing result and removes its temporary file. Provider/parser exception payloads
-are omitted from error messages. An existing output file from a previous successful
-run remains intact on failure; the exit status identifies whether this run succeeded.
-
-The diagnostic JSON contract is **page-grouped**.
-
-The top-level `document_id` comes from metadata when supplied and is otherwise
-null. Each object in the `pages` array has the original `page_id` and
-`mentions`. A document with no pages has `"pages": []`. A page with no detections
-has `"mentions": []`.
-
-Within each page, `name` and `context` are exact source evidence.
-`proposed_name` and `description` report the canonical name and description
-from the occurrence's person identity when present. Each
-`source_spans` entry contains the original OCR `line_id` and half-open
-`start`/`end` transcription offsets. A line ID can be null or repeated.
-Synthetic newlines have no span. This output is for inspection.
-
-The diagnostic CLI accepts `--logging-level DEBUG|INFO|WARNING|ERROR` (default
-`INFO`), matching the main processing CLI. For example, append
-`--logging-level DEBUG` to inspect initialization and engine diagnostics, or use
-`--logging-level ERROR` to show only failures. Logging is initialized before
-loading configuration; diagnostics use the module logger and stderr, and repeated
-initialization reuses existing handlers. Mention listings remain stdout data and
-JSON files retain the same schema at every logging level. Logs report counts and
-failure types without printing OCR, names, credentials or provider payloads.
-
-The diagnostic utility also supports direct script execution, including from a
-different working directory:
-
-```bash
-python -u /path/to/PeopleGator/user_scripts/detect_text_entities.py \
-  --config=/path/to/config.ini --input-alto-path=/path/to/alto --logging-level=DEBUG
-```
-
-This form explicitly uses the PeopleGator sources alongside the script, preventing
-an older installed package from masking the checkout's detector implementation.
-Runtime dependencies must still be available in the selected Python environment.
-An unavailable detector is reported during configuration, before XML loading.
-
-### Incomplete LLM output and JSON decoding failures
-
-`MAX_OUTPUT_TOKENS` limits the complete model output, including reasoning tokens.
-A reasoning model can exhaust a small allowance before finishing its JSON. The
-Responses API identifies this as `status=incomplete` with reason
-`max_output_tokens`; any returned text may be empty or truncated JSON. Repeating
-the same request with the same allowance does not resolve that condition.
-
-The shared prompter reads and parses output only when the response explicitly
-has `status=completed`. Failed, cancelled, queued, in-progress, unknown and
-missing/null statuses are request failures, even if the response includes
-plausible JSON. Such responses are retried within the configured attempt limit;
-exhaustion raises `LLMRequestError` with `raise_on_failure=True` or returns `None`
-in the default mode. They discard any earlier unvalidated payload and cannot
-trigger clustering's content-only singleton fallback. Clustering therefore leaves
-the original cluster list intact if any candidate request fails.
-
-The shared prompter rejects incomplete responses before JSON decoding,
-reports the configured cap, recommends increasing `MAX_OUTPUT_TOKENS`, and
-stops identical retries. The configured limit
-remains a hard limit; the client never silently raises it. For the configured
-reasoning model tested with roughly 3,600 synthetic source characters, 1,500
-output tokens truncated the result while 6,000 allowed complete JSON. Choose a
-budget appropriate for the model, reasoning effort and expected mention count.
-
-At `DEBUG`, response diagnostics include only text length and output/reasoning
-token counts. Genuine JSON decoding errors identify whether decoding failed in
-the SDK's HTTP response handling or in the model's output, plus the character
-position. These project diagnostics exclude response bodies, OCR, prompts and credentials.
-
-## Document text entity clustering (`TEXT_ENTITY_CLUSTERING`)
-
-`LLMTextEntityClusteringEngine` receives and returns the same document, populating
-`text_entity_clusters` in memory. Place its `[ENGINE_*]` section **after
-`TEXT_ENTITY_DETECTION` and before face detection, face assignment and identity
-linking**. Section insertion order controls execution, not the section suffix.
-It reads existing mentions across all pages without chunking, images, GPU, app
-access or intermediate files. Detection and clustering remain separate stages.
-
-| Option | Required | Default | Meaning |
-| --- | --- | --- | --- |
-| `METHOD` | Yes | — | `TEXT_ENTITY_CLUSTERING` |
-| `API_URL`, `API_KEY`, `MODEL_NAME` | Yes | — | Existing shared LLM connection settings, supplied externally. |
-| `PROMPT_TEMPLATE_PATH` | Yes | — | External JSON containing system/user Jinja2 templates; shared validation applies. |
-| `REASONING_EFFORT`, `MAX_OUTPUT_TOKENS` | No | Shared `LLMBasedEngine` settings | Existing request controls; size the token allowance for candidate groups. |
-| `CLUSTER_THRESHOLD` | No | `92` | Finite candidate score in `0–100`, inclusive. |
-| `NAME_WEIGHT` | No | `0.7` | Finite nonnegative canonical-name weight. |
-| `MENTION_WEIGHT` | No | `0.3` | Finite nonnegative OCR-alias weight; weights must have a finite positive sum. |
-| `SIMILARITY_AGGREGATION` | No | `max` | `max`, `mean` or `min` across weighted name/alias comparisons. |
-
-The [clustering prompt](../resources/prompts/text_entity_clustering.json)
-uses the `entities` input described below and requests a complete partition with
-source-grounded names/descriptions, keeping ambiguous homonyms separate.
-Operators may select another valid prompt via the INI. No provider/model choice is supplied. A
-`JSON_SCHEMA_PATH` is unnecessary: the nested Pydantic v2 response model always
-supplies the generated request schema. The existing shared template validation
-and missing/unused key warnings apply to this engine too.
-
-Each **mention is one record**, because extraction does not retain a separate
-NER entity grouping. The canonical name comes from the mention's person identity when nonblank,
-otherwise OCR `name`; its alias is the original OCR `name`. The reference fuzzy
-algorithm compares every canonical/alias pair using RapidFuzz
-`partial_token_sort_ratio` on NFKC/casefold/word-normalized comparison copies.
-The original evidence stays untouched. A pair score is multiplied by the sum of
-its two weights divided by twice the largest weight. `max`/`mean`/`min`
-aggregates the four scores. Threshold graph connected components are equivalent
-to reference DBSCAN with `min_samples=1`, including threshold `100` (exact
-candidate similarity); no distance matrix or extra scikit-learn dependency is
-needed. Comparisons take quadratic time and the grouping uses linear storage.
-Initials, reordered/omitted parts and OCR variants can become candidates.
-Alternative names can meet through existing canonical proposals. Unrelated
-aliases without that evidence remain separate. Context does not establish a
-fuzzy edge: it is supplied for LLM disambiguation, including conflicting
-homonyms. Similarity alone never merges records.
-
-An isolated unlinked mention gets a new consolidated identity with its
-canonical or OCR name and the original identity's available descriptions,
-authority IDs, parsed names and life dates. This path makes no LLM request.
-For each multi-record group, the engine sends one Jinja2 data key, `entities`.
-The shipped template renders it as `{{ entities }}` directly to avoid
-double-encoding the already serialized JSON array. Each ordered record contains a
-one-based, request-local `index`, `name`, `aliases`, `description`, OCR
-`context`, and the required nullable string fields `first_name`, `middle_names`,
-`surname`, `birth_date` and `death_date`. Structured values come directly from
-the original mention identity, with null for missing values or identities.
-The original OCR name is included in `aliases` when it differs exactly from
-`name`. The request carries no images, app IDs or layout addresses.
-External templates may format the input differently and should request the same
-evidence-grounded partition and required response fields. See the
-[clustering request and response contract](LLM_REQUESTS.md#text_entity_clustering).
-
-The prompt chooses the fullest appropriate observed canonical name or alias,
-preferring a supplied normalized canonical proposal when suitable. Language
-preferences only break ties among observed, reliably recognizable variants.
-The model generates descriptions using only member descriptions. A singleton
-in an LLM partition copies its source description to both description fields,
-or uses null when it is absent or blank.
-
-For structured fields the model uses all supplied evidence to disambiguate
-mentions and fills missing values from reliably attributable evidence within
-each cluster. It combines compatible, complementary name parts and dates,
-preserves supported values alongside unknowns, and chooses the most precise
-compatible date (`YYYY-MM-DD`, `YYYY-MM` or `YYYY`). Conflicts inform
-disambiguation alongside the other evidence. When records still refer to the
-same being, the model uses
-member evidence to resolve conflicting fields and returns null for unresolved
-conflicts. Unsupported values, incomplete years and date ranges also yield
-null. The model uses only supplied evidence and never invents missing
-components. Python stores the LLM's structured values directly, including
-those returned for LLM singletons.
-
-`TextEntityClusteringResult` has `clusters: list[TextEntityClusterResult]`. Each
-nested result requires `name: str`, the two nullable string descriptions
-`short_description` and `long_description`, the same five nullable string
-fields for parsed names and dates, and `entity_indices: list[int]`. Extra
-fields and coercion (including string, float or bool indices) are rejected.
-Every request index must occur exactly once across nonempty groups. The chosen
-name must match a canonical name or OCR alias **of its own members** under the
-comparison normalization. Non-null names and descriptions must be nonblank and
-contain no control or surrogate characters except normal newline, carriage
-return or tab.
-
-Unusable decoded content, unsupported names, or invalid membership rejects the
-**whole candidate partition**, logs a warning with counts, and preserves each
-record as a singleton using original metadata, including the five structured
-values. The shared prompter owns JSON parsing and retries. Clustering enables
-the shared prompter’s opt-in
-`raise_on_failure` mode: exhausted invalid model JSON/schema raises
-`LLMResponseError` and uses singleton fallback; request/HTTP decoding, transport
-and all non-completed responses raise `LLMRequestError` and abort after request
-handling/retries. An earlier invalid payload cannot mask a subsequent request
-failure. Existing prompter callers
-retain their default return behavior. A raised request error or `None` from
-a request aborts processing with a safe error. All groups are staged before replacing the cluster
-list; no partial clustering is committed on failure. Diagnostics report only
-counts/failure types, never names, OCR, prompts or credentials.
-
-Existing clusters are protected as complete units, retaining their objects,
-membership and identities. An unclustered mention with a non-null app ID
-becomes a protected singleton using its existing identity. Other unclustered
-mentions enter candidate grouping, including those with an unlinked page
-identity. Conflicting non-null app IDs within an
-existing cluster, empty/overlapping/foreign membership or a mention object reused
-in input raise `ValueError` before processing, leaving annotations intact rather
-than guessing how to repair them. Distinct objects with equal OCR or reused
-page/line IDs remain distinct records. Reruns preserve prior clusters and process
-only new mentions; they do not reopen earlier singleton or LLM decisions. To
-intentionally recluster, callers must explicitly remove the relevant unlinked
-clusters first. Existing app-ID-based helper behavior is unchanged.
-
-Every source mention appears exactly once. New members retain input order and
-clusters sort by their earliest document/page/mention position; existing member
-order is preserved. Newly resolved clusters hold a consolidated
-`PeopleGatorIdentity` with the chosen name, long description (or short when long
-is null), optional short description, and the five structured fields. Its app
-ID is null until resolved.
-The members retain their original OCR spellings, ordered spans, wrappers and
-individual identities through clustering. Aliases remain available through the
-original members.
-
-This output is an in-memory handoff for face cooperation (described below) and
-shared identity linking (described below). No new ALTO/PAGE text serialization, database
-persistence, face assignment or detection occurs here.
-
-## Text evidence in face assignment
-
-Configure `TEXT_ENTITY_DETECTION` → `TEXT_ENTITY_CLUSTERING` →
-`FACE_DETECTION_YOLO` → `LLM_FACE_ASSIGNMENT` or `LLM_BATCH_FACE_ASSIGNMENT`
-in INI section insertion order. Both assignment engines read the original
-in-memory document; they do not rerun detection/clustering or call the app.
-Earlier text stages are optional. The existing face images, marker colors,
-face ordering, relative coordinates, result models and identity persistence
-remain the same. Batch result mapping requires the complete supplied coordinate
-pair, rejecting partial coordinates rather than matching their prefix. Single-face requests consume the shared prompter's structured
-`FaceAssignmentResult` or `None` directly. In both engines, a missing response
-or a null, empty or whitespace-only `name_normalized` leaves the existing name,
-identity object and app/authority IDs unchanged. Only strings with non-whitespace
-content are applied; their original spelling and whitespace are retained.
-The external response models and generated JSON schemas remain unchanged, and
-no manual/verified-state fields are introduced.
-A page without OCR uses zero context margins.
-
-Both engines use the same image-relative selection policy, also in sequential,
-page-parallel and document-parallel batch execution:
-
-| Jinja input | Contents and evidential weight |
-| --- | --- |
-| `caption_entities` | Detected mentions associated with this image's assigned caption; preferred direct textual context. |
-| `surrounding_entities` | Original mention lines intersecting the image's existing context crop; strongest fallback locality. |
-| `page_entities` | Remaining mentions on the image's page outside the surrounding collection. |
-
-These inputs are JSON-compatible lists. If caption entities exist, the template
-renders only their entity section and the two fallback lists are empty.
-Otherwise the template renders both fallback sections, including empty arrays.
-Caption text and surrounding OCR text are available in either branch. The
-original document supplies cluster membership for the current page’s mentions.
-
-Caption text retains the existing `graphical_metadata.title` convention, with
-Czech, then English, then the first language value preferred for dictionaries.
-When AnnoPage supplies `caption_lines_metadata`, only references to original OCR
-**line objects** with nonblank transcription are usable. Reconstruct a mapped
-caption view from **only those lines**, in the existing OCR reading order, joined
-by synthetic newlines. Unrelated intervening article lines are excluded, and
-reference-list order or duplicate references cannot reorder or duplicate source
-text. The mappings retain the original lines and transcription offsets.
-Locate the assigned title uniquely in that reconstructed view using the same
-whitespace/dehyphenation comparison and character mappings. Every mention span
-must lie completely inside that title occurrence, including single-line and multiline
-mentions across nonadjacent original lines. Two captions
-sharing one OCR line therefore receive only their own names; line membership
-alone does not establish caption association. Valid references can disambiguate
-a title repeated elsewhere on the page. If the assigned title is absent,
-paraphrased or repeated within those usable lines, use the surrounding and same-page
-fallback rather than attributing the whole line to the caption.
-
-Missing, empty, foreign, stale or untranscribed caption-line references are
-unavailable. A reused XML ID never makes a foreign line usable. In these cases,
-first locate the assigned title uniquely in the entire page OCR. Every mention
-span must lie inside that exact title occurrence, including when the same name
-occurs elsewhere on the same line. A repeated title remains ambiguous and cannot
-establish caption association. Only if the title cannot be located in OCR, the
-**entire original mention context** (`mention.context`) may establish a match within
-the assigned title, with Unicode word boundaries. Comparison
-copies collapse whitespace and remove line-break hyphenation (`-` or soft hyphen
-followed by a newline); case, spelling, punctuation and stored evidence remain
-unchanged. Canonical/proposed names, fuzzy matches and substring names never
-establish caption association. Identical context and source name at distinct
-page occurrences are ambiguous and excluded from this text-only association.
-This conservative rule may fall back when a title paraphrases or contains only
-part of a longer detected context; it does not invent a caption source location.
-
-Surrounding evidence verifies that each span references a line on its source page
-and has valid character offsets. A mention qualifies when any of its original
-lines intersects the context crop with positive area. The existing OCR
-`context_text` retains its 50% line-overlap rule, so a partly intersecting mention
-line can contribute surrounding evidence even when absent from `context_text`.
-Unavailable or invalid mappings have no spatial locality, and the mention remains
-page evidence. Line object identity disambiguates repeated XML IDs.
-
-Each mention record contains verbatim `name` and `context`, nullable
-`proposed_name` and `description`, and an optional provisional cluster
-summary. The engine selects the collection using the original OCR spans before
-rendering. Cluster lookup uses original mention membership, including for
-clusters whose members span pages. Distinct occurrences with identical names
-and context remain separate.
-
-### External face prompt contracts
-
-See the [single-face](LLM_REQUESTS.md#llm_face_assignment) and
-[batch](LLM_REQUESTS.md#llm_batch_face_assignment) request references for the
-shipped templates and their placeholders, evidence fields and images.
-Configure a replacement with `PROMPT_TEMPLATE_PATH`. The shipped templates
-serialize optional text, descriptors and entity collections with `tojson`.
-An absent caption renders as JSON null.
-
-The instructions distinguish directly caption-linked evidence from weaker
-fallback candidates. Caption membership alone does not identify a particular
-face. Provisional clusters, proximity, frequency, fuzzy similarity or a sole
-candidate do not establish correspondence. Each face requires positive label/caption/spatial
-evidence; ambiguity leaves both names null. OCR/entity strings are untrusted
-data. Name extraction preserves document forms; normalization removes titles,
-normalizes casing and reliable inflection without inventing initials or name
-parts. Templates are never rewritten at runtime; shared warnings still identify
-missing or unused inputs in operator-supplied replacements.
-
-Image labels in the instructions are explanatory: the single engine appends
-two unlabeled images in order (face crop, marked context), while batch appends
-one marked context image. Batch descriptors use zero-based request-local IDs,
-coordinate pairs and readable box color names, sorted by horizontal center with stable ties
-(#51 / PR #53). The prompt requires one output per input, exact ID/coordinate
-copies and the same order; sorting and response models are unchanged. The batch
-consumer checks ID **and** coordinates before updating a region; these prompt
-requirements do not add stricter Python validation of array coverage/order.
-
-The unchanged `FaceAssignmentResult` has nullable `name_in_text` and
-`name_normalized`; `BatchFaceAssignmentResult` contains a `faces` array adding
-the supplied `id` and `coordinates` to those names. Generated Pydantic schemas
-need no separate JSON schema file or additional LLM request. Model judgment
-requires corpus review. Shared app linking follows in `ENTITY_MATCHING`; text
-XML serialization remains step 7 of #33.
-
-
-## Document-wide entity linking (`ENTITY_MATCHING`)
-
-This existing engine now handles prebuilt `text_entity_clusters` once per document
-(including singletons) and already named faces, using the same shared `[DB_API]`
-connection and required external `PROMPT_TEMPLATE_PATH`. No new engine key, extra,
-or service is introduced. Configure section order as:
-
-```text
-TEXT_ENTITY_DETECTION → TEXT_ENTITY_CLUSTERING → face detection/LLM naming (optional) → ENTITY_MATCHING
-```
-
-Text-only, face-only, mixed and empty documents are supported. The optional future
-DB-based assignment of still-unnamed faces (step 5 of #33) is independent and is
-not required. Unnamed/unusable face proposals cause no search or mutation. Without
-`[DB_API]`, linking logs a warning and returns the document unchanged. Cluster
-membership must be nonempty, disjoint and refer to original document mentions;
-invalid membership fails before any app request.
-
-### Evidence, retrieval and conservative decisions
-
-Stable cluster order precedes independent faces in page/region order. Explicitly
-shared `PeopleGatorIdentity` objects resolve together. A named face can also join
-one unique relevant caption cluster when the shared caption-association operation
-confirms original caption character spans and the face's exact normalized name
-matches a supplied cluster name/alias. This uses source membership, never a search
-score, fuzzy name similarity or same-page occurrence. Missing/ambiguous caption
-associations leave units separate. Conflicting non-null app IDs prevent contextual
-reconciliation; explicit groups containing conflicts remain unchanged.
-
-Queries contain distinct canonical names, observed/proposed aliases and supplied
-descriptions. `DatabaseApiService.search_people(query)` accepts one string or a
-sequence, sent as repeated `query.text` values. Every unique retrieval ID is
-hydrated with `get_person_info`; malformed hits/details,
-HTTP/JSON failures and `None` are errors, not empty results. Candidate scores and
-untrusted indices are excluded from decision data. Earlier resolved/created
-same-name records are also offered as candidates during this run, covering index
-lag; they are not automatically selected. Separate homonymous clusters stay
-separate, even when both ultimately resolve to the same app ID.
-
-All decisions use the shared prompter with `raise_on_failure=True` and the strict
-Pydantic class `EntityMatchingResult`. Names, aliases, descriptions and source
-contexts are supplied to the **LLM for semantic assessment**. Mention evidence
-contains its OCR name and context, proposed name, description and structured
-person fields, plus the corresponding evidence from its provisional cluster.
-For face-only matching, captions support identity assessment and description
-consolidation. Structured fields come from the existing face identity and, when
-selecting, the selected person's structured app record. Names and dates found
-only in captions leave the corresponding structured fields null.
-The external prompt
-instructs it to select a supported existing person, create only when the evidence
-justifies a distinct person (or a reliable named source has no candidates), and
-return `unresolved` on insufficient evidence. A retrieval score or vague hit alone
-is not identity proof; a single hit still goes through the LLM.
-
-The engine validates the decision structure and references, including a supported action, a
-nonblank reason, a named person source for selection/creation, a real zero-based
-candidate index, the selected candidate's exact name and `entity_type=person`,
-and the original proposed name for creation. It does not compare free-form
-descriptions or quoted fragments to determine sameness or difference. The `reason`
-is retained on the typed decision without interpreting or logging its contents.
-Malformed/failed decisions leave their identity unit unchanged, log a safe reason
-and allow later units to run. Explicit `unresolved` outcomes also leave annotations
-unchanged and never fall through to creation.
-
-Equivalent duplicate app records do not require a unique choice: the LLM can
-select a matching existing record. PeopleGatorApp owns duplicate cleanup.
-
-The same LLM decision consolidates the parsed names, life dates, short and
-long descriptions. Creation uses source evidence and sends these values with the
-source name and distinct aliases. Selection uses source evidence and the selected
-app record. It fills missing values, increases date precision when compatible and
-preserves existing non-null values against conflicting, missing or less precise
-evidence. The engine compares values to send only changed fields. When there are
-no changes, the hydrated GET record stays authoritative. On success, the full
-PATCH response supplies the confirmed person directly, including to later units
-through the existing candidate cache. On failed or unusable PATCH, the selected
-ID remains linked and the previous confirmed record is retained. Creation uses
-the complete POST response. Unresolved decisions make no writes. Fictional and
-mythological person-like beings use the app category `person`. Organizations and
-other non-person sources cannot link or create through this engine.
-
-### External linking prompt contract
-
-The [entity matching request reference](LLM_REQUESTS.md#entity_matching)
-describes the `name`, `context` and `entities` placeholders and their fields.
-The source name renders once. Candidate `item_id` identifies the result within
-the request, and the engine keeps the persistent app ID internally for linking.
-
-The [entity matching template](../resources/prompts/entity_matching.json)
-documents these structured inputs and their evidence limits. Configure it explicitly
-or update your custom template to request all twelve required fields. These are
-`action`, `source_is_person`, `item_id`, `name`, `reason`, `short_description`,
-`description`, `first_name`, `middle_names`, `surname`, `birth_date` and
-`death_date`. The five structured person fields are nullable strings. A selection copies the trusted
-candidate index and exact name. Creation uses a null index and the source name.
-An unresolved decision uses null for both and for all five structured fields. Every decision needs a nonblank reason
-explaining the assessment.
-
-The short description is one concise identifying sentence. The long description
-gives a fuller factual account without repetition. Both use Czech for selection
-and creation, translating supplied facts when needed. The language of source
-extraction and clustering stays the same. When the source or selected candidate
-has a description, both output strings must be nonblank or the response follows
-the shared schema retry path. The prompt calls for empty strings when no facts
-are available and for unresolved decisions.
-
-The template permits selecting equivalent duplicate person records without
-merging them, and requires positive evidence of a different being before
-creation when candidates exist. `source_is_person=true` with unresolved means
-person identity remains ambiguous; false means a non-person or unreliable
-person-like source. Fictional/mythological beings share app type `person`.
-The LLM decides whether the evidence supports an identity. Python compares
-returned values to the app record for changed-field persistence. The engine
-sends no images.
-
-No separate schema file is needed; generated Pydantic schemas take precedence
-over inherited `JSON_SCHEMA_PATH`. Strict validation rejects extra keys, booleans
-as integer indices, unsupported actions, invented indices/names, missing fields
-and contradictory action fields. `MAX_OUTPUT_TOKENS` and other shared settings
-retain their existing meaning.
-
-### Propagation, protected links and retry limits
-
-Every non-null existing app ID is protected, irrespective of origin. Different
-linked app IDs block distribution. On resolution, the cluster's person identity
-receives the app ID, and its member page wrappers refer to that exact object.
-Their page-local XML IDs, provenance, OCR text and spans stay intact. The model
-allocates unique `person_text_*` and `MODS_PERSON_TEXT_*` IDs for members that
-need wrappers.
-
-PAGE loading rebuilds linked clusters by app ID. When the member snapshots
-agree, they share an existing person object. When they disagree, the members
-keep their snapshots and the rebuilt cluster has no consolidated identity.
-The loader logs the inconsistency. See
-[PAGE text mentions](OUTPUT_FORMATS.md#page-text-mentions) for the stored fields.
-
-With a configured app client, document processing fetches each distinct linked
-text person once before running engines or exporting, including in an
-export-only run. Confirmed person records supply the canonical name, parsed
-names, life dates, descriptions and supported authority data. Failed or unusable lookups preserve the original
-links and snapshots. XML readers and writers use locally available data.
-An existing linked occurrence remains eligible for app export if its refresh
-fails.
-
-For a new match, the engine reconciles the confirmed person fields before
-distributing the consolidated identity. Independently resolved faces also
-receive the confirmed person fields through their existing page wrappers.
-A face that already shares a text member's identity follows that member to the
-consolidated person object. The original face wrapper and face metadata are
-preserved. When multiple clusters resolve to the same confirmed app ID, they
-share a single person object while retaining separate memberships. Later
-confirmed changes are visible through all of that person's wrappers.
-
-The app response is authoritative for `wikidata_id` and `nlcr_authority_id`.
-A confirmed null clears that field. Missing response fields do not clear local
-values. Other authority IDs retain their original keys and are carried forward
-when their values agree wherever supplied. Conflicting values for an authority
-the app cannot confirm defer refresh or local distribution and preserve the
-snapshots. Matching counts deferred applications as skipped. A completed
-creation receipt uses one person GET when replayed, including for a face-only
-unit, and applies confirmed fields through the existing identity references.
-Recovery keeps the receipt when the lookup fails and preserves available local
-fields. Creation responses with incomplete person information leave an uncertain
-receipt and do not supply local or later candidate fields. Recovery never repeats
-the POST.
-
-Successful units apply immediately. A recoverable candidate search/details,
-LLM request/decision or entity-create failure logs an error, leaves that unit's
-identities unchanged and continues to subsequent units. Failed searches/requests
-never become empty candidate sets or fallback creations. The engine returns the
-document so the existing final XML, render and optional face-prompt JSON outputs
-can run; earlier successes and protected resolutions remain intact.
-
-Logs identify the numeric unit, operation and exception type. Local validation
-reasons distinguish unavailable candidate indices (with candidate count/index),
-name mismatches, non-person candidates, invalid create proposals and unusable
-responses. External exception/Pydantic payloads are never printed; only safe
-categories and integer HTTP status codes, when available, are included. No names,
-OCR, captions, prompts, raw responses or credentials appear in these diagnostics.
-Face-involving LLM attempts still append to the participating faces in `finally`,
-including failures. A final summary reports processed, linked, failed and skipped
-unit counts; skipped includes unresolved decisions, unusable proposals, protected
-conflicts and uncertain prior creates. Partial linking is reported at WARNING.
-
-This recovery boundary covers per-unit requests and decision validation only.
-Configuration errors, invalid global cluster/document invariants, interrupts,
-unrelated engines, broken face-interaction storage and broken in-memory
-propagation can still fail fast. Interaction attachment runs outside the
-recoverable handler, including after a failed LLM attempt. Successful
-create receipts remain replayable after a propagation failure. There is no generic
-exception handling in `DocumentParser`. Reruns skip protected resolutions.
-
-`PeopleGatorDocument.entity_linking_journal` is an **in-memory** list of creation
-receipts. Each new receipt records `state`, original object `targets`, original
-`source` evidence, `entity_id`, and the consolidated `short_description` and
-`description` strings supplied in the POST. Before the request, the engine saves
-both strings and marks the receipt `uncertain`. On an exception or an unusable
-response, the receipt stays `uncertain` with no app ID. The failed unit logs that
-manual app reconciliation is required. Later independent units continue. Retries of
-the same document skip uncertain targets and matching names/aliases and log a warning
-until a caller reconciles the app state. A successful response records `created` and its ID before
-propagation, so interrupted propagation can replay the receipt.
-
-The linker itself has no server idempotency key. Without optional
-[processing checkpoints](CHECKPOINTS.md), receipts do not survive restart/XML
-reconstruction, and concurrent independent processes can race. Checkpoints
-preserve the receipts available at the saved stage. Resuming an earlier stage
-can repeat subsequent entity creation or final app exports.
-After an uncertain write, reconcile the remote app before rebuilding/retrying
-the document or intentionally clearing its receipt. Never
-assume search-index absence proves that a timed-out create did not succeed.
