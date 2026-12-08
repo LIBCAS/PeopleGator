@@ -20,8 +20,8 @@ batch execution mode.
 | `json_schema_path` | False | `None` | Optional JSON response schema. |
 | `reasoning_effort` | False | `low` | Reasoning effort requested from the model. |
 | `max_output_tokens` | False | `1000` | Initial output-token allowance per request. |
-| `max_attempts` | False | `5` | Total prompter attempts per request. |
-| `output_tokens_multiplier` | False | `1.5` | Allowance multiplier after explicit output-token exhaustion. |
+| `max_attempts` | False | `5` | Positive integer counting all prompter attempts per request. |
+| `output_tokens_multiplier` | False | `1.5` | Finite number greater than 1.0, applied after explicit output-token exhaustion. |
 | `max_people` | False | `3` | Maximum number of faces per source region to assign. |
 | `processing_mode` | False | `sequential` | `sequential`, `page_parallel`, or `document_parallel` request execution. |
 | `vertical_offset` | False | `0` | Vertical context margin in multiples of median OCR line height. |

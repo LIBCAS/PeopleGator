@@ -24,6 +24,32 @@ def prompter_client(monkeypatch, responses):
     return llm, create
 
 
+@pytest.mark.parametrize('attempts', [0, -1, 1.5, '2', True])
+def test_direct_prompter_requires_positive_integer_attempt_limit(monkeypatch, attempts):
+    llm, create = prompter_client(monkeypatch, [])
+    with pytest.raises(ValueError, match='MAX_ATTEMPTS must be a positive integer'):
+        llm.LLMPrompter('https://example.invalid', 'secret', 'mock', max_attempts=attempts)
+    create.assert_not_called()
+
+
+@pytest.mark.parametrize('multiplier', [-1.0, 0.0, 1.0, float('nan'), float('inf'), float('-inf'), '1.5'])
+def test_direct_prompter_requires_finite_increasing_multiplier(monkeypatch, multiplier):
+    llm, create = prompter_client(monkeypatch, [])
+    with pytest.raises(ValueError, match=r'OUTPUT_TOKENS_MULTIPLIER must be a finite number greater than 1\.0'):
+        llm.LLMPrompter('https://example.invalid', 'secret', 'mock', output_tokens_multiplier=multiplier)
+    create.assert_not_called()
+
+
+def test_single_attempt_accepts_multiplier_just_above_one(monkeypatch):
+    partial = responses_result(status='incomplete', incomplete_details=NS(reason='max_output_tokens'))
+    llm, create = prompter_client(monkeypatch, [partial])
+    prompter = llm.LLMPrompter('https://example.invalid', 'secret', 'mock',
+                              max_attempts=1, output_tokens_multiplier=1.0000000000000002)
+    assert prompter.process({}) is None
+    create.assert_called_once()
+    assert create.call_args.kwargs['max_output_tokens'] == 1000
+
+
 @pytest.mark.parametrize('text', ['', '{"entities": [', '{"entities": []}'])
 def test_output_token_exhaustion_uses_all_five_attempts_without_parsing_partial_output(
         text, monkeypatch, caplog):
@@ -118,7 +144,7 @@ def test_incomplete_response_never_returns_previous_invalid_candidate(monkeypatc
         responses_result(status='completed', output_text='{"private": "sensitive"}'), partial, partial])
     request = {'max_output_tokens': 1500}
     assert llm.LLMPrompter._send_request('https://example.invalid', 'secret', request,
-        3, {'type': 'object', 'required': ['required']}) is None
+        3, {'type': 'object', 'required': ['required']}, output_tokens_multiplier=1.5) is None
     assert [call.kwargs['max_output_tokens'] for call in create.call_args_list] == [1500, 1500, 2250]
     assert request == {'max_output_tokens': 1500}
     assert 'sensitive' not in caplog.text
@@ -126,7 +152,8 @@ def test_incomplete_response_never_returns_previous_invalid_candidate(monkeypatc
 
 def test_http_json_error_has_distinct_safe_diagnostic(monkeypatch, caplog):
     llm, create = prompter_client(monkeypatch, [json.JSONDecodeError('bad', 'private response', 0)] * 2)
-    assert llm.LLMPrompter._send_request('https://example.invalid', 'secret', {}, 2, None) is None
+    assert llm.LLMPrompter._send_request(
+        'https://example.invalid', 'secret', {}, 2, None, output_tokens_multiplier=1.5) is None
     assert create.call_count == 2
     assert 'HTTP response decoding' in caplog.text
     assert 'private response' not in caplog.text
@@ -136,7 +163,8 @@ def test_model_json_error_and_safe_token_metadata(monkeypatch, caplog):
     llm, create = prompter_client(monkeypatch, [responses_result(status='completed', output_text='private response',
         usage=NS(output_tokens=25, output_tokens_details=NS(reasoning_tokens=10)))])
     with caplog.at_level(logging.DEBUG):
-        assert llm.LLMPrompter._send_request('https://example.invalid', 'secret', {}, 1, None) is None
+        assert llm.LLMPrompter._send_request(
+            'https://example.invalid', 'secret', {}, 1, None, output_tokens_multiplier=1.5) is None
     assert 'model output decoding' in caplog.text
     assert 'text characters=16, output tokens=25, reasoning tokens=10' in caplog.text
     assert 'private response' not in caplog.text
@@ -173,7 +201,8 @@ def test_complete_json_response_without_usage(monkeypatch, caplog, incomplete_fi
         responses.insert(0, responses_result(status='incomplete'))
     llm, create = prompter_client(monkeypatch, responses)
     with caplog.at_level(logging.DEBUG):
-        assert llm.LLMPrompter._send_request('https://example.invalid', 'secret', {}, 3, None) == {'entities': []}
+        assert llm.LLMPrompter._send_request(
+            'https://example.invalid', 'secret', {}, 3, None, output_tokens_multiplier=1.5) == {'entities': []}
     assert create.call_count == len(responses)
     assert ('returned an incomplete response' in caplog.text) == incomplete_first
     assert 'output tokens=None, reasoning tokens=None' in caplog.text
@@ -220,7 +249,8 @@ def test_noncompleted_status_is_request_failure_before_parsing(status, text, mon
     response = responses_result(status=status, output_text=text)
     llm, create = prompter_client(monkeypatch, [response, response])
     with caplog.at_level(logging.DEBUG):
-        assert llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 2, None) is None
+        assert llm.LLMPrompter._send_request(
+            'https://example.invalid', 'private-key', {}, 2, None, output_tokens_multiplier=1.5) is None
     assert create.call_count == 2
     assert 'non-completed response' in caplog.text
     assert 'JSONDecodeError' not in caplog.text
@@ -232,7 +262,8 @@ def test_noncompleted_status_is_request_failure_before_parsing(status, text, mon
 def test_noncompleted_status_retries_until_completed(monkeypatch):
     llm, create = prompter_client(monkeypatch, [responses_result(status='failed', output_text='{"unusable": true}'),
         responses_result(status='completed', output_text='{"ok": true}')])
-    assert llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 2, None) == {'ok': True}
+    assert llm.LLMPrompter._send_request(
+        'https://example.invalid', 'private-key', {}, 2, None, output_tokens_multiplier=1.5) == {'ok': True}
     assert create.call_count == 2
 
 
@@ -245,7 +276,8 @@ def test_later_failure_discards_previous_invalid_content(monkeypatch, later_fail
     llm, create = prompter_client(monkeypatch, [responses_result(status='completed', output_text='{"private": true}'),
         later_failure])
     schema = {'type': 'object', 'required': ['ok']}
-    assert llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 2, schema) is None
+    assert llm.LLMPrompter._send_request(
+        'https://example.invalid', 'private-key', {}, 2, schema, output_tokens_multiplier=1.5) is None
     assert create.call_count == 2
 
 
@@ -267,7 +299,8 @@ def test_provider_response_omitting_status_is_not_completed(monkeypatch):
 
     response = Response.model_construct()
     llm, create = prompter_client(monkeypatch, [response])
-    assert llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 1, None) is None
+    assert llm.LLMPrompter._send_request(
+        'https://example.invalid', 'private-key', {}, 1, None, output_tokens_multiplier=1.5) is None
     assert create.call_count == 1
 
 
@@ -277,7 +310,8 @@ def test_failed_status_does_not_access_output_text(monkeypatch):
     output = PropertyMock(side_effect=AssertionError('Output must not be read'))
     type(response).output_text = output
     llm, create = prompter_client(monkeypatch, [response])
-    assert llm.LLMPrompter._send_request('https://example.invalid', 'private-key', {}, 1, None) is None
+    assert llm.LLMPrompter._send_request(
+        'https://example.invalid', 'private-key', {}, 1, None, output_tokens_multiplier=1.5) is None
     output.assert_not_called()
 
 

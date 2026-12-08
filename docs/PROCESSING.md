@@ -39,8 +39,10 @@ settings. Configure these options in each LLM engine section.
 | --- | --- | --- |
 | `REASONING_EFFORT` | `low` | Reasoning effort requested from the model. |
 | `MAX_OUTPUT_TOKENS` | `1000` | Initial output-token allowance for each request, including reasoning tokens. |
-| `MAX_ATTEMPTS` | `5` | Total prompter attempts per request, including the first. |
-| `OUTPUT_TOKENS_MULTIPLIER` | `1.5` | Factor applied to the current allowance after explicit output-token exhaustion. |
+| `MAX_ATTEMPTS` | `5` | Positive integer counting all prompter attempts per request, including the first. |
+| `OUTPUT_TOKENS_MULTIPLIER` | `1.5` | Finite number greater than 1.0, applied to the current allowance after explicit output-token exhaustion. |
+
+Invalid retry settings raise a `ValueError` during prompter initialization.
 
 Every engine inheriting `LLMBasedEngine` requires a nonblank
 `PROMPT_TEMPLATE_PATH`: `LLM_FACE_ASSIGNMENT`, `LLM_BATCH_FACE_ASSIGNMENT`,

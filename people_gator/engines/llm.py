@@ -5,7 +5,7 @@ import logging
 import numpy as np
 import multiprocessing
 
-from math import ceil
+from math import ceil, isfinite
 from typing import Any
 from openai import APIError, OpenAI
 from jinja2 import Template, TemplateError, meta
@@ -18,9 +18,6 @@ from people_gator.core.utils import compose_path
 
 
 logger = logging.getLogger(__name__)
-
-_DEFAULT_MAX_ATTEMPTS = 5
-_DEFAULT_OUTPUT_TOKENS_MULTIPLIER = 1.5
 
 
 class LLMPromptConfigurationError(ValueError):
@@ -39,9 +36,9 @@ class LLMPrompter:
                  prompt_template_system: str|None = None, 
                  prompt_template_user: str|None = None,
                  json_schema = None,
-                 max_attempts: int = _DEFAULT_MAX_ATTEMPTS,
+                 max_attempts: int = 5,
                  num_processes: int = 4,
-                 output_tokens_multiplier: float = _DEFAULT_OUTPUT_TOKENS_MULTIPLIER):
+                 output_tokens_multiplier: float = 1.5):
         """Configure prompt rendering, response validation, and LLM request limits.
 
         Args:
@@ -53,10 +50,22 @@ class LLMPrompter:
             prompt_template_system: Optional Jinja2 system-prompt source.
             prompt_template_user: Optional Jinja2 user-prompt source.
             json_schema: Optional output schema used when no response model is supplied.
-            max_attempts: Maximum prompter attempts including the first; defaults to 5.
+            max_attempts: Positive integer covering all prompter attempts; defaults to 5.
             num_processes: Parallel request pool size; defaults to 4.
-            output_tokens_multiplier: Retry allowance factor after token exhaustion; defaults to 1.5.
+            output_tokens_multiplier: Finite retry allowance factor above 1.0; defaults to 1.5.
+
+        Raises:
+            ValueError: If the attempt limit or output-token multiplier is invalid.
         """
+        if isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or max_attempts < 1:
+            raise ValueError("MAX_ATTEMPTS must be a positive integer.")
+        try:
+            valid_multiplier = isfinite(output_tokens_multiplier) and output_tokens_multiplier > 1.0
+        except (TypeError, OverflowError):
+            valid_multiplier = False
+        if not valid_multiplier:
+            raise ValueError("OUTPUT_TOKENS_MULTIPLIER must be a finite number greater than 1.0.")
+
         self.api_url = api_url
         self.api_key = api_key
         self.model_name = model_name
@@ -108,7 +117,7 @@ class LLMPrompter:
         with multiprocessing.Pool(processes=self.num_processes) as pool:
             results = pool.starmap(sender, [
                 (self.api_url, self.api_key, args, self.max_attempts, self.json_schema,
-                 response_model, self.output_tokens_multiplier)
+                 self.output_tokens_multiplier, response_model)
                 for args in request_args
             ])
 
@@ -133,7 +142,7 @@ class LLMPrompter:
         request_args = self._prepare_request_args(data, images, response_model)
         return self._send_request(
             self.api_url, self.api_key, request_args, self.max_attempts,
-            self.json_schema, response_model, self.output_tokens_multiplier,
+            self.json_schema, self.output_tokens_multiplier, response_model,
             interactions=interactions)
 
     @staticmethod
@@ -149,9 +158,8 @@ class LLMPrompter:
 
     @staticmethod
     def _send_request(api_url, api_key, request_args: dict, max_attempts: int,
-                      json_schema, response_model=None,
-                      output_tokens_multiplier: float = _DEFAULT_OUTPUT_TOKENS_MULTIPLIER,
-                      interactions=None):
+                      json_schema, output_tokens_multiplier: float,
+                      response_model=None, interactions=None):
         """Request and validate an LLM response with bounded retries.
 
         Args:
@@ -160,8 +168,8 @@ class LLMPrompter:
             request_args: Prepared Responses API keyword arguments.
             max_attempts: Maximum number of request attempts.
             json_schema: Output schema used when no response model is supplied; may be None.
-            response_model: Optional Pydantic response class; None returns decoded JSON.
             output_tokens_multiplier: Factor for the next allowance after explicit token exhaustion.
+            response_model: Optional Pydantic response class; None returns decoded JSON.
             interactions: Optional list receiving rendered text and raw output for each attempt.
 
         Returns:
@@ -385,9 +393,8 @@ class LLMBasedEngine(BaseEngine):
             prompt_template_system=self.prompt_template_system,
             prompt_template_user=self.prompt_template_user,
             json_schema=self.json_schema,
-            max_attempts=self.config.getint("max_attempts", _DEFAULT_MAX_ATTEMPTS),
-            output_tokens_multiplier=self.config.getfloat(
-                "output_tokens_multiplier", _DEFAULT_OUTPUT_TOKENS_MULTIPLIER),
+            max_attempts=self.config.getint("max_attempts", 5),
+            output_tokens_multiplier=self.config.getfloat("output_tokens_multiplier", 1.5),
         )
 
     def load_prompt_template(self):

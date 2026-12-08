@@ -28,8 +28,10 @@ MENTION_MATCH_SCORE_CUTOFF = 80
 
 This example starts each chunk request at `2000` output tokens. The default
 initial allowance is `1000`, and `REASONING_EFFORT` defaults to `low`. The
-prompter allows five attempts by default and multiplies the current allowance by
-`1.5` after explicit output-token exhaustion if another attempt remains. See
+`MAX_ATTEMPTS` setting accepts positive integers and defaults to five.
+`OUTPUT_TOKENS_MULTIPLIER` accepts finite numbers greater than 1.0 and defaults
+to `1.5`. It applies after explicit output-token exhaustion if another attempt
+remains. See
 [shared retry behavior](../PROCESSING.md#llm-response-and-failure-handling).
 The engine passes only `CHUNKING_*` options to the
 [chunker factory](../PROCESSING.md#reusable-text-chunking), stripping the prefix.
