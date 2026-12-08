@@ -218,7 +218,7 @@ def test_parse_folder_exports_failed_face_diagnostics_and_normal_outputs(
                    **UNKNOWN_PERSON_FIELDS)
     invalid = dict(valid, name='private-mismatched-name')
     raw = json.dumps(invalid, ensure_ascii=False) if failure == 'selection' else '{private-malformed-response'
-    attempts = 1 if failure == 'selection' else 3
+    attempts = 1 if failure == 'selection' else 5
     failed_response = OSError('private-provider-payload') if failure == 'request' else responses_result(status='completed', output_text=raw)
     provider = Mock(side_effect=[*[failed_response] * attempts, responses_result(status='completed', output_text=json.dumps(valid))])
     install_provider(monkeypatch, provider)

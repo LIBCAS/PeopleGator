@@ -354,7 +354,8 @@ def test_llm_failures_are_safe_and_keep_retry_semantics(processing, monkeypatch,
     monkeypatch.setattr(llm, "OpenAI", Mock(return_value=SimpleNamespace(responses=SimpleNamespace(create=request))))
     schema = {"type": "object", "required": ["missing"]} if failure == "schema" else None
     with caplog.at_level(logging.DEBUG):
-        result = llm.LLMPrompter._send_request("https://example.invalid", secret, {}, 2, schema)
+        result = llm.LLMPrompter._send_request(
+            "https://example.invalid", secret, {}, 2, schema, output_tokens_multiplier=1.5)
     assert result is None
     assert request.call_count == 2
     assert secret not in caplog.text
@@ -368,7 +369,8 @@ def test_llm_success_after_retry(processing, monkeypatch, caplog):
     request = Mock(side_effect=[OSError("private"), responses_result(status='completed', output_text='```json\n{"ok": true}\n```')])
     monkeypatch.setattr(llm, "OpenAI", Mock(return_value=SimpleNamespace(responses=SimpleNamespace(create=request))))
     with caplog.at_level(logging.DEBUG):
-        assert llm.LLMPrompter._send_request("https://example.invalid", "secret", {}, 2, None) == {"ok": True}
+        assert llm.LLMPrompter._send_request(
+            "https://example.invalid", "secret", {}, 2, None, output_tokens_multiplier=1.5) == {"ok": True}
     assert "LLM request completed" in caplog.text
     assert "private" not in caplog.text
 
@@ -714,7 +716,9 @@ def test_llm_last_invalid_response_is_not_logged_as_success(processing, monkeypa
     request = Mock(side_effect=[responses_result(status='completed', output_text='{"unexpected": false}'), responses_result(status='completed', output_text='{"unexpected": true}')])
     monkeypatch.setattr(llm, "OpenAI", Mock(return_value=SimpleNamespace(responses=SimpleNamespace(create=request))))
     with caplog.at_level(logging.DEBUG):
-        result = llm.LLMPrompter._send_request("https://example.invalid", "secret", {}, 2, {"type": "object", "additionalProperties": False})
+        result = llm.LLMPrompter._send_request(
+            "https://example.invalid", "secret", {}, 2,
+            {"type": "object", "additionalProperties": False}, output_tokens_multiplier=1.5)
     assert result is None
     assert "exhausted 2 attempts" in caplog.text
     assert "LLM request completed" not in caplog.text

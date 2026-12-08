@@ -13,7 +13,9 @@ Proposes a normalized person name for each detected face using its crop, marked 
 | `prompt_template_path` | True | — | JSON file defining the system/user Jinja2 prompt templates. |
 | `json_schema_path` | False | `None` | Optional JSON response schema. |
 | `reasoning_effort` | False | `low` | Reasoning effort requested from the model. |
-| `max_output_tokens` | False | `1000` | Maximum response token count. |
+| `max_output_tokens` | False | `1000` | Initial output-token allowance per request. |
+| `max_attempts` | False | `5` | Positive integer counting all prompter attempts per request. |
+| `output_tokens_multiplier` | False | `1.5` | Finite number greater than 1.0, applied after explicit output-token exhaustion. |
 | `vertical_offset` | False | `0` | Vertical context margin in multiples of median OCR line height. |
 | `horizontal_offset` | False | `0` | Horizontal context margin in multiples of median OCR line height. |
 

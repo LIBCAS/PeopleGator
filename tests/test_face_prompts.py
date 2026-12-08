@@ -77,12 +77,11 @@ def test_raw_attempts_are_retained_when_request_returns_none(monkeypatch, parall
         interactions=interactions) if parallel else prompter.process(
             {'name': 'Čapek'}, images={'crop label': 'data:image/jpeg;base64,PRIVATE'}, interactions=interactions)
     assert operation() == ([None] if parallel else None)
-    expected_count = 1 if failure == 'token-limit' else 2
-    assert create.call_count == expected_count
+    assert [call.kwargs['max_output_tokens'] for call in create.call_args_list] == (
+        [1000, 1500] if failure == 'token-limit' else [1000, 1000])
     records = interactions[0] if parallel else interactions
-    assert len(records) == expected_count
     assert records == [dict(prompt='[system]\nUse Čapek.\n[user]\nName Čapek\n[user]\ncrop label',
-                            response=None if failure == 'transport' else invalid.output_text)] * expected_count
+                            response=None if failure == 'transport' else invalid.output_text)] * 2
     assert 'PRIVATE' not in json.dumps(records) and 'private-api-key' not in json.dumps(records)
 
 
@@ -188,13 +187,13 @@ def test_matching_multiple_faces_text_only_and_unrelated_units(tmp_path, monkeyp
     create = Mock(return_value=responses_result(status='completed', output_text=raw))
     install_provider(monkeypatch, create)
     assert engine.process_document(doc) is doc
-    expected_count = 3 if fail else 1
+    expected_count = 5 if fail else 1
     assert a.face_metadata.prompts == [earlier, *b.face_metadata.prompts]
     assert len(b.face_metadata.prompts) == expected_count
     assert all(r['engine'] == 'ENTITY_MATCHING' and r['response'] == raw for r in b.face_metadata.prompts)
     assert all('Ada Lovelace' not in r['prompt'] for r in b.face_metadata.prompts)
     assert unnamed.face_metadata.prompts == protected.face_metadata.prompts == []
-    assert create.call_count == (3 if fail else 2)
+    assert create.call_count == (5 if fail else 2)
     db.create_person.assert_not_called()
 
 

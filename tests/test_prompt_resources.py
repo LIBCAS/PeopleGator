@@ -450,7 +450,7 @@ def test_matching_retries_local_validation_with_safe_diagnostics(
     assert create.call_count == len(interactions) == 2
     assert [json.loads(record['response']) for record in interactions] == [invalid, consolidated]
     assert create.call_args_list[0] == create.call_args_list[1]
-    assert 'LLM attempt 1/3: response schema validation failed (schema=MatchingResponse' in caplog.text
+    assert 'LLM attempt 1/5: response schema validation failed (schema=MatchingResponse' in caplog.text
     assert reason in caplog.text
     assert name not in caplog.text
     assert 'Czech writer' not in caplog.text

@@ -33,8 +33,16 @@ appends any JPEG images in order to the user message, and sends the messages
 and the engine's structured response schema to the OpenAI-compatible Responses
 API. The shipped templates use a static system role and render task data in the
 user role. `LLMBasedEngine` in `people_gator/engines/llm.py` owns the shared
-settings. `REASONING_EFFORT` defaults to `low`, `MAX_OUTPUT_TOKENS` defaults to
-`1000`, and the prompter allows up to three request attempts.
+settings. Configure these options in each LLM engine section.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `REASONING_EFFORT` | `low` | Reasoning effort requested from the model. |
+| `MAX_OUTPUT_TOKENS` | `1000` | Initial output-token allowance for each request, including reasoning tokens. |
+| `MAX_ATTEMPTS` | `5` | Positive integer counting all prompter attempts per request, including the first. |
+| `OUTPUT_TOKENS_MULTIPLIER` | `1.5` | Finite number greater than 1.0, applied to the current allowance after explicit output-token exhaustion. |
+
+Invalid retry settings raise a `ValueError` during prompter initialization.
 
 Every engine inheriting `LLMBasedEngine` requires a nonblank
 `PROMPT_TEMPLATE_PATH`: `LLM_FACE_ASSIGNMENT`, `LLM_BATCH_FACE_ASSIGNMENT`,
@@ -98,17 +106,23 @@ a `None` at each failed request's position.
 
 The prompter retries provider request errors, unusable provider responses
 (including unreadable usage metadata), non-completed statuses, JSON decoding
-errors and response validation failures within the existing attempt limit.
-It parses output only when the status is explicitly `completed`. Each response
-must pass its own decoding and validation before it can be returned.
+errors and response validation failures within `MAX_ATTEMPTS`. It parses output
+only when the status is explicitly `completed`. Each response must pass its own
+decoding and validation before it can be returned.
 
-`MAX_OUTPUT_TOKENS` limits the complete model output, including reasoning tokens.
-When the Responses API reports `status=incomplete` with reason
-`max_output_tokens`, the prompter logs the configured cap and returns `None`
-immediately. The configured allowance stays fixed across attempts. For the configured
-reasoning model tested with roughly 3,600 synthetic source characters, 1,500
-output tokens truncated the result while 6,000 allowed complete JSON. Choose a
-budget appropriate for the model, reasoning effort and expected mention count.
+When the Responses API reports `status=incomplete` with reason `max_output_tokens`,
+the prompter records the failure and, if another attempt remains, multiplies the
+current allowance by `OUTPUT_TOKENS_MULTIPLIER` and rounds up to an integer.
+Other failures keep the current allowance. For example, with an initial allowance
+of 6000 and a factor of 1.5, two consecutive token-exhaustion responses lead to
+allowances of 6000, 9000 and 13500. Every new sequential or parallel request starts
+from its own engine's configured initial allowance. The attempt limit bounds
+escalation per request. A document can issue many requests, each with its own limit.
+
+Each prompter attempt is one call to `responses.create`. PeopleGator uses the
+OpenAI SDK default of up to two HTTP retries for eligible errors within each
+call. The attempt limit and captured histories count prompter calls, so the
+number of HTTP transmissions can be higher. See the [OpenAI SDK retry policy](https://github.com/openai/openai-python#retries).
 
 At `DEBUG`, response diagnostics include only text length and output/reasoning
 token counts. Genuine JSON decoding errors identify whether decoding failed in

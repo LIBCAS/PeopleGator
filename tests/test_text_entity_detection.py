@@ -245,13 +245,13 @@ def test_failed_detection_stops_parser_after_previous_checkpoint(tmp_path, monke
     parser.engines[1] = detector
     success = responses_result(status='completed', output_text=json.dumps({'entities': [entity()]}))
     invalid = responses_result(status='completed', output_text='private invalid JSON')
-    create = Mock(side_effect=[success, invalid, invalid, invalid])
+    create = Mock(side_effect=[success] + [invalid] * 5)
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
 
     with pytest.raises(RuntimeError, match='page p, chunk 1'):
         parser.process_document(doc)
 
-    assert create.call_count == 4
+    assert create.call_count == 6
     assert page.text_entities == [manual]
     assert page.text_entities[0] is manual
     engines[2].process_document.assert_not_called()
