@@ -222,13 +222,20 @@ def test_legacy_processing_logging_option_is_rejected(processing_cli, monkeypatc
     assert "unrecognized arguments: --logging-level INFO" in capsys.readouterr().err
 
 
-def test_document_milestones_and_engine_order(processing, caplog):
-    from people_gator.core.document_parser import DocumentParser
+def test_document_milestones_and_engine_order(processing, caplog, monkeypatch):
+    from people_gator.core import document_parser
 
     config = configparser.ConfigParser()
-    parser = DocumentParser(config, "cpu", ".")
+    parser = document_parser.DocumentParser(config, "cpu", ".")
     document = processing.PeopleGatorDocument(id="doc-1")
     calls = []
+    clock_values = iter([10.0, 11.25, 30.0, 32.5])
+
+    def read_clock():
+        calls.append("clock")
+        return next(clock_values)
+
+    monkeypatch.setattr(document_parser, "perf_counter", read_clock)
 
     class Engine:
         def process_document(self, document):
@@ -238,7 +245,12 @@ def test_document_milestones_and_engine_order(processing, caplog):
     parser.engines = [Engine(), Engine()]
     with caplog.at_level(logging.DEBUG):
         assert parser.process_document(document, import_from_app=True) is document
-    assert calls == parser.engines
+    assert calls == ["clock", parser.engines[0], "clock", "clock", parser.engines[1], "clock"]
+    assert [(level, message) for _, level, message in caplog.record_tuples
+            if "engine Engine completed" in message] == [
+        (logging.INFO, "Document doc-1: engine Engine completed in 1.25 s"),
+        (logging.INFO, "Document doc-1: engine Engine completed in 2.50 s"),
+    ]
     assert "doc-1: 0 pages, 2 engines" in caplog.text
     assert "has no pages" in caplog.text
     assert "DB_API is not configured" in caplog.text

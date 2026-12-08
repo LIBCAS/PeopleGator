@@ -558,6 +558,10 @@ peoplegator --config ./config.ini --log-file-path "./logs/processing-$(date +%Y%
 ```
 
 `INFO` reports initialization, document/job milestones, and output generation.
+After each successful engine invocation, the parser logs the document ID, engine
+class, and elapsed time in seconds. The duration covers the engine call itself.
+Checkpoint saving and app import/export are outside that measurement. Resumed
+runs report durations for the engines they execute.
 Use `DEBUG` for page IDs, engine selection, eligible-region and face counts,
 assignment modes, and matching outcomes. Recoverable skips and failed requests
 use `WARNING` or `ERROR` as appropriate.

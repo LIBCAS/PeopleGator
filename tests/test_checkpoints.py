@@ -4,6 +4,7 @@ from configparser import ConfigParser
 from copy import copy
 from datetime import datetime, timezone
 import json
+import logging
 from pathlib import Path
 import pickle
 import re
@@ -95,7 +96,7 @@ def test_native_checkpoint_pair(tmp_path, fmt):
 
 
 @pytest.mark.parametrize('checkpoint_index', [0, 2])
-def test_resume_with_current_settings_and_export(tmp_path, monkeypatch, checkpoint_index):
+def test_resume_with_current_settings_and_export(tmp_path, monkeypatch, checkpoint_index, caplog):
     from people_gator.core import document_parser
     from people_gator.core.layout import PeopleGatorDocument
     from people_gator.core.services import DateTimeService
@@ -131,8 +132,16 @@ def test_resume_with_current_settings_and_export(tmp_path, monkeypatch, checkpoi
     resumed.db_api_service = parser.db_api_service
     config['PARSE_FOLDER']['PROCESSING_CHECKPOINTS'] = str(tmp_path / 'resumed')
     now.return_value = datetime(2026, 12, 3, 13, 38, 8, tzinfo=timezone.utc)
-    restored = resumed.process_document(None, resume_from_checkpoint=copied, import_from_app=checkpoint_index == 0,
-                                        export_to_app=True, drop_existing_annotations=True)
+    clock_values = [10.0, 11.25, 30.0, 32.5] if checkpoint_index == 0 else []
+    monkeypatch.setattr(document_parser, 'perf_counter', Mock(side_effect=clock_values))
+    with caplog.at_level(logging.INFO, logger=document_parser.__name__):
+        restored = resumed.process_document(None, resume_from_checkpoint=copied, import_from_app=checkpoint_index == 0,
+                                            export_to_app=True, drop_existing_annotations=True)
+    expected_durations = [
+        'Document doc: engine Mock completed in 1.25 s',
+        'Document doc: engine Mock completed in 2.50 s',
+    ] if checkpoint_index == 0 else []
+    assert [message for message in caplog.messages if 'engine Mock completed' in message] == expected_durations
     assert restored.name == full.name
     assert app_import.call_count == 1
     app_export.assert_called_with(restored, parser.db_api_service, drop_existing_annotations=True)
@@ -177,20 +186,27 @@ def test_independent_runs_and_skipped_engine_sections(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('failure', ['engine', 'save'])
-def test_failure_leaves_previous_stage_usable(tmp_path, monkeypatch, failure):
+def test_failure_leaves_previous_stage_usable(tmp_path, monkeypatch, failure, caplog):
+    from people_gator.core import document_parser
     from people_gator.core.layout import PeopleGatorDocument
     parser, engines, _ = pipeline(tmp_path, monkeypatch)
+    engine_error = RuntimeError('engine failed')
 
     def fail(doc):
         doc.name = 'partial'
         if failure == 'engine':
-            raise RuntimeError('engine failed')
+            raise engine_error
         doc.unpickleable = lambda: None
         return doc
 
     engines[1].process_document.side_effect = fail
-    with pytest.raises(RuntimeError if failure == 'engine' else (AttributeError, pickle.PicklingError)):
-        parser.process_document(PeopleGatorDocument(name='before'))
+    with caplog.at_level(logging.INFO, logger=document_parser.__name__):
+        with pytest.raises(RuntimeError if failure == 'engine' else (AttributeError, pickle.PicklingError)) as error:
+            parser.process_document(PeopleGatorDocument(id='doc', name='before'))
+    completions = [message for message in caplog.messages if message.startswith('Document doc: engine Mock completed')]
+    assert len(completions) == (1 if failure == 'engine' else 2)
+    if failure == 'engine':
+        assert error.value is engine_error
     engines[2].process_document.assert_not_called()
     path, = snapshots(tmp_path)
     assert load_checkpoint(path)[0].name == 'before 0'
