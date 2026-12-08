@@ -294,7 +294,7 @@ def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
         logger.error("Document %s: app export stopped; document name is missing", document.id)
         return
 
-    db_document = db_api_service.get_document_info(document.id, library=document.library)
+    db_document = db_api_service.get_document_info(document.id, library=document.library, allow_missing=True)
     if not db_document:
         logger.info("Document %s: app lookup returned no usable record; attempting creation", document.id)
         db_document = db_api_service.create_document(document.id, document.name, library=document.library)

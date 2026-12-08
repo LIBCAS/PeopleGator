@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -600,8 +600,16 @@ def test_batch_assignment_page_requests(processing, parallel, caplog, tmp_path):
     assert "after" not in caplog.text
 
 
-@pytest.mark.parametrize("status", [200, 404, 503])
-def test_database_lookup_only_logs_failure_response_text(processing, caplog, status):
+@pytest.mark.parametrize("lookup_options", [{}, {"allow_missing": False}, {"allow_missing": True}],
+                         ids=["default", "required", "allow-missing"])
+@pytest.mark.parametrize("status, data", [
+    (200, {"source_id": "app-document"}),
+    (200, {}),
+    (403, None),
+    (404, None),
+    (503, None),
+], ids=["found", "unusable-record", "forbidden", "missing", "server-error"])
+def test_document_lookup_warning_policy(processing, caplog, status, data, lookup_options):
     from people_gator.core.db import DatabaseApiService
 
     service = object.__new__(DatabaseApiService)
@@ -609,37 +617,83 @@ def test_database_lookup_only_logs_failure_response_text(processing, caplog, sta
     service.connector = Mock()
     body = "private-lookup-response"
     response = Mock(status_code=status, text=body)
-    data = {"source_id": "app-document"}
     response.json.return_value = data
     service.connector.get.return_value = response
+
     with caplog.at_level(logging.DEBUG):
-        assert service.get_document_info("doc1", "library1") == (data if status == 200 else None)
-    if status == 503:
-        record, = caplog.records
-        assert record.levelno == logging.WARNING
-        assert record.getMessage().endswith("; API response: " + body)
-    elif status == 404:
-        record, = caplog.records
-        assert record.levelno == logging.WARNING
-        assert "lookup returned no usable record (HTTP 404" in record.getMessage()
-        assert body not in record.getMessage()
+        assert service.get_document_info("doc1", "library1", **lookup_options) is data
+
+    warnings = [record for record in caplog.records if record.levelno >= logging.WARNING]
+    if status in (403, 503):
+        record, = warnings
+        assert f"(HTTP {status};" in record.message
+        assert record.message.endswith("; API response: " + body)
+    elif status == 404 and not lookup_options.get("allow_missing"):
+        record, = warnings
+        assert "lookup returned no usable record (HTTP 404" in record.message
+        assert body not in record.message
+    elif data == {}:
+        record, = warnings
+        assert "get_document_info: unusable response object (HTTP 200)" in record.message
     else:
-        assert not caplog.records
+        assert not warnings
     assert response.json.call_count == (1 if status == 200 else 0)
 
 
-def test_http_transport_failure_propagates_without_payload(processing, caplog):
+@pytest.mark.parametrize("lookup_status", [200, 404], ids=["found", "missing"])
+def test_export_document_lookup_and_conditional_creation(processing, caplog, lookup_status):
+    from people_gator.core.db import DatabaseApiService
+    from people_gator.core.document_parser import export_document
+
+    document = processing.PeopleGatorDocument(id="doc1", name="Example document", library="library1")
+    service = object.__new__(DatabaseApiService)
+    service.api_url = "https://example.invalid"
+    service.connector = Mock()
+    document_record = {"source_id": "app-document"}
+    lookup_data = document_record if lookup_status == 200 else {
+        "detail": {"code": "not_found", "message": "Document not found"},
+    }
+    service.connector.get.side_effect = [
+        Mock(status_code=lookup_status, json=Mock(return_value=lookup_data)),
+        Mock(status_code=200, json=Mock(return_value={"items": []})),
+    ]
+    service.connector.post.return_value = Mock(
+        name="create_response", status_code=201, json=Mock(return_value=document_record),
+    )
+
+    assert export_document(document, service) is None
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+
+    expected_requests = [
+        call.get("https://example.invalid/api/v1/documents/lookup",
+                 params={"library": "library1", "document_id": "doc1"}),
+    ]
+    if lookup_status == 404:
+        expected_requests.append(call.post("https://example.invalid/api/v1/documents",
+                                           json={"library": "library1", "document_id": "doc1",
+                                                 "name": "Example document"}))
+    expected_requests.append(call.get("https://example.invalid/api/v1/face-models"))
+    assert service.connector.mock_calls == expected_requests
+
+
+@pytest.mark.parametrize("allow_missing", [False, True])
+def test_http_transport_failure_propagates_without_payload(processing, caplog, allow_missing):
     import requests
     from people_gator.core.connector import Connector
+    from people_gator.core.db import DatabaseApiService
 
-    connector = Connector("user", "password", "login", "refresh", [], login=False)
-    connector.session = Mock()
+    service = object.__new__(DatabaseApiService)
+    service.api_url = "https://example.invalid"
+    service.connector = Connector("user", "password", "login", "refresh", [], login=False)
+    service.connector.session = Mock()
     failure = requests.ConnectionError("secret-url-and-token")
-    connector.session.get.side_effect = failure
+    service.connector.session.get.side_effect = failure
     with caplog.at_level(logging.DEBUG), pytest.raises(requests.ConnectionError) as caught:
-        connector.get("https://example.invalid")
+        service.get_document_info("doc1", "library1", allow_missing=allow_missing)
     assert caught.value is failure
-    assert "HTTP operation get failed (ConnectionError)" in caplog.text
+    service.connector.session.get.assert_called_once()
+    record, = [record for record in caplog.records if record.levelno >= logging.WARNING]
+    assert "HTTP operation get failed (ConnectionError)" in record.message
     assert "secret-url-and-token" not in caplog.text
 
 
