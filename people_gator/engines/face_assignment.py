@@ -301,7 +301,7 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
         for region in faces:
             face_bounds = region.get_polygon_bounding_box()
             left, top, right, bottom = face_bounds
-            face_image = page_image[top:bottom, left:right]
+            face_image = page_image[top:bottom, left:right].copy()
             source_region = region.source_region
             context_bbox, context_image = _context_crop(page_image, source_region, vertical_offset, horizontal_offset)
             face_coordinates = _mark_face(context_image, context_bbox, face_bounds, (0, 255, 0))

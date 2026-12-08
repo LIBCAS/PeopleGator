@@ -307,6 +307,24 @@ def test_preparation_reuses_sources_and_selection_across_faces_and_images(tmp_pa
     assert local.call_count == 2  # Reuse ends at the preparation boundary.
 
 
+def test_document_parallel_prepares_independent_face_crops(tmp_path):
+    import numpy as np
+
+    doc, _ = engine_document()
+    image, page_layout = next(doc.pages_iterator())
+    image[:] = np.arange(image.shape[1], dtype=image.dtype)[None, :, None]
+    engine = make_engine(tmp_path, 'single_document_parallel')
+
+    prepared = engine.prepare_face_data(image, page_layout, doc)
+
+    assert len(prepared) == len(page_layout.faces) == 4
+    for item, face in zip(prepared, page_layout.faces):
+        assert item.face_region is face
+        left, top, right, bottom = face.get_polygon_bounding_box()
+        np.testing.assert_array_equal(item.face_image, image[top:bottom, left:right])
+        assert not np.shares_memory(item.face_image, image)
+
+
 def test_multi_selection_keeps_crop_specific_surrounding_evidence(monkeypatch):
     from people_gator.engines import face_assignment as assignment
     doc, regions = engine_document()
