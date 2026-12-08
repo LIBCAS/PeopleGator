@@ -230,23 +230,26 @@ def test_failure_atomicity(failure, caplog):
     assert 'text detection page=p chunk=1 failed' in caplog.text
 
 
-def test_failed_detection_stops_parser_after_previous_checkpoint(tmp_path, monkeypatch, caplog):
+@pytest.mark.parametrize('mode', ['sequential', 'document_parallel'])
+def test_failed_detection_stops_parser_after_previous_checkpoint(tmp_path, monkeypatch, caplog, mode):
     from people_gator.core.checkpoints import load_checkpoint
     from people_gator.core.layout import PeopleGatorTextEntityMention
     from people_gator.engines import llm
     from test_checkpoints import pipeline, snapshots
+    from test_llm_prompts import InlinePool
 
     doc = document('Karel came', 'Karel left', 'Karel came')
     page, = doc.page_layouts
     manual = PeopleGatorTextEntityMention('Manual', 'existing annotation', [(page.regions[0].lines[2], 0, 5)])
     page.text_entities.append(manual)
-    detector = engine(CHUNKING_MAX_CHARS='10')
+    detector = engine(CHUNKING_MAX_CHARS='10', PROCESSING_MODE=mode, NUM_PROCESSES='1')
     parser, engines, _ = pipeline(tmp_path, monkeypatch)
     parser.engines[1] = detector
     success = responses_result(status='completed', output_text=json.dumps({'entities': [entity()]}))
     invalid = responses_result(status='completed', output_text='private invalid JSON')
     create = Mock(side_effect=[success] + [invalid] * 5)
     monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
+    monkeypatch.setattr(llm.multiprocessing, 'Pool', InlinePool)
 
     with pytest.raises(RuntimeError, match='page p, chunk 1'):
         parser.process_document(doc)
@@ -417,22 +420,31 @@ def test_engine_passes_response_class_and_consumes_typed_result():
     assert doc.page_layouts[0].text_entities[0].page_identity.identity.name == 'Karel Čapek'
 
 
-def test_conflicting_metadata_first_wins_and_long_line_offsets():
-    doc = document('xxxxx Zeus came and Sherlock left')
-    detector = engine(CHUNKING_MAX_CHARS='15', CHUNKING_OVERLAP_CHARS='12')
+@pytest.mark.parametrize('mode', ['sequential', 'document_parallel'])
+def test_conflicting_metadata_first_wins_and_long_line_offsets(mode):
+    doc = document('xxxxx Zeus came and Sherlock left', '  ')
+    line = doc.page_layouts[0].regions[0].lines[0]
+    detector = engine(CHUNKING_MAX_CHARS='15', CHUNKING_OVERLAP_CHARS='12', PROCESSING_MODE=mode)
     def predict(data, **kwargs):
+        assert data['text'].strip()
         result = []
         for name, context in [('Zeus', 'Zeus came'), ('Sherlock', 'Sherlock left')]:
             if context in data['text']:
                 result.extend([entity(name, context, name), entity(name, context, 'conflict')])
         return result
     detector.llm_prompter = Mock(side_effect=predict)
+    detector.llm_prompter.process_parallel.side_effect = lambda requests, response_model, stop_on_failure: [
+        predict(data) for data in requests]
     detector.process_document(doc)
     mentions = doc.page_layouts[0].text_entities
     assert [(m.spans[0][1:], m.page_identity.identity.name) for m in mentions] == [((6, 10), 'Zeus'), ((20, 28), 'Sherlock')]
     assert [m.page_identity.tag_id for m in mentions] == ['person_text_001', 'person_text_002']
     assert [m.page_identity.mods_id for m in mentions] == ['MODS_PERSON_TEXT_0001', 'MODS_PERSON_TEXT_0002']
     assert all(m.page_identity.identity.peoplegator_id is None for m in mentions)
+    assert all(m.spans[0][0] is line for m in mentions)
+    if mode == 'document_parallel':
+        detector.llm_prompter.assert_not_called()
+        assert detector.llm_prompter.process_parallel.call_args.kwargs['stop_on_failure'] is True
 
 
 def test_multiline_identity_helpers():

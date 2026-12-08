@@ -158,6 +158,15 @@ class FaceAssignmentData:
         self.entity_context = entity_context or {key: [] for key in (
             "caption_entities", "surrounding_entities", "page_entities")}
 
+    def to_dict(self):
+        """Return the prompt evidence for this face in any processing mode."""
+        return {
+            "face_coordinates": self.face_coordinates,
+            "context_text": self.context_text,
+            "caption_text": self.caption_text,
+            **self.entity_context,
+        }
+
     def __repr__(self):
         """Return a diagnostic representation of the stored fields.
 
@@ -196,6 +205,7 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
 
         self.vertical_offset = self.config.getint("vertical_offset", 0)
         self.horizontal_offset = self.config.getint("horizontal_offset", 0)
+        self.processing_mode = ProcessingMode.from_string(self.config.get("processing_mode", "sequential"))
 
     def process_document(self, document: PeopleGatorDocument) -> PeopleGatorDocument:
         """Process the document with the configured engine and return it.
@@ -206,8 +216,18 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
         Returns:
             The processed document (the same instance for the built-in engines).
         """
-        for page_image, page_layout in document.pages_iterator():
-            self.process_page(page_image, page_layout, document=document)
+        if self.processing_mode == ProcessingMode.DOCUMENT_PARALLEL:
+            pages = []
+            for page_image, page_layout in document.pages_iterator():
+                face_data = self.prepare_face_data(page_image, page_layout, document)
+                logger.debug("Page %s: prepared %d LLM assignment requests", page_layout.id, len(face_data))
+                pages.append((page_layout, face_data))
+            self._assign_parallel([item for _, face_data in pages for item in face_data])
+            for page_layout, face_data in pages:
+                self.update_layout(page_layout, face_data)
+        else:
+            for page_image, page_layout in document.pages_iterator():
+                self.process_page(page_image, page_layout, document=document)
 
         return document
 
@@ -225,27 +245,41 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
         face_data = self.prepare_face_data(page_image, page_layout, document=document)
         logger.debug("Page %s: prepared %d LLM assignment requests", page_layout.id, len(face_data))
 
-        for face_item in face_data:
-            interactions = []
-            try:
-                result = self.llm_prompter(
-                    data={
-                        "face_coordinates": face_item.face_coordinates,
-                        "context_text": face_item.context_text,
-                        "caption_text": face_item.caption_text,
-                        **face_item.entity_context
-                    },
-                    images=[face_item.face_image, face_item.context_image],
-                    response_model=FaceAssignmentResult, interactions=interactions)
-            finally:
+        if self.processing_mode == ProcessingMode.PAGE_PARALLEL:
+            self._assign_parallel(face_data)
+        else:
+            for face_item in face_data:
+                interactions = []
+                try:
+                    face_item.result = self.llm_prompter(
+                        data=face_item.to_dict(), images=[face_item.face_image, face_item.context_image],
+                        response_model=FaceAssignmentResult, interactions=interactions)
+                finally:
+                    metadata = face_item.face_region.face_metadata
+                    if metadata is not None:
+                        metadata.record_interactions("LLM_FACE_ASSIGNMENT", interactions)
+
+        return self.update_layout(page_layout, face_data)
+
+    def _assign_parallel(self, face_data):
+        """Assign ordered requests and attach attempts to their original faces.
+
+        Args:
+            face_data: Prepared face requests for one page or the whole document.
+        """
+        interactions = []
+        try:
+            results = self.llm_prompter.process_parallel(
+                data_list=[item.to_dict() for item in face_data],
+                images_list=[[item.face_image, item.context_image] for item in face_data],
+                response_model=FaceAssignmentResult, interactions=interactions)
+        finally:
+            for face_item, records in zip(face_data, interactions):
                 metadata = face_item.face_region.face_metadata
                 if metadata is not None:
-                    metadata.record_interactions("LLM_FACE_ASSIGNMENT", interactions)
+                    metadata.record_interactions("LLM_FACE_ASSIGNMENT", records)
+        for face_item, result in zip(face_data, results):
             face_item.result = result
-
-        page_layout = self.update_layout(page_layout, face_data)
-
-        return page_layout
 
     def prepare_face_data(self, page_image, page_layout, document: PeopleGatorDocument) -> list[FaceAssignmentData]:
         """Build face request data from crops, relative coordinates, OCR, and captions.

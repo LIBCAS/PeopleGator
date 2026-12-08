@@ -20,6 +20,8 @@ REASONING_EFFORT = low
 MAX_OUTPUT_TOKENS = 2000
 MAX_ATTEMPTS = 5
 OUTPUT_TOKENS_MULTIPLIER = 1.5
+PROCESSING_MODE = sequential
+NUM_PROCESSES = 4
 CHUNKING_METHOD = LINES
 CHUNKING_MAX_CHARS = 4000
 CHUNKING_OVERLAP_CHARS = 400
@@ -33,6 +35,9 @@ initial allowance is `1000`, and `REASONING_EFFORT` defaults to `low`. The
 to `1.5`. It applies after explicit output-token exhaustion if another attempt
 remains. See
 [shared retry behavior](../PROCESSING.md#llm-response-and-failure-handling).
+`PROCESSING_MODE` accepts `sequential` (the default) and `document_parallel`.
+In document-parallel mode, `NUM_PROCESSES` limits concurrent chunk requests
+across the document and defaults to 4.
 The engine passes only `CHUNKING_*` options to the
 [chunker factory](../PROCESSING.md#reusable-text-chunking), stripping the prefix.
 Omitted options retain the factory defaults. Unknown chunking keys raise an
@@ -147,8 +152,12 @@ mentions are skipped individually with safe rejection counts. If the shared
 prompter returns `None`, the engine logs the page ID and chunk position and
 raises `RuntimeError`. New annotations are staged until all chunks succeed,
 so failure preserves existing annotations and publishes no new mentions.
-The parser stops before later engines run or a completed detection checkpoint
-is saved. Logs omit OCR, names, response payloads and credentials.
+Sequential detection stops before requesting the next chunk. In document-parallel
+mode, the dispatcher observes terminal failures in completion order and stops
+submitting new requests. Already-dispatched requests finish, and mentions are
+still considered in source order. The parser stops before later engines run or
+a completed detection checkpoint is saved. Logs omit OCR, names, response
+payloads and credentials.
 
 PeopleGator writes and reloads linked and unlinked
 [PAGE XML text mentions](../OUTPUT_FORMATS.md#page-text-mentions), including their

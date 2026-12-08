@@ -148,19 +148,22 @@ def test_assignment_modes_attach_exact_attempts_to_only_participating_faces(tmp_
 
 
 @pytest.mark.skipif('fork' not in multiprocessing.get_all_start_methods(), reason='POSIX fork smoke test')
-def test_real_pool_returns_worker_records_to_original_faces(tmp_path, monkeypatch):
+@pytest.mark.parametrize('mode', ['document_parallel', 'single_page_parallel', 'single_document_parallel'])
+def test_real_pool_returns_worker_records_to_original_faces(tmp_path, monkeypatch, mode):
     from test_face_assignment_text_entities import make_engine
-    from people_gator.core.layout import PeopleGatorFaceRegionLayout
-    engine = make_engine(tmp_path, 'document_parallel')
+    engine = make_engine(tmp_path, mode)
     engine.llm_prompter.num_processes = 2
-    llm = install_provider(monkeypatch, Mock(return_value=responses_result(status='completed', output_text='{"faces": []}')))
+    raw = ('{"name_normalized": null, "name_in_text": null}' if mode.startswith('single')
+           else '{"faces": []}')
+    llm = install_provider(monkeypatch, Mock(return_value=responses_result(status='completed', output_text=raw)))
     monkeypatch.setattr(llm.multiprocessing, 'Pool', multiprocessing.get_context('fork').Pool)
     doc = diagnostic_document()
-    engine.process_document(doc)
-    faces = [f for p in doc.page_layouts for f in p.regions if isinstance(f, PeopleGatorFaceRegionLayout)]
+    faces = doc.faces
+    assert engine.process_document(doc) is doc
+    assert all(original is current for original, current in zip(faces, doc.faces))
     assert len(faces) == 6
     assert all(len(f.face_metadata.prompts) == 1 for f in faces)
-    assert all(f.face_metadata.prompts[0]['response'] == '{"faces": []}' for f in faces)
+    assert all(f.face_metadata.prompts[0]['response'] == raw for f in faces)
 
 
 @pytest.mark.parametrize('fail', [False, True])
@@ -451,8 +454,11 @@ def test_empty_parallel_requests_do_not_change_the_output_collection(monkeypatch
     create.assert_not_called()
 
 
-@pytest.mark.parametrize('mode', ['single', 'sequential', 'page_parallel', 'document_parallel'])
-def test_assignment_preserves_failed_faces_and_applies_successes(tmp_path, monkeypatch, mode, caplog):
+@pytest.mark.parametrize('mode, pool_sizes', [
+    ('single', []), ('single_page_parallel', [4, 2]), ('single_document_parallel', [6]),
+    ('sequential', []), ('page_parallel', [2, 1]), ('document_parallel', [3]),
+])
+def test_assignment_preserves_failed_faces_and_applies_successes(tmp_path, monkeypatch, mode, pool_sizes, caplog):
     from jinja2 import Template
     from test_face_assignment_text_entities import make_engine
     from test_llm_prompts import InlinePool
@@ -460,7 +466,7 @@ def test_assignment_preserves_failed_faces_and_applies_successes(tmp_path, monke
     engine = make_engine(tmp_path, mode)
     engine.llm_prompter.max_attempts = 2
     engine.llm_prompter.prompt_template_system = None
-    single = mode == 'single'
+    single = mode.startswith('single')
     engine.llm_prompter.prompt_template_user = Template(
         '{{ face_coordinates | tojson }}' if single else '{{ faces | tojson }}')
     attempts = []
@@ -478,11 +484,14 @@ def test_assignment_preserves_failed_faces_and_applies_successes(tmp_path, monke
 
     llm = install_provider(monkeypatch, create)
     monkeypatch.setattr(llm.multiprocessing, 'Pool', InlinePool)
+    process_parallel = Mock(wraps=engine.llm_prompter.process_parallel)
+    monkeypatch.setattr(engine.llm_prompter, 'process_parallel', process_parallel)
     doc = diagnostic_document()
     faces = doc.faces
     identities = [face.face_metadata.page_identity.identity for face in faces]
     original_names = [identity.name for identity in identities]
     assert engine.process_document(doc) is doc
+    assert [len(call.kwargs['data_list']) for call in process_parallel.call_args_list] == pool_sizes
 
     batch_size = 1 if single else 2
     failed = faces[batch_size:2 * batch_size]

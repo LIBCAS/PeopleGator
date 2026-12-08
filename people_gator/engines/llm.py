@@ -10,6 +10,7 @@ from typing import Any
 from openai import APIError, OpenAI
 from jinja2 import Template, TemplateError, meta
 from functools import partial
+from queue import SimpleQueue
 from jsonschema import validate, ValidationError
 from pydantic import ValidationError as PydanticValidationError
 
@@ -51,11 +52,11 @@ class LLMPrompter:
             prompt_template_user: Optional Jinja2 user-prompt source.
             json_schema: Optional output schema used when no response model is supplied.
             max_attempts: Positive integer covering all prompter attempts; defaults to 5.
-            num_processes: Parallel request pool size; defaults to 4.
+            num_processes: Positive integer parallel request pool size; defaults to 4.
             output_tokens_multiplier: Finite retry allowance factor above 1.0; defaults to 1.5.
 
         Raises:
-            ValueError: If the attempt limit or output-token multiplier is invalid.
+            ValueError: If the attempt limit, output-token multiplier or pool size is invalid.
         """
         if isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or max_attempts < 1:
             raise ValueError("MAX_ATTEMPTS must be a positive integer.")
@@ -65,6 +66,8 @@ class LLMPrompter:
             valid_multiplier = False
         if not valid_multiplier:
             raise ValueError("OUTPUT_TOKENS_MULTIPLIER must be a finite number greater than 1.0.")
+        if isinstance(num_processes, bool) or not isinstance(num_processes, int) or num_processes < 1:
+            raise ValueError("NUM_PROCESSES must be a positive integer.")
 
         self.api_url = api_url
         self.api_key = api_key
@@ -97,7 +100,8 @@ class LLMPrompter:
         """
         return self.process(data, images, response_model, interactions=interactions)
 
-    def process_parallel(self, data_list: list[dict], images_list: list[list|dict|None]|None = None, response_model=None, interactions=None):
+    def process_parallel(self, data_list: list[dict], images_list: list[list|dict|None]|None = None,
+                         response_model=None, interactions=None, *, stop_on_failure=False):
         """Return one validated or decoded response or None per request, in input order.
 
         Args:
@@ -106,24 +110,51 @@ class LLMPrompter:
             response_model: Optional Pydantic response class; None returns decoded JSON.
             interactions: Optional output list receiving one attempt list per request,
                 in input order; existing entries are preserved, including on request failure.
+            stop_on_failure: Stop submitting requests after a terminal failure is observed.
+                In-flight requests finish. Unsent requests have None results and empty histories.
         """
+        if not data_list:
+            return []
         if images_list is None:
             images_list = [None] * len(data_list)
 
         logger.debug("Preparing %d parallel LLM requests with %d processes", len(data_list), self.num_processes)
-        request_args = [self._prepare_request_args(data, images, response_model) for data, images in zip(data_list, images_list)]
-
+        requests = [
+            (self.api_url, self.api_key, self._prepare_request_args(data, images, response_model),
+             self.max_attempts, self.json_schema, self.output_tokens_multiplier, response_model)
+            for data, images in zip(data_list, images_list)
+        ]
         sender = self._send_request if interactions is None else self._send_request_with_interactions
         with multiprocessing.Pool(processes=self.num_processes) as pool:
-            results = pool.starmap(sender, [
-                (self.api_url, self.api_key, args, self.max_attempts, self.json_schema,
-                 self.output_tokens_multiplier, response_model)
-                for args in request_args
-            ])
+            if stop_on_failure:
+                results = [None] * len(requests)
+                # Pool callbacks signal completion order. get() still raises unexpected worker errors.
+                completed = SimpleQueue()
+                pending = {}
+                submitted = 0
+                stopped = False
+                while True:
+                    while not stopped and submitted < len(requests) and len(pending) < self.num_processes:
+                        notify = lambda _, index=submitted: completed.put(index)
+                        pending[submitted] = pool.apply_async(
+                            sender, requests[submitted], callback=notify, error_callback=notify)
+                        submitted += 1
+                    if not pending:
+                        break
+                    index = completed.get()
+                    result = pending.pop(index).get()
+                    results[index] = result
+                    response = result if interactions is None else result[0]
+                    if response is None and not stopped:
+                        stopped = True
+                        logger.info("Parallel LLM dispatch stopped after a failed request; %d requests not dispatched",
+                                    len(requests) - submitted)
+            else:
+                results = pool.starmap(sender, requests)
 
         if interactions is not None:
-            interactions.extend(records for _, records in results)
-            results = [result for result, _ in results]
+            interactions.extend(entry[1] if entry is not None else [] for entry in results)
+            results = [entry[0] if entry is not None else None for entry in results]
 
         return results
 
@@ -394,6 +425,7 @@ class LLMBasedEngine(BaseEngine):
             prompt_template_user=self.prompt_template_user,
             json_schema=self.json_schema,
             max_attempts=self.config.getint("max_attempts", 5),
+            num_processes=self.config.getint("num_processes", 4),
             output_tokens_multiplier=self.config.getfloat("output_tokens_multiplier", 1.5),
         )
 

@@ -161,12 +161,14 @@ def test_engine_factory_passes_shared_retry_configuration(method, settings, allo
 @pytest.mark.parametrize('option,value,message', [
     ('MAX_ATTEMPTS', '0', 'must be a positive integer'),
     ('MAX_ATTEMPTS', '-1', 'must be a positive integer'),
+    ('NUM_PROCESSES', '0', 'must be a positive integer'),
+    ('NUM_PROCESSES', '-1', 'must be a positive integer'),
     ('OUTPUT_TOKENS_MULTIPLIER', '0.5', r'must be a finite number greater than 1\.0'),
     ('OUTPUT_TOKENS_MULTIPLIER', '1', r'must be a finite number greater than 1\.0'),
     ('OUTPUT_TOKENS_MULTIPLIER', 'nan', r'must be a finite number greater than 1\.0'),
     ('OUTPUT_TOKENS_MULTIPLIER', 'inf', r'must be a finite number greater than 1\.0'),
 ])
-def test_engine_factory_rejects_invalid_retry_configuration(option, value, message, tmp_path, monkeypatch):
+def test_engine_factory_rejects_invalid_llm_configuration(option, value, message, tmp_path, monkeypatch):
     from people_gator.core.document_parser import engine_factory
     from people_gator.engines import llm
 
@@ -253,6 +255,53 @@ class InlinePool:
 
     def starmap(self, function, arguments):
         return [function(*args) for args in arguments]
+
+    def apply_async(self, function, args, callback, error_callback):
+        result = function(*args)
+        callback(result)
+        return NS(get=lambda: result)
+
+
+@pytest.mark.parametrize('method', [method for method in ENGINE_METHODS if method != 'ENTITY_MATCHING'])
+@pytest.mark.parametrize('mode', [None, 'SeQuEnTiAl', 'PaGe_PaRaLlEl', 'DoCuMeNt_PaRaLlEl', 'unknown'])
+def test_engine_processing_mode_configuration(method, mode, tmp_path):
+    from people_gator.core.document_parser import engine_factory
+    from people_gator.enums import ProcessingMode
+
+    (tmp_path / 'prompt.json').write_text('{"user": "Prompt"}', encoding='utf-8')
+    options = {'METHOD': method, 'PROMPT_TEMPLATE_PATH': 'prompt.json'}
+    if mode is not None:
+        options['PROCESSING_MODE'] = mode
+    config = ConfigParser()
+    config.read_dict({'ENGINE_1': options})
+    if mode == 'unknown' or (mode == 'PaGe_PaRaLlEl' and method.startswith('TEXT_')):
+        with pytest.raises(ValueError, match='processing mode|PROCESSING_MODE'):
+            engine_factory(config['ENGINE_1'], config_path=str(tmp_path), device='cpu')
+    else:
+        engine = engine_factory(config['ENGINE_1'], config_path=str(tmp_path), device='cpu')
+        assert engine.processing_mode is ProcessingMode[(mode or 'sequential').upper()]
+
+
+@pytest.mark.parametrize('method', ENGINE_METHODS)
+@pytest.mark.parametrize('count', [None, 1, 3])
+def test_shared_worker_count_reaches_pool(method, count, tmp_path, monkeypatch):
+    from people_gator.core.document_parser import engine_factory
+    from people_gator.engines import llm
+
+    (tmp_path / 'prompt.json').write_text('{"user": "Prompt"}', encoding='utf-8')
+    config = ConfigParser()
+    config.read_dict({'ENGINE_1': {'METHOD': method, 'PROMPT_TEMPLATE_PATH': 'prompt.json'}})
+    if count is not None:
+        config['ENGINE_1']['NUM_PROCESSES'] = str(count)
+    pool = Mock(side_effect=InlinePool)
+    monkeypatch.setattr(llm.multiprocessing, 'Pool', pool)
+    create = Mock(return_value=responses_result(status='completed', output_text='{}'))
+    monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
+    engine = engine_factory(config['ENGINE_1'], config_path=str(tmp_path), device='cpu')
+    assert engine.llm_prompter.process({}) == {}
+    pool.assert_not_called()
+    assert engine.llm_prompter.process_parallel([{}]) == [{}]
+    pool.assert_called_once_with(processes=4 if count is None else count)
 
 
 @pytest.mark.parametrize('parallel', [False, True])

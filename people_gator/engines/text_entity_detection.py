@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, PrivateAttr, ValidationError, field_validator, model_validator
 
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
+from people_gator.enums import ProcessingMode
 from people_gator.core.layout import (
     PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorPageIdentity, PeopleGatorTextEntityMention,
     new_text_identity_ids,
@@ -203,6 +204,9 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
             config_path: Base directory for configured LLM resource paths.
         """
         super().__init__(config, device, config_path)
+        self.processing_mode = ProcessingMode.from_string(self.config.get('processing_mode', 'sequential'))
+        if self.processing_mode == ProcessingMode.PAGE_PARALLEL:
+            raise ValueError('TEXT_ENTITY_DETECTION does not support PROCESSING_MODE=page_parallel')
         self.chunker = text_chunker_factory({key.upper().removeprefix('CHUNKING_'): value
                                             for key, value in self.config.items()
                                             if key.upper().startswith('CHUNKING_')})
@@ -230,12 +234,22 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                     # Keep malformed annotations outside the deduplication index.
                     continue
             existing_spans[id(page)] = occurrences
-        for number, chunk in enumerate(self.chunker.chunk_document(document).chunks):
+        chunks = self.chunker.chunk_document(document).chunks
+        parallel = self.processing_mode == ProcessingMode.DOCUMENT_PARALLEL
+        if parallel:
+            results = iter(self.llm_prompter.process_parallel(
+                [{'text': chunk.text} for chunk in chunks if chunk.text.strip()],
+                response_model=TextEntityDetectionResult, stop_on_failure=True))
+
+        for number, chunk in enumerate(chunks):
             if not chunk.text.strip():
                 continue
             try:
-                result = self.llm_prompter({'text': chunk.text},
-                                           response_model=TextEntityDetectionResult)
+                if parallel:
+                    result = next(results)
+                else:
+                    result = self.llm_prompter({'text': chunk.text},
+                                               response_model=TextEntityDetectionResult)
                 if result is not None:
                     result = TextEntityDetectionResult.model_validate(result)
             except ValidationError:
