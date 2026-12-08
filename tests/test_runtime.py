@@ -1,6 +1,7 @@
 """Smoke checks for an installed package; no model downloads or live services."""
 
 import importlib
+from importlib.metadata import version
 import os
 from pathlib import Path
 import subprocess
@@ -186,9 +187,18 @@ assert response.success
         rendered = cv2.imread(str(tmp_path / "results" / "renders" / "P0001.jpg"))
         assert rendered is not None and rendered.shape == (64, 64, 3)
     assert "Processing CLI initialized" in log_path.read_text(encoding="utf-8")
+    installed_version = version("people-gator")
     page = etree.parse(str(output_page / "P0001.xml"))
     assert page.xpath("//*[local-name()='Unicode']/text()") == ["Test page"]
     assert page.xpath("//*[local-name()='Page']/@imageWidth") == ["64"]
+    assert page.xpath(
+        "//*[local-name()='MetadataItem'][@type='processingStep']"
+        "[@name='Face detection and analysis and named entity recognition']/@value"
+    ) == [f"PeopleGator v{installed_version}"]
     alto = etree.parse(str(output_alto / "P0001.xml"))
     assert alto.xpath("//*[local-name()='String']/@CONTENT") == ["Test", "page"]
     assert alto.xpath("//*[local-name()='Page']/@WIDTH") == ["64"]
+    assert alto.xpath(
+        "//*[local-name()='processingSoftware'][*[local-name()='softwareName']='PeopleGator']"
+        "/*[local-name()='softwareVersion']/text()"
+    ) == [installed_version]
