@@ -75,6 +75,10 @@ python -m pip install -e '.[full,test]'  # editable development install and test
 
 The `client`, `api` and `worker` extras install only the pinned DocAPI distribution and its transitive dependencies. They do not install the PeopleGator processing stack (AnnoPage, pero-ocr, PyTorch, Ultralytics or LLM libraries). DocAPI itself currently requires NumPy and OpenCV, so those remain transitive dependencies. The `tool` extra provides all local processing dependencies without DocAPI; `full` combines both sets. To execute local processing jobs from a worker, install `.[worker,tool]` or `.[full]` so the worker subprocess has the processing dependencies. The `test` extra installs only test/build tooling and can be combined with any application extra.
 
+PeopleGator reads its runtime version from the installed distribution metadata.
+After changing the version in `pyproject.toml`, rerun the editable installation
+command to refresh that metadata.
+
 Upstream Git dependencies are pinned to commits; published dependencies use compatible requirements rather than a complete lock file. The selected PyTorch build must support your Python version and CPU/CUDA platform. OpenCV may require system graphics libraries on Linux.
 
 Prepare a compatible face/keypoint model and an INI configuration for the stages you intend to run. Models, prompts, credentials, the PeopleGatorApp service, and the DocAPI server's database configuration are supplied separately; installing an extra does not start a service.

@@ -35,9 +35,6 @@ def run(*args, cwd):
 
 def test_metadata_and_direct_dependencies():
     project = CONFIG["project"]
-    metadata = {}
-    exec((ROOT / "people_gator/globals.py").read_text(), metadata)
-    assert project["version"] == metadata["software_version"]
     assert project["readme"] == "README.md"
     assert (ROOT / project["license"]["file"]).is_file()
 
@@ -84,6 +81,19 @@ def test_metadata_and_direct_dependencies():
                 assert len(revision) == 40 and all(c in "0123456789abcdef" for c in revision)
 
 
+def test_installed_runtime_version(tmp_path):
+    run(sys.executable, "-I", "-c", """
+from importlib.metadata import version
+import sys
+
+from people_gator.globals import software_fullname, software_version
+
+expected_version = sys.argv[1]
+assert version("people-gator") == software_version == expected_version
+assert software_fullname == f"PeopleGator v{expected_version}"
+""", CONFIG["project"]["version"], cwd=tmp_path)
+
+
 @pytest.fixture(scope="module")
 def wheel(tmp_path_factory):
     dist = tmp_path_factory.mktemp("dist")
@@ -107,6 +117,7 @@ def test_wheel_contents_and_metadata(wheel):
         metadata_path, = (name for name in files if name.endswith(".dist-info/METADATA"))
         metadata = BytesParser().parsebytes(archive.read(metadata_path))
         assert metadata["Name"] == CONFIG["project"]["name"]
+        assert metadata["Version"] == CONFIG["project"]["version"]
         assert metadata["Requires-Python"] == CONFIG["project"]["requires-python"]
         assert set(metadata.get_all("Provides-Extra")) == set(CONFIG["project"]["optional-dependencies"])
         for dependency in metadata.get_all("Requires-Dist"):
@@ -132,14 +143,19 @@ def test_clean_wheel_install(wheel, tmp_path):
     # Run away from the checkout so namespace-package discovery errors surface.
     output = run(str(python), "-I", "-c", """
 import importlib.metadata as metadata
-from people_gator.globals import software_version
+import json
+import sys
+
+from people_gator.globals import software_fullname, software_version
 from people_gator.core.services import UuidService
 from people_gator.enums import ProcessingMode
-import json
+
 distribution = metadata.distribution('people-gator')
-assert distribution.version == software_version
+expected_version = sys.argv[1]
+assert distribution.version == software_version == expected_version
+assert software_fullname == f"PeopleGator v{expected_version}"
 print(json.dumps({entry.name: entry.value for entry in distribution.entry_points}))
-""", cwd=tmp_path)
+""", CONFIG["project"]["version"], cwd=tmp_path)
     assert json.loads(output) == CONFIG["project"]["scripts"]
     for command in CONFIG["project"]["scripts"]:
         assert (scripts / (command + (".exe" if os.name == "nt" else ""))).is_file()
