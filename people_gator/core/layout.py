@@ -1626,13 +1626,28 @@ class PeopleGatorDocument:
         if consistent:
             self.distribute_text_entity_identities(consistent)
 
-    def assign_face_name(self, page, face, name):
+    def identity_reference_counts(self):
+        """Count occurrence uses of wrappers and occurrence or cluster uses of people."""
+        wrapper_counts = Counter()
+        person_counts = Counter(cluster.identity for cluster in set(self.text_entity_clusters)
+                                if cluster.identity is not None)
+        occurrences = {occurrence for page in self.page_layouts for occurrence in _identity_occurrences(page)}
+        for occurrence in occurrences:
+            wrapper = occurrence.page_identity
+            if wrapper is not None:
+                wrapper_counts[wrapper] += 1
+                if wrapper.identity is not None:
+                    person_counts[wrapper.identity] += 1
+        return wrapper_counts, person_counts
+
+    def assign_face_name(self, page, face, name, identity_counts):
         """Apply a name proposal to one face, retaining its app link and local metadata.
 
         Args:
             page: Original page containing the face.
             face: Face whose assignment is being updated.
             name: Nonblank normalized name returned for this occurrence.
+            identity_counts: Current wrapper and person counts for this engine run.
         """
         metadata = face.face_metadata
         wrapper = metadata.page_identity
@@ -1640,29 +1655,19 @@ class PeopleGatorDocument:
         if person.name == name:
             return
 
-        shared_person = any(cluster.identity is person for cluster in self.text_entity_clusters)
-        shared_wrapper = False
-        for layout in self.page_layouts:
-            for occurrence in _identity_occurrences(layout):
-                if occurrence is metadata or occurrence.page_identity is None:
-                    continue
-                other = occurrence.page_identity
-                if other is wrapper:
-                    shared_wrapper = True
-                    break
-                if other.identity is person:
-                    shared_person = True
-            if shared_wrapper:
-                break
-
-        if shared_wrapper:
+        wrapper_counts, person_counts = identity_counts
+        if wrapper_counts[wrapper] > 1:
             tag_id = get_next_region_id(page, prefix="person")
             mods_id = get_next_mods_id(page, prefix="MODS_PERSON")
             metadata.page_identity = copy(wrapper)
             metadata.page_identity.tag_id = tag_id
             metadata.page_identity.mods_id = mods_id
-        if shared_wrapper or shared_person:
+            wrapper_counts[wrapper] -= 1
+            wrapper_counts[metadata.page_identity] = 1
+        if person_counts[person] > 1:
             metadata.page_identity.identity = deepcopy(person)
+            person_counts[person] -= 1
+            person_counts[metadata.page_identity.identity] = 1
         metadata.page_identity.identity.name = name
 
     def consolidate_page_identities(self):
