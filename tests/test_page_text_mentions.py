@@ -165,6 +165,7 @@ def test_page_mentions_extend_native_custom_and_round_trip(annotated_page, valid
     assert multiline.spans == [(lines[2], 7, 10), (lines[1], 0, 5)]
     assert all(mention.context == '' for mention in reloaded.text_entities)
     face, = reloaded.faces
+    assert first_mention.page_identity is multiline.page_identity is face.face_metadata.page_identity
     assert face.source_region.id == 'photo'
     assert face.source_region.graphical_metadata.description == 'A photograph'
     assert face.face_metadata.to_dict() == annotated_page.faces[0].face_metadata.to_dict()
@@ -515,7 +516,7 @@ def test_page_identity_import_preserves_typed_values_and_optional_defaults(annot
     }
     linked, unresolved = custom['text_entities']
     linked['page_identity'] = expected
-    unresolved['page_identity'] = {'tag_id': 'local', 'mods_id': 'mods', 'identity': {},
+    unresolved['page_identity'] = {'tag_id': 'local', 'mods_id': 'other-mods', 'identity': {},
                                    'record_identifier': None, 'used_ai_models': None}
     line.set('custom', json.dumps(custom))
 
@@ -770,6 +771,48 @@ def test_offline_cluster_rebuild_preserves_explicit_face_member_identity(annotat
     assert cluster.identity is first.page_identity.identity
     assert multiline.page_identity is original_wrapper and original_wrapper.identity is cluster.identity
     assert portrait.face_metadata.page_identity is face_wrapper and face_wrapper.identity is cluster.identity
+
+
+def test_page_load_keeps_conflicting_face_and_mention_snapshots(annotated_page, caplog):
+    from copy import deepcopy
+
+    original = annotated_page.text_entities[0].page_identity
+    conflicting = deepcopy(original.identity)
+    conflicting.description = 'Different confirmed description'
+    annotated_page.faces[0].face_metadata.page_identity.identity = conflicting
+
+    reloaded = parse_layout(serialized_page(annotated_page))
+
+    face_wrapper = reloaded.faces[0].face_metadata.page_identity
+    first, _, multiline = reloaded.text_entities
+    assert face_wrapper.identity.to_dict() == conflicting.to_dict()
+    assert first.page_identity.identity.to_dict() == original.identity.to_dict()
+    assert first.page_identity is not face_wrapper
+    assert multiline.page_identity is not face_wrapper
+    assert multiline.page_identity is not first.page_identity
+    assert 'inconsistent linked snapshots' in caplog.text
+
+
+def test_detaching_mentions_does_not_clear_a_shared_face_link(annotated_page):
+    from people_gator.core.layout import PeopleGatorDocument
+
+    page = parse_layout(serialized_page(annotated_page))
+    doc = PeopleGatorDocument(page_layouts=[page])
+    first, unresolved, multiline = page.text_entities
+    wrapper = page.faces[0].face_metadata.page_identity
+    assert first.page_identity is multiline.page_identity is wrapper
+    before = wrapper.to_dict()
+
+    doc.build_text_entity_clusters(drop_mentions_identities=True)
+
+    cluster, = doc.text_entity_clusters
+    assert cluster.text_entities == [first, multiline]
+    assert cluster.identity is wrapper.identity
+    assert wrapper.to_dict() == before
+    assert first.page_identity.identity is multiline.page_identity.identity is None
+    assert unresolved.page_identity is None
+    assert len({wrapper.tag_id, first.page_identity.tag_id, multiline.page_identity.tag_id}) == 3
+    assert len({wrapper.mods_id, first.page_identity.mods_id, multiline.page_identity.mods_id}) == 3
 
 
 def test_refresh_shares_same_app_person_across_separate_clusters(annotated_page, tmp_path):

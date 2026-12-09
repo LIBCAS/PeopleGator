@@ -416,7 +416,13 @@ The authoritative [app payload, eligibility and retry limitations](OUTPUT_FORMAT
 
 ### Linked text identities
 
-PAGE loading rebuilds linked clusters by app ID. When the member snapshots
+After entity matching and after PAGE loading, faces and mentions with the
+same linked app ID share one page identity when their person snapshots agree.
+The page keeps the first wrapper in face order followed by mention order and
+retains its record metadata, with colliding person XML identifiers repaired
+locally. A person's occurrences on different pages keep separate page wrappers.
+
+PAGE document loading rebuilds linked clusters by app ID. When the member snapshots
 agree, they share an existing person object. When they disagree, the members
 keep their snapshots and the rebuilt cluster has no consolidated identity.
 The loader logs the inconsistency. See

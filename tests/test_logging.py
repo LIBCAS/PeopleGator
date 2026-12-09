@@ -388,7 +388,9 @@ def test_matching_candidates_preserve_identity(processing, count, caplog):
         "image", "MODS_IMAGE", title="Czech writer"))
     face = processing.PeopleGatorFaceRegionLayout("face1", None, None, source)
     identity = processing.PeopleGatorIdentity("private-name", None)
-    face.face_metadata = processing.PeopleGatorFaceMetadata("face1", "MODS_FACE", SimpleNamespace(identity=identity), *[processing.Position(0, 0) for _ in range(5)])
+    wrapper = processing.PeopleGatorPageIdentity("person_001", "MODS_PERSON_0001", identity)
+    face.face_metadata = processing.PeopleGatorFaceMetadata(
+        "face1", "MODS_FACE", wrapper, *[processing.Position(0, 0) for _ in range(5)])
     page = processing.PeopleGatorPageLayout("P1", (100, 100))
     page.regions = [face]
     engine = object.__new__(EntityMatchingEngine)

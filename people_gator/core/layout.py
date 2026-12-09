@@ -4,6 +4,7 @@ import cv2
 import json
 import numpy as np
 from collections.abc import Iterable
+from copy import copy
 
 from lxml import etree as ET
 from typing import Tuple
@@ -584,7 +585,12 @@ class PeopleGatorFaceMetadata(AnnoPageBaseMetadata):
             globals.mods_xml_prefix: globals.mods_xml_namespace
         }
 
-        named_entity_tag = tags.xpath(f"./alto:NamedEntityTag[alto:XmlData/mods:mods[@ID='{self.page_identity.mods_id}']]", namespaces=ns)
+        # Existing source tags have qualified names. Tags appended by this
+        # writer inherit the default namespace when the tree is serialized.
+        named_entity_tag = tags.xpath(
+            "./alto:NamedEntityTag[alto:XmlData/mods:mods[@ID=$mods_id]] | "
+            "./NamedEntityTag[XmlData/mods:mods[@ID=$mods_id]]",
+            namespaces=ns, mods_id=self.page_identity.mods_id)
         if not named_entity_tag:
             self.page_identity.to_altoxml(tags)
 
@@ -1042,6 +1048,66 @@ class PeopleGatorPageLayout(AnnoPagePageLayout):
     def faces(self):
         """Return the face regions in layout order."""
         return [region for region in self.regions if isinstance(region, PeopleGatorFaceRegionLayout)]
+
+    def consolidate_page_identities(self, cluster_people=()):
+        """Share the first wrapper for each linked person with agreeing snapshots.
+
+        Faces are visited in layout order, followed by mentions. Return person
+        objects replaced by consolidation so the document can keep their other
+        references shared. Prefer an existing cluster person when available.
+
+        Args:
+            cluster_people: Person objects already used by the document's clusters.
+        """
+        groups = {}
+        for occurrence in _identity_occurrences(self):
+            wrapper = occurrence.page_identity
+            person = wrapper.identity if wrapper is not None else None
+            if person is not None and person.peoplegator_id is not None:
+                groups.setdefault(person.peoplegator_id, []).append(occurrence)
+
+        replacements = {}
+        for occurrences in groups.values():
+            first = occurrences[0].page_identity
+            people = dict.fromkeys(occurrence.page_identity.identity for occurrence in occurrences)
+            if len(people) == 1 and all(occurrence.page_identity is first for occurrence in occurrences):
+                continue
+            if any(not first.identity.has_same_person_fields(person) for person in people):
+                logger.warning("Page %s has inconsistent linked snapshots; original identities preserved", self.id)
+                continue
+            person = next((person for person in people if person in cluster_people), first.identity)
+            replacements.update((original, person) for original in people if original is not person)
+            first.identity = person
+            for occurrence in occurrences:
+                occurrence.page_identity = first
+
+        self._repair_linked_identity_ids()
+        return replacements
+
+    def _repair_linked_identity_ids(self):
+        """Repair collisions on linked wrappers without renumbering unique IDs."""
+        reserved = _non_person_xml_ids(self)
+        linked = {}
+        for occurrence in _identity_occurrences(self):
+            wrapper = occurrence.page_identity
+            if wrapper is None:
+                continue
+            if wrapper.identity is None or wrapper.identity.peoplegator_id is None:
+                reserved.update((wrapper.tag_id, wrapper.mods_id))
+            else:
+                linked.setdefault(wrapper, isinstance(occurrence, PeopleGatorFaceMetadata))
+
+        # Keep unique existing values, including those on records visited later.
+        used = reserved | {value for wrapper in linked for value in (wrapper.tag_id, wrapper.mods_id)}
+        for wrapper, face in linked.items():
+            if wrapper.tag_id in reserved:
+                wrapper.tag_id = _next_xml_id(used, "person" if face else "person_text", 3)
+                used.add(wrapper.tag_id)
+            reserved.add(wrapper.tag_id)
+            if wrapper.mods_id in reserved:
+                wrapper.mods_id = _next_xml_id(used, "MODS_PERSON" if face else "MODS_PERSON_TEXT", 4)
+                used.add(wrapper.mods_id)
+            reserved.add(wrapper.mods_id)
 
     def resolve_text_entities(self):
         """Resolve each unique original occurrence on the page.
@@ -1527,6 +1593,9 @@ class PeopleGatorDocument:
                     clusters.append(cluster)
                     identity_to_cluster[identity_id] = cluster
 
+        face_wrappers = set(self._face_identity_wrappers()) if drop_mentions_identities else set()
+        mention_pages = ({mention: page for page in self.page_layouts for mention in page.text_entities}
+                         if face_wrappers else {})
         consistent = []
         for identity_id, cluster in identity_to_cluster.items():
             identity = cluster.identity
@@ -1537,13 +1606,45 @@ class PeopleGatorDocument:
                 continue
             if drop_mentions_identities:
                 for mention in cluster.text_entities:
-                    if mention.page_identity is not None:
+                    wrapper = mention.page_identity
+                    if wrapper is not None:
+                        if wrapper in face_wrappers:
+                            # Detach the mention without clearing the face's person.
+                            tag_id, mods_id = new_text_identity_ids(mention_pages[mention])
+                            mention.page_identity = copy(wrapper)
+                            mention.page_identity.tag_id = tag_id
+                            mention.page_identity.mods_id = mods_id
                         mention.page_identity.identity = None
             elif identity_id is not None:
                 consistent.append(cluster)
         self.text_entity_clusters = clusters
         if consistent:
             self.distribute_text_entity_identities(consistent)
+
+    def consolidate_page_identities(self):
+        """Consolidate each page and retain existing document-wide person sharing."""
+        cluster_people = set()
+        references = {}
+        for cluster in self.text_entity_clusters:
+            if cluster.identity is not None and cluster.identity.peoplegator_id is not None:
+                cluster_people.add(cluster.identity)
+                references.setdefault(cluster.identity, set()).add(cluster)
+        for page in self.page_layouts:
+            for occurrence in _identity_occurrences(page):
+                wrapper = occurrence.page_identity
+                person = wrapper.identity if wrapper is not None else None
+                if person is not None and person.peoplegator_id is not None:
+                    references.setdefault(person, set()).add(wrapper)
+
+        for page in self.page_layouts:
+            for original, person in page.consolidate_page_identities(cluster_people).items():
+                owners = references.pop(original)
+                for owner in owners:
+                    owner.identity = person
+                references[person].update(owners)
+                if original in cluster_people:
+                    cluster_people.remove(original)
+                    cluster_people.add(person)
 
     def linked_text_clusters(self, entity_id):
         """Return clusters whose only linked app ID is the supplied one.
@@ -1668,26 +1769,58 @@ class PeopleGatorDocument:
         return distributed
 
 
+def _identity_occurrences(page):
+    """Yield the original owners of page identity references.
+
+    Args:
+        page: Layout with face regions and text mentions.
+    """
+    for region in page.regions:
+        if isinstance(region, PeopleGatorFaceRegionLayout) and region.face_metadata is not None:
+            yield region.face_metadata
+    yield from page.text_entities
+
+
+def _non_person_xml_ids(page):
+    """Collect IDs already used by regions, faces and graphical metadata.
+
+    Args:
+        page: Layout whose other XML records reserve their existing IDs.
+    """
+    used = set()
+    for region in page.regions:
+        used.add(region.id)
+        if isinstance(region, AnnoPageRegionLayout) and region.graphical_metadata is not None:
+            graphical = region.graphical_metadata
+            for metadata in (graphical, graphical.caption_lines_metadata, graphical.reference_lines_metadata):
+                if metadata is not None:
+                    used.update((metadata.tag_id, metadata.mods_id))
+        if isinstance(region, PeopleGatorFaceRegionLayout) and region.face_metadata is not None:
+            metadata = region.face_metadata
+            used.update((metadata.tag_id, metadata.mods_id))
+    return used
+
+
+def _used_xml_ids(page):
+    """Collect IDs from both person wrappers and other page records.
+
+    Args:
+        page: Layout whose existing XML identifiers are reserved for allocation.
+    """
+    used = _non_person_xml_ids(page)
+    for occurrence in _identity_occurrences(page):
+        if occurrence.page_identity is not None:
+            used.update((occurrence.page_identity.tag_id, occurrence.page_identity.mods_id))
+    return used
+
+
 def new_text_identity_ids(page):
     """Allocate unused page-local tag and MODS IDs for a text identity wrapper.
 
     Args:
         page: Original page containing OCR, faces and existing local identity tags.
     """
-    used = set()
-    for region in page.regions:
-        used.add(region.id)
-        if isinstance(region, AnnoPageRegionLayout) and region.graphical_metadata is not None:
-            metadata = region.graphical_metadata
-            used.update((metadata.tag_id, metadata.mods_id))
-        if isinstance(region, PeopleGatorFaceRegionLayout) and region.face_metadata is not None:
-            metadata = region.face_metadata
-            used.update((metadata.tag_id, metadata.mods_id))
-            if metadata.page_identity is not None:
-                used.update((metadata.page_identity.tag_id, metadata.page_identity.mods_id))
-    for mention in page.text_entities:
-        if mention.page_identity is not None:
-            used.update((mention.page_identity.tag_id, mention.page_identity.mods_id))
+    used = _used_xml_ids(page)
     index = 1
     while f'person_text_{index:03}' in used or f'MODS_PERSON_TEXT_{index:04}' in used:
         index += 1
@@ -1811,6 +1944,7 @@ def pagexml_load_text_entities(page_layout, page_tree):
         except (ValueError, KeyError):
             logger.warning("PAGE %s: could not load complete text mention from %d fragments; skipping occurrence",
                            page_layout.id, len(parts))
+    page_layout.consolidate_page_identities()
 
 
 def pagexml_text_mention(parts):
@@ -1989,44 +2123,39 @@ def altoxml_postprocess_lines(page_layout, print_space_element, alto_version=ALT
 
 
 def get_next_mods_id(page_layout, prefix="MODS_FACE", padding=4):
-    """Return the first unused padded MODS ID among existing face metadata.
+    """Return the first unused padded MODS ID for a prefix.
 
     Args:
-        page_layout: Page layout supplying regions, OCR, or source references.
-        prefix: Identifier or namespace prefix.
-        padding: Zero-padding width for generated numeric suffixes.
+        page_layout: Layout with existing XML records.
+        prefix: Identifier prefix.
+        padding: Minimum width of the numeric suffix.
     """
-    regions = [region for region in page_layout.regions if isinstance(region, PeopleGatorFaceRegionLayout)]
-    existing_mods_ids = set([region.face_metadata.mods_id for region in regions if region.face_metadata and region.face_metadata.mods_id])
-
-    index = 1
-    new_id = f"{prefix}_{str(index).zfill(padding)}"
-
-    while new_id in existing_mods_ids:
-        index += 1
-        new_id = f"{prefix}_{str(index).zfill(padding)}"
-
-    return new_id
+    return _next_xml_id(_used_xml_ids(page_layout), prefix, padding)
 
 
 def get_next_region_id(page_layout, prefix, padding=3):
-    """Return the first unused padded region ID for a prefix.
+    """Return the first unused padded region or tag ID for a prefix.
 
     Args:
-        page_layout: Page layout supplying regions, OCR, or source references.
-        prefix: Identifier or namespace prefix.
-        padding: Zero-padding width for generated numeric suffixes.
+        page_layout: Layout with existing XML records.
+        prefix: Identifier prefix.
+        padding: Minimum width of the numeric suffix.
     """
-    existing_region_ids = set([region.id for region in page_layout.regions])
+    return _next_xml_id(_used_xml_ids(page_layout), prefix, padding)
 
+
+def _next_xml_id(used, prefix, padding):
+    """Return the first unused ID with the supplied prefix and padding.
+
+    Args:
+        used: IDs already in use.
+        prefix: Identifier prefix.
+        padding: Minimum width of the numeric suffix.
+    """
     index = 1
-    new_id = f"{prefix}_{str(index).zfill(padding)}"
-
-    while new_id in existing_region_ids:
+    while f"{prefix}_{str(index).zfill(padding)}" in used:
         index += 1
-        new_id = f"{prefix}_{str(index).zfill(padding)}"
-
-    return new_id
+    return f"{prefix}_{str(index).zfill(padding)}"
 
 
 def render_to_image(image, page_layout):

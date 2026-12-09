@@ -121,9 +121,11 @@ PAGE and export-only regressions exercise identical-but-stale and conflicting
 multi-page snapshots, one lookup per linked app ID, unchanged wrapper and OCR
 information, and continued export after a failed lookup. Matching regressions
 assert identity object sharing with existing faces and the person fields
-confirmed by create, selection and description updates. They exercise faces
-that share an original member identity, separate clusters for the same app
-person, and consistent PAGE snapshots after a later description update. Authority regressions
+confirmed by create, selection and description updates. Regressions check
+shared page wrappers for faces and mentions, stable first-wrapper selection,
+distinct wrappers across pages, and collision-free local XML IDs. PAGE tests
+check restored wrapper sharing, distinct original spans, preservation of
+conflicting person snapshots and safe mention detachment. Authority regressions
 cover supported app fields in PAGE, MODS, import and export, confirmed nulls,
 missing fields, and conflicts that defer local application without reposting.
 
@@ -180,7 +182,7 @@ supports a subset of models or the registry lookup fails.
 
 ## Processing checkpoints
 
-`tests/test_checkpoints.py` uses ALTO/PAGE fixtures to check native Pickle persistence of OCR, source references, identities, receipts and images. It exercises per-engine saves, ordinary read/write failures, CLI precedence, copied pairs, resumed exports and selected inspection output.
+`tests/test_checkpoints.py` uses ALTO/PAGE fixtures to check native Pickle persistence of OCR, source references, shared page and person identities, receipts and images. It exercises per-engine saves, ordinary read/write failures, CLI precedence, copied pairs, resumed exports and selected inspection output.
 
 ```bash
 python -m pytest -q tests/test_checkpoints.py

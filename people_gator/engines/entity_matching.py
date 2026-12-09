@@ -448,6 +448,7 @@ class EntityMatchingEngine(DocumentProcessingEngine, LLMBasedEngine):
                 skipped += 1
             cache[entity['entity_id']] = entity
             known.append((names, entity['entity_id']))
+        document.consolidate_page_identities()
         log_summary = logger.warning if failed or skipped else logger.info
         log_summary('Entity matching summary: %d processed; %d linked; %d failed; %d skipped',
                     len(units), linked, failed, skipped)
