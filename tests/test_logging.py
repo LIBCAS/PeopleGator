@@ -512,7 +512,7 @@ def test_populated_xml_is_independent_of_logging_level(processing, caplog):
     page = ET.fromstring(outputs[0][0])
     assert page.find("ImageRegion/Coords").get("points") == "10,20 10,40 30,40 30,20 10,20"
     root = ET.fromstring(outputs[0][1])
-    assert root.xpath("//*[local-name()='ComposedBlock']/@TAGREFS") == ["face_001"]
+    assert root.xpath("//*[local-name()='ComposedBlock']/@TAGREFS") == ["person_001 face_001"]
     assert root.xpath("//*[local-name()='nameIdentifier']/text()") == ["uuid:entity-1"]
     assert root.xpath("//*[local-name()='points']/@x") == ["12.00"] * 5
     assert outputs[0][2] == (40, 30, 0, 0)

@@ -3,7 +3,7 @@ import logging
 import cv2
 import json
 import numpy as np
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from copy import copy, deepcopy
 
@@ -13,7 +13,7 @@ from typing import Tuple
 from pero_ocr.core.layout import RegionLayout, TextLine, ALTOVersion, PAGEVersion, create_ocr_processing_element
 from anno_page.core.layout import AnnoPagePageLayout, AnnoPageRegionLayout, set_position_and_size, get_next_id, get_page_element, get_print_space_coords, update_print_space_and_margins
 from anno_page.core.metadata import BaseMetadata as AnnoPageBaseMetadata
-from anno_page.core.utils import find_or_create_tags_element, get_root_element, find_or_create_element
+from anno_page.core.utils import get_root_element, find_or_create_element
 from anno_page.enums import Language
 
 from people_gator import globals
@@ -23,6 +23,8 @@ from people_gator.text import TextChunkCollection
 
 
 logger = logging.getLogger(__name__)
+
+ALTO_AUTHORITY_TYPES = {"wikidata_id": "wikidata", "nlcr_authority_id": "nacr"}
 
 
 class Position:
@@ -161,6 +163,15 @@ class PeopleGatorIdentity:
         self.death_date = source.death_date
         self.other_ids = source.other_ids.copy() if source.other_ids is not None else None
 
+    @property
+    def life_years(self):
+        """Return the known birth and death years as a compact range."""
+        if self.birth_date is None and self.death_date is None:
+            return None
+        birth_year = self.birth_date[:4] if self.birth_date is not None else ""
+        death_year = self.death_date[:4] if self.death_date is not None else ""
+        return f"{birth_year}-{death_year}"
+
     def to_altoxml(self, mods, mods_namespace):
         """Append the personal name, life dates and authority IDs to a MODS element.
 
@@ -176,17 +187,11 @@ class PeopleGatorIdentity:
             name_part = ET.SubElement(name_element, f"{{{mods_namespace}}}namePart")
             name_part.text = self.name
 
-        life_years = None
-        if self.birth_date is not None or self.death_date is not None:
-            birth_year = self.birth_date[:4] if self.birth_date is not None else ""
-            death_year = self.death_date[:4] if self.death_date is not None else ""
-            life_years = f"{birth_year}-{death_year}"
-
         for part_type, value in (
             ("given", self.first_name),
             ("middle", self.middle_names),
             ("family", self.surname),
-            ("date", life_years),
+            ("date", self.life_years),
             ("birth-date", self.birth_date),
             ("death-date", self.death_date),
         ):
@@ -202,7 +207,7 @@ class PeopleGatorIdentity:
         if self.other_ids:
             for id_type, id_value in self.other_ids.items():
                 name_identifier_other = ET.SubElement(name_element, f"{{{mods_namespace}}}nameIdentifier")
-                name_identifier_other.attrib["type"] = id_type
+                name_identifier_other.attrib["type"] = ALTO_AUTHORITY_TYPES.get(id_type, id_type)
                 name_identifier_other.text = id_value
 
     def to_dict(self):
@@ -288,19 +293,38 @@ class PeopleGatorPageIdentity(AnnoPageBaseMetadata):
         """
         return f"PeopleGatorPageIdentity(identity={self.identity}, tag_id={self.tag_id}, mods_id={self.mods_id}, mods_uuid={self.mods_uuid}, record_identifier={self.record_identifier}, used_ai_models={self.used_ai_models}, creation_date_time={self.creation_date_time}, confidence={self.confidence})"
 
+    @property
+    def is_linked(self):
+        """Return whether the page identity refers to an app person."""
+        return self.identity is not None and self.identity.peoplegator_id is not None
+
     def to_altoxml(self, tags):
-        """Append a person NamedEntityTag with MODS identity and provenance.
+        """Append the person tag and MODS record when the record is absent.
 
         Args:
             tags: Parent ALTO Tags element.
         """
-        named_entity_tag = ET.SubElement(tags, "NamedEntityTag")
-        xml_data = ET.SubElement(named_entity_tag, "XmlData")
+        mods_namespace = globals.mods_xml_namespace
+        alto_namespace = ET.QName(tags).namespace
+        person_tag_name = ET.QName(alto_namespace, "NamedEntityTag")
+        xml_data_name = ET.QName(alto_namespace, "XmlData")
+        for person_tag in tags.iterchildren(person_tag_name):
+            person_mods = person_tag.find(f"{xml_data_name}/{{{mods_namespace}}}mods")
+            if person_mods is not None and person_mods.get("ID") == self.mods_id:
+                return
+
+        named_entity_tag = ET.SubElement(tags, person_tag_name)
+        xml_data = ET.SubElement(named_entity_tag, xml_data_name)
 
         named_entity_tag.set("ID", self.tag_id)
         named_entity_tag.set("LABEL", "person")
+        if self.identity.name:
+            description = self.identity.name
+            life_years = self.identity.life_years
+            if life_years is not None:
+                description = f"{description}, {life_years}"
+            named_entity_tag.set("DESCRIPTION", description)
 
-        mods_namespace = globals.mods_xml_namespace
         mods_xmlns = {globals.mods_xml_prefix: mods_namespace}
         mods = ET.SubElement(xml_data, f"{{{mods_namespace}}}mods", nsmap=mods_xmlns)
 
@@ -508,9 +532,10 @@ class PeopleGatorFaceMetadata(AnnoPageBaseMetadata):
             bounding_box: Bounds as (x_min, y_min, x_max, y_max) in page pixels.
             source_region: Original graphical region, or None when unavailable.
         """
-        tags = find_or_create_tags_element(print_space)
+        tags = altoxml_tags(print_space)
         self.to_altoxml_layout(tags, bounding_box, source_region)
-        self.to_altoxml_identity(tags)
+        if self.page_identity is not None and self.page_identity.is_linked:
+            self.page_identity.to_altoxml(tags)
 
     def to_altoxml_layout(self, tags, bounding_box, source_region=None):
         """Append the face LayoutTag, MODS provenance, and facial landmarks.
@@ -520,8 +545,9 @@ class PeopleGatorFaceMetadata(AnnoPageBaseMetadata):
             bounding_box: Bounds as (x_min, y_min, x_max, y_max) in page pixels.
             source_region: Original graphical region, or None when unavailable.
         """
-        layout_tag = ET.SubElement(tags, "LayoutTag")
-        xml_data = ET.SubElement(layout_tag, "XmlData")
+        alto_namespace = ET.QName(tags).namespace
+        layout_tag = ET.SubElement(tags, ET.QName(alto_namespace, "LayoutTag"))
+        xml_data = ET.SubElement(layout_tag, ET.QName(alto_namespace, "XmlData"))
 
         layout_tag.set("ID", self.tag_id)
         layout_tag.set("TYPE", "Structural")
@@ -540,7 +566,12 @@ class PeopleGatorFaceMetadata(AnnoPageBaseMetadata):
         self._add_genre_element(mods, mods_namespace, str(Language.ENGLISH), content="face")
         self._add_genre_element(mods, mods_namespace, str(Language.CZECH), content="obličej")
 
-        if self.page_identity is not None:
+        if self.page_identity is not None and self.page_identity.is_linked:
+            name = self.page_identity.identity.name
+            if name:
+                layout_tag.set("DESCRIPTION", name)
+                title_info = ET.SubElement(mods, f"{{{mods_namespace}}}titleInfo", supplied="yes")
+                ET.SubElement(title_info, f"{{{mods_namespace}}}title").text = name
             self._add_related_item_element(mods, mods_namespace, item_type=None, item_other_type="info", item_id=self.page_identity.mods_id)
 
         if source_region is not None and source_region.graphical_metadata is not None:
@@ -564,7 +595,7 @@ class PeopleGatorFaceMetadata(AnnoPageBaseMetadata):
         peoplegator_namespace = globals.peoplegator_xml_namespace
         pg_xmlns = {globals.peoplegator_xml_prefix: peoplegator_namespace}
 
-        peoplegator = ET.SubElement(xml_data, f"{{{peoplegator_namespace}}}peoplegator", nsmap=pg_xmlns)
+        peoplegator = ET.SubElement(xml_data, f"{{{peoplegator_namespace}}}people-gator", nsmap=pg_xmlns)
         key_points = ET.SubElement(peoplegator, f"{{{peoplegator_namespace}}}key-points")
 
         self._add_point(key_points, peoplegator_namespace, "left-eye", self.left_eye_position)
@@ -572,28 +603,6 @@ class PeopleGatorFaceMetadata(AnnoPageBaseMetadata):
         self._add_point(key_points, peoplegator_namespace, "nose", self.nose_position)
         self._add_point(key_points, peoplegator_namespace, "left-mouth-corner", self.left_mouth_corner_position)
         self._add_point(key_points, peoplegator_namespace, "right-mouth-corner", self.right_mouth_corner_position)
-
-    def to_altoxml_identity(self, tags):
-        """Append the person NamedEntityTag unless its MODS ID is already present.
-
-        Args:
-            tags: Parent ALTO Tags element.
-        """
-        namespaces = tags.nsmap
-
-        ns = {
-            "alto": namespaces[None],
-            globals.mods_xml_prefix: globals.mods_xml_namespace
-        }
-
-        # Existing source tags have qualified names. Tags appended by this
-        # writer inherit the default namespace when the tree is serialized.
-        named_entity_tag = tags.xpath(
-            "./alto:NamedEntityTag[alto:XmlData/mods:mods[@ID=$mods_id]] | "
-            "./NamedEntityTag[XmlData/mods:mods[@ID=$mods_id]]",
-            namespaces=ns, mods_id=self.page_identity.mods_id)
-        if not named_entity_tag:
-            self.page_identity.to_altoxml(tags)
 
     @staticmethod
     def _add_size_element(mods, mods_namespace, bounding_box):
@@ -721,13 +730,14 @@ class PeopleGatorFaceRegionLayout(RegionLayout):
         page_element = get_page_element(print_space)
         page_id = page_element.attrib["ID"]
 
-        composed_block_id = get_next_id(print_space, "ComposedBlock", prefix=f"{page_id}_CB", padding=4)
-        composed_block_element = ET.SubElement(print_space, "ComposedBlock")
+        composed_block_id = get_next_id(print_space, "{*}ComposedBlock", prefix=f"{page_id}_CB", padding=4)
+        alto_namespace = ET.QName(print_space).namespace
+        composed_block_element = ET.SubElement(print_space, ET.QName(alto_namespace, "ComposedBlock"))
         composed_block_element.set("ID", composed_block_id)
         composed_block_element.set("TYPE", "Face")
 
-        graphical_element_id = get_next_id(print_space, "GraphicalElement", prefix=f"{page_id}_GE", padding=4)
-        graphical_element = ET.SubElement(composed_block_element, "GraphicalElement")
+        graphical_element_id = get_next_id(print_space, "{*}GraphicalElement", prefix=f"{page_id}_GE", padding=4)
+        graphical_element = ET.SubElement(composed_block_element, ET.QName(alto_namespace, "GraphicalElement"))
         graphical_element.set("ID", graphical_element_id)
 
         bounding_box = self.get_polygon_bounding_box()
@@ -750,7 +760,11 @@ class PeopleGatorFaceRegionLayout(RegionLayout):
                                           bounding_box=bounding_box,
                                           source_region=self.source_region)
 
-            composed_block_element.set("TAGREFS", self.face_metadata.tag_id)
+            tagrefs = self.face_metadata.tag_id
+            page_identity = self.face_metadata.page_identity
+            if page_identity is not None and page_identity.is_linked:
+                tagrefs = f"{page_identity.tag_id} {tagrefs}"
+            composed_block_element.set("TAGREFS", tagrefs)
 
         return print_space_height, print_space_width, print_space_vpos, print_space_hpos
 
@@ -1528,12 +1542,12 @@ class PeopleGatorDocument:
                     alto = tree.getroot()
 
                     alto = remove_peoplegator_elements(alto)
-                    alto = add_page_layout_to_alto(page_layout, alto)
+                    alto = add_page_layout_to_alto(page_layout, alto, alto_version)
 
                     with open(output_path, 'w', encoding="utf-8") as file:
                         file.write(ET.tostring(alto, pretty_print=True, encoding="utf-8", xml_declaration=True).decode("utf-8"))
                 else:
-                    page_layout.to_altoxml(output_path)
+                    page_layout.to_altoxml(output_path, version=alto_version)
                 logger.debug("Document %s: wrote ALTO page %s", self.id, page_layout.id)
 
     def from_pagexml(self, pagexml_dir: str, *, _strip_jpg_suffix=False):
@@ -1886,30 +1900,34 @@ def remove_peoplegator_elements(alto_root):
 
 
 def add_page_layout_to_alto(page_layout: AnnoPagePageLayout, alto_root, alto_version=ALTOVersion.ALTO_v4_4):
-    """Append face annotations and processing metadata to an existing ALTO tree.
+    """Append face and text annotations and processing metadata to an existing ALTO tree.
 
     Args:
         page_layout: Page layout supplying regions, OCR, or source references.
         alto_root: ALTO root element modified or returned by the operation.
         alto_version: ALTO writer version; defaults to ALTO v4.4.
     """
-    description_element = find_or_create_element(alto_root, "Description")
-    tags_element = find_or_create_element(alto_root, "Tags")
-    layout_element = find_or_create_element(alto_root, "Layout")
-    page_element = find_or_create_element(layout_element, "Page")
-    print_space_element = find_or_create_element(page_element, "PrintSpace")
+    alto_namespace = ET.QName(alto_root).namespace
+    namespaces = {None: alto_namespace} if alto_namespace is not None else {}
+    description_element = find_or_create_element(alto_root, "Description", namespaces=namespaces)
+    layout_element = find_or_create_element(alto_root, "Layout", namespaces=namespaces)
+    page_element = find_or_create_element(layout_element, "Page", namespaces=namespaces)
+    print_space_element = find_or_create_element(page_element, "PrintSpace", namespaces=namespaces)
 
     altoxml_add_processing_step(page_layout, description_element, alto_version)
 
-    print_space_coords = get_print_space_coords(page_layout, print_space_element)
+    original_print_space_coords = get_print_space_coords(page_layout, print_space_element)
+    print_space_coords = original_print_space_coords
 
     for region in page_layout.regions:
         if isinstance(region, PeopleGatorFaceRegionLayout):
             print_space_coords = region.to_altoxml(print_space_element, None, 0.0, print_space_coords, alto_version)
 
-    update_print_space_and_margins(page_layout, page_element, print_space_coords)
+    if print_space_coords != original_print_space_coords:
+        update_print_space_and_margins(page_layout, page_element, print_space_coords)
 
-    altoxml_postprocess_lines(page_layout, print_space_element, alto_version)
+    if isinstance(page_layout, PeopleGatorPageLayout):
+        altoxml_postprocess_lines(page_layout, print_space_element, alto_version, source_alto=True)
 
     return alto_root
 
@@ -2145,6 +2163,9 @@ def altoxml_add_processing_step(page_layout, description_element, alto_version=A
                                                        software_version_str=globals.software_version,
                                                        alto_version=alto_version)
 
+    alto_namespace = ET.QName(description_element).namespace
+    if alto_namespace is not None and description_element.nsmap.get(None) != alto_namespace:
+        processing_element.set("xmlns", alto_namespace)
     description_element.append(processing_element)
 
 
@@ -2162,15 +2183,113 @@ def pagexml_add_processing_step(page_layout, metadata):
     metadata_item.set("date", DateTimeService.get_datetime_now().isoformat())
 
 
-def altoxml_postprocess_lines(page_layout, print_space_element, alto_version=ALTOVersion.ALTO_v4_4):
-    """Reserved ALTO line-processing hook; currently performs no changes.
+def altoxml_tags(element):
+    """Return the document's Tags element, creating it in ALTO schema order.
 
     Args:
-        page_layout: Page layout supplying regions, OCR, or source references.
-        print_space_element: ALTO PrintSpace element supplied by the writer hook.
-        alto_version: ALTO writer version; defaults to ALTO v4.4.
+        element: Element in either the source ALTO or native generated tree.
     """
-    pass
+    root = get_root_element(element)
+    namespace = ET.QName(root).namespace
+    tags = root.find(ET.QName(namespace, "Tags"))
+    if tags is None:
+        tags = ET.SubElement(root, ET.QName(namespace, "Tags"))
+        for following_name in ("ReadingOrder", "Layout"):
+            following = root.find(ET.QName(namespace, following_name))
+            if following is not None:
+                following.addprevious(tags)
+                break
+    return tags
+
+
+def altoxml_postprocess_lines(page_layout, print_space_element, alto_version=ALTOVersion.ALTO_v4_4, *,
+                              source_alto=False):
+    """Add linked person references to the Strings covered by complete OCR mentions.
+
+    Args:
+        page_layout: Page layout supplying original OCR lines and text mentions.
+        print_space_element: ALTO PrintSpace containing the output text lines.
+        alto_version: ALTO writer version supplied by the native hook.
+        source_alto: Whether the tree retains input line IDs instead of native output IDs.
+    """
+    if not page_layout.text_entities:
+        return
+
+    lines_by_id = defaultdict(list)
+    alto_namespace = ET.QName(print_space_element).namespace
+    for element in print_space_element.iter(ET.QName(alto_namespace, "TextLine")):
+        lines_by_id[element.get("ID")].append(element)
+
+    for mention, sources in page_layout.resolve_text_entities():
+        page_identity = mention.page_identity
+        if page_identity is None or not page_identity.is_linked:
+            continue
+
+        occurrence_strings = []
+        for line, start, end in sources:
+            # PERO preserves input IDs on load and prefixes each line ID on write.
+            line_id = line.id if source_alto else f"line_{line.id}"
+            elements = lines_by_id.get(line_id, [])
+            if len(elements) != 1:
+                occurrence_strings.clear()
+                break
+            strings = _alto_strings_in_span(elements[0], line.transcription, start, end)
+            if not strings:
+                occurrence_strings.clear()
+                break
+            occurrence_strings.extend(strings)
+
+        if not occurrence_strings:
+            logger.warning("ALTO %s: skipping text mention with invalid source mapping", page_layout.id)
+            continue
+
+        page_identity.to_altoxml(altoxml_tags(print_space_element))
+        for string in occurrence_strings:
+            tagrefs = string.get("TAGREFS", "").split()
+            if page_identity.tag_id not in tagrefs:
+                tagrefs.append(page_identity.tag_id)
+                string.set("TAGREFS", " ".join(tagrefs))
+
+
+def _alto_strings_in_span(element, transcription, start, end):
+    """Locate the original Strings covered by a validated source span.
+
+    Args:
+        element: Native output TextLine XML element.
+        transcription: Original transcription addressed by the span.
+        start: Inclusive source offset.
+        end: Exclusive source offset.
+
+    Returns:
+        Intersecting XML Strings, or an empty list when the mapping is unreliable.
+    """
+    strings = list(element.iterchildren(ET.QName(ET.QName(element).namespace, "String")))
+    contents = [string.get("CONTENT") for string in strings]
+    if any(content is None for content in contents):
+        return []
+
+    # PERO reads String contents joined by spaces. Its writer can collapse
+    # whitespace, so use non-whitespace offsets when the exact text differs.
+    separator_length = 1
+    if " ".join(contents) != transcription:
+        contents = ["".join(content.split()) for content in contents]
+        if "".join(contents) != "".join(transcription.split()):
+            return []
+        span_length = sum(not char.isspace() for char in transcription[start:end])
+        start = sum(not char.isspace() for char in transcription[:start])
+        end = start + span_length
+        if start == end:
+            return []
+        separator_length = 0
+
+    matches = []
+    offset = 0
+    for string, content in zip(strings, contents):
+        string_end = offset + len(content)
+        if content and offset < end and start < string_end:
+            matches.append(string)
+        offset = string_end + separator_length
+    return matches
 
 
 def get_next_mods_id(page_layout, prefix="MODS_FACE", padding=4):

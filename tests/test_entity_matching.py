@@ -312,8 +312,14 @@ def test_text_only_cross_page_aliases_rerun_and_xml(engine, fmt, tmp_path):
     else:
         doc.to_pagexml(str(out))
     assert len(list(out.glob('*.xml'))) == 2
-    for file in out.glob('*.xml'):
-        etree.parse(str(file))
+    for page, wrapper in zip(doc.page_layouts, wrappers, strict=True):
+        tree = etree.parse(str(out / f'{page.id}.xml'))
+        if fmt == 'alto':
+            ns = {'alto': 'http://www.loc.gov/standards/alto/ns-v4#', 'mods': 'http://www.loc.gov/mods/v3'}
+            tag, = tree.findall('alto:Tags/alto:NamedEntityTag', ns)
+            assert tag.get('ID') == wrapper.tag_id
+            assert tag.find('alto:XmlData/mods:mods', ns).get('ID') == wrapper.mods_id
+            assert tree.findall(f'.//alto:String[@TAGREFS="{wrapper.tag_id}"]', ns)
     assert doc.text_entity_clusters is cluster_list
 
 
@@ -1300,8 +1306,8 @@ def test_mixed_linking_preserves_ocr_and_face_xml_contract(engine, fmt, tmp_path
     if fmt == 'alto':
         assert tree.xpath('//*[local-name()="String"]/@CONTENT') == source_strings
         assert tree.xpath('//*[local-name()="nameIdentifier" and @type="peoplegator"]/text()') == ['uuid:created']
-        assert tree.xpath('//*[local-name()="nameIdentifier" and @type="wikidata_id"]/text()') == ['Q155855']
-        assert tree.xpath('//*[local-name()="nameIdentifier" and @type="nlcr_authority_id"]/text()') == ['jk01021023']
+        assert tree.xpath('//*[local-name()="nameIdentifier" and @type="wikidata"]/text()') == ['Q155855']
+        assert tree.xpath('//*[local-name()="nameIdentifier" and @type="nacr"]/text()') == ['jk01021023']
         face_links = tree.xpath('//*[local-name()="relatedItem" and @otherType="info"]/@IDREF')
         assert face_links == [wrapper.mods_id, wrapper.mods_id]
     else:
