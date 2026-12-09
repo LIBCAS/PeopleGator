@@ -450,7 +450,7 @@ def test_detection_then_clustering_parser_xml(format, engine, tmp_path, monkeypa
         'ENGINE_9': {'METHOD': 'TEXT_ENTITY_DETECTION', 'PROMPT_TEMPLATE_PATH': str(Path(__file__).parent / 'resources' / 'text_entity_detection' / 'prompt.json')},
         'ENGINE_1': {'METHOD': 'TEXT_ENTITY_CLUSTERING', 'PROMPT_TEMPLATE_PATH': engine().prompt_template_path}})
     seen = []
-    def predict(self, data, response_model):
+    def predict(self, data, response_model, interactions=None):
         seen.append(response_model)
         if response_model is TextEntityDetectionResult:
             return {'entities': [{'name': 'Karel Čapek', 'type': 'being', 'info': 'spisovatel',

@@ -94,8 +94,9 @@ def test_other_failures_preserve_current_allowance_and_next_request_restarts(
     assert [call.kwargs['max_output_tokens'] for call in create.call_args_list] == [1001, 1001, 1502, 1502]
     failed_output = None if isinstance(failure, Exception) else failure.output_text
     assert interactions == [
-        {'prompt': '[user]\nprivate prompt', 'response': output}
-        for output in (failed_output, partial.output_text, failed_output, completed.output_text)
+        {'prompt': '[user]\nprivate prompt', 'response': output, 'accepted': accepted}
+        for output, accepted in [(failed_output, False), (partial.output_text, False),
+                                 (failed_output, False), (completed.output_text, True)]
     ]
     assert prompter.process({'text': 'next prompt'}) == {'entities': []}
     assert create.call_args.kwargs['max_output_tokens'] == 1001
@@ -139,7 +140,8 @@ def test_parallel_requests_keep_independent_allowances_and_ordered_histories(mon
     assert prompter.process_parallel(requests, interactions=interactions,
                                      stop_on_failure=stop_on_failure) == expected
     assert interactions == [
-        [{'prompt': f'[user]\n{name}', 'response': json.dumps({'name': name, 'allowance': allowance})}
+        [{'prompt': f'[user]\n{name}', 'response': json.dumps({'name': name, 'allowance': allowance}),
+          'accepted': name != 'exhausted' and (name != 'recovers' or allowance > 1001)}
          for allowance in allowances]
         for name, allowances in names_and_allowances
     ]
@@ -186,8 +188,8 @@ def test_fail_fast_observes_later_failure_before_waiting_for_earlier_request(mon
     log.assert_called_once()
     if capture:
         assert interactions == [
-            prior, [{'prompt': '[user]\nearlier', 'response': '{"ok": true}'}],
-            [{'prompt': '[user]\nfailure', 'response': 'raw failed response'}], [], []]
+            prior, [{'prompt': '[user]\nearlier', 'response': '{"ok": true}', 'accepted': True}],
+            [{'prompt': '[user]\nfailure', 'response': 'raw failed response', 'accepted': False}], [], []]
 
 
 def test_incomplete_response_never_returns_previous_invalid_candidate(monkeypatch, caplog):

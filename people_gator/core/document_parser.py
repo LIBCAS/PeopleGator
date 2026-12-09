@@ -12,6 +12,7 @@ from people_gator.engines import (
     LLMBatchFaceAssignmentEngine, LLMFaceAssignmentEngine,
     LLMTextEntityClusteringEngine, LLMTextEntityDetectionEngine,
 )
+from people_gator.engines.text_entity_detection import TextEntityDetectionError
 from people_gator.core.services import DateTimeService, UuidService
 from people_gator.core.connector import AuthenticationError
 from people_gator.core.db import AppPersonResponse, DatabaseApiService, FaceModelListResponse
@@ -61,6 +62,11 @@ class DocumentParser:
         if resume_from_checkpoint:
             document, metadata = load_checkpoint(resume_from_checkpoint)
             start = metadata['next_step']
+            if metadata.get('unfinished') and (
+                    not 0 <= start < len(self.engines)
+                    or not isinstance(self.engines[start], LLMTextEntityDetectionEngine)):
+                logger.warning("Unfinished text detection checkpoint: next_step=%d does not point to "
+                               "a text detection engine in the current configuration", start)
 
         logger.info("Processing document %s: %d pages, %d engines",
                     document.id, len(document.page_layouts), len(self.engines))
@@ -81,13 +87,26 @@ class DocumentParser:
             run_dir = Path(directory) / f'{timestamp}_{uuid4().hex}'
         for index, engine in enumerate(self.engines[start:], start=start):
             engine_name = type(engine).__name__
+            stage = run_dir / f'{index + 1:04d}-{engine_name}' if run_dir is not None else None
             logger.debug("Document %s: running engine %s", document.id, engine_name)
             engine_start = perf_counter()
-            document = engine.process_document(document)
+            try:
+                document = engine.process_document(document)
+            except TextEntityDetectionError:
+                if stage is not None:
+                    save_checkpoint(stage, document, {
+                        'document_id': document.id,
+                        'engine': engine_name,
+                        'last_completed': index - 1,
+                        'next_step': index,
+                        'unfinished': True,
+                    })
+                    logger.warning("Saved unfinished text detection checkpoint to %s", stage)
+                raise
             elapsed_seconds = perf_counter() - engine_start
             logger.info("Document %s: engine %s completed in %.2f s", document.id, engine_name, elapsed_seconds)
-            if run_dir is not None:
-                save_checkpoint(run_dir / f'{index + 1:04d}-{engine_name}', document, {
+            if stage is not None:
+                save_checkpoint(stage, document, {
                     'document_id': document.id,
                     'engine': engine_name,
                     'last_completed': index,

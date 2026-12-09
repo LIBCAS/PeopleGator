@@ -14,7 +14,7 @@ def save_checkpoint(path, document, metadata):
 
     Args:
         path: New stage directory.
-        document: Document returned by the completed engine.
+        document: Document at the completed or unfinished engine boundary.
         metadata: JSON-serializable dictionary supplied by the caller.
     """
     stage = Path(path)

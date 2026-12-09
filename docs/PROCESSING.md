@@ -145,7 +145,8 @@ position. These project diagnostics exclude response bodies, OCR, prompts and cr
 
 Each engine decides how to proceed on `None`.
 [Text detection](engines/text_entity_detection.md#response-validation-and-source-mapping) aborts
-the document before publishing mentions or saving its stage checkpoint.
+the document before publishing mentions. When enabled, checkpoints preserve the
+unfinished detection stage for explicit resume.
 [Clustering](engines/text_entity_clustering.md#validation-protection-and-output)
 keeps the affected mentions as singletons. Single and batch face assignment
 preserve the affected faces and apply successful results. Entity matching skips
@@ -153,7 +154,7 @@ the affected identity unit without creating or updating an app person for it.
 
 ### Interaction capture
 
-The shared prompter accepts an optional caller-owned `interactions` list and does not keep mutable capture state. `LLMPrompter.process()` and `__call__()` append attempt dictionaries directly. `process_parallel()` appends one attempt list per input request in input order. Existing entries are preserved, each failed request retains its own attempt history, and unsent requests have empty histories.
+The shared prompter accepts an optional caller-owned `interactions` list and does not keep mutable capture state. `LLMPrompter.process()` and `__call__()` append attempt dictionaries directly. `process_parallel()` appends one attempt list per input request in input order. Each attempt records rendered text, raw response text (or null), and whether the response was completed and accepted. Existing entries are preserved, each failed request retains its own attempt history, and unsent requests have empty histories.
 
 ## Reusable text chunking
 
@@ -445,7 +446,7 @@ fails.
 | `--output-embeddings-path DIR` | Optional directory for one face-embedding file per page |
 | `--output-embeddings-file FILE` | Optional single file for all face embeddings in the document |
 | `--embeddings-jsonlines` | Write JSON Lines in either embedding destination mode. The default is a JSON array |
-| `--processing-checkpoints` | Optional directory for JSON metadata + Pickle document after each successful engine; empty disables |
+| `--processing-checkpoints` | Optional directory for JSON metadata + Pickle document after successful engines and controlled text detection failures. Empty disables |
 | `--resume-from-checkpoint` | Load a trusted checkpoint pair, skipping completed engines and initial app import |
 | `--import-from-app` / `--export-to-app` | Import stored annotations before processing / export results after processing |
 | `--device`, `--gpu-id` | CPU or GPU choice and optional GPU index; CPU is the default |
@@ -472,7 +473,7 @@ The script can therefore run with just `--config ./config.ini` when the remainin
 
 Set one embedding destination in the INI or on the command line. Each CLI destination option overrides its corresponding INI key, and an empty value clears that configured path. The effective directory and file destinations are mutually exclusive. With both destinations unset or empty, processing writes no embedding files. Relative paths resolve from the working directory. See [face embedding file formats and naming](OUTPUT_FORMATS.md#face-embeddings).
 
-`OUTPUT_FACE_PROMPTS_PATH = ./output/face-prompts` enables one final JSON diagnostic file per face; the CLI override may relocate or disable it. Face-associated LLM requests (including failed application-level attempts and retries) retain rendered text and raw responses in metadata; unassociated text-only requests do not. See [interaction capture](#interaction-capture) for the prompter interface and [Face LLM diagnostics](OUTPUT_FORMATS.md#face-llm-diagnostics) for the JSON schema, naming, retention and checkpoint behavior.
+`OUTPUT_FACE_PROMPTS_PATH = ./output/face-prompts` enables one final JSON diagnostic file per face; the CLI override may relocate or disable it. Face-associated LLM requests retain rendered text and raw responses in face metadata, including failed attempts and retries. The text detector retains its own attempts on unfinished document chunks. See [interaction capture](#interaction-capture) for the prompter interface and [Face LLM diagnostics](OUTPUT_FORMATS.md#face-llm-diagnostics) for the JSON schema, naming, retention and checkpoint behavior.
 
 `PROCESSING_CHECKPOINTS = ./processing-checkpoints` is an optional `[PARSE_FOLDER]` setting; the CLI override takes precedence, including an empty string to disable snapshots. Like other document paths, the directory resolves from the working directory. Consult [Processing checkpoints](CHECKPOINTS.md) for the file layout, trusted loading and handling repeated app writes. Engine checkpoints precede final app and file exports.
 

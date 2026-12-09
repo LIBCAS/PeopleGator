@@ -201,7 +201,7 @@ class LLMPrompter:
             json_schema: Output schema used when no response model is supplied; may be None.
             output_tokens_multiplier: Factor for the next allowance after explicit token exhaustion.
             response_model: Optional Pydantic response class; None returns decoded JSON.
-            interactions: Optional list receiving rendered text and raw output for each attempt.
+            interactions: Optional list receiving rendered text, raw output, and acceptance for each attempt.
 
         Returns:
             A decoded and optionally validated response, or None if no attempt
@@ -219,7 +219,7 @@ class LLMPrompter:
         ) if interactions is not None else None
         for attempt in range(max_attempts):
             if interactions is not None:
-                record = {'prompt': prompt, 'response': None}
+                record = {'prompt': prompt, 'response': None, 'accepted': False}
                 interactions.append(record)
             try:
                 response = client.responses.create(**request_args)
@@ -273,11 +273,7 @@ class LLMPrompter:
                 continue
 
             try:
-                parsed_json = json.loads(strip_markdown(output_text))
-                if response_model is not None:
-                    parsed_json = response_model.model_validate(parsed_json)
-                elif json_schema is not None:
-                    validate(instance=parsed_json, schema=json_schema)
+                parsed_json = LLMPrompter.decode_response(output_text, response_model, json_schema)
             except json.JSONDecodeError as e:
                 logger.warning("LLM attempt %d/%d failed (JSONDecodeError) during model output decoding at character %d",
                                attempt + 1, max_attempts, e.pos)
@@ -289,11 +285,29 @@ class LLMPrompter:
                                type(e).__name__)
                 continue
 
+            if interactions is not None:
+                record['accepted'] = parsed_json is not None
             logger.debug("LLM request completed")
             return parsed_json
 
         logger.error("LLM request exhausted %d attempts without a usable response", max_attempts)
         return None
+
+    @staticmethod
+    def decode_response(output_text: str, response_model=None, json_schema=None):
+        """Decode raw model output and apply the configured response validation.
+
+        Args:
+            output_text: Raw JSON output, optionally wrapped in a Markdown fence.
+            response_model: Optional Pydantic response class.
+            json_schema: Optional schema used when no response model is supplied.
+        """
+        parsed_json = json.loads(strip_markdown(output_text))
+        if response_model is not None:
+            return response_model.model_validate(parsed_json)
+        if json_schema is not None:
+            validate(instance=parsed_json, schema=json_schema)
+        return parsed_json
 
     def _prepare_request_args(self, data: dict, images: list|dict|None = None, response_model=None):
         """Build Responses API arguments from templates, images, and output schema.

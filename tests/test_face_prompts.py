@@ -81,7 +81,7 @@ def test_raw_attempts_are_retained_when_request_returns_none(monkeypatch, parall
         [1000, 1500] if failure == 'token-limit' else [1000, 1000])
     records = interactions[0] if parallel else interactions
     assert records == [dict(prompt='[system]\nUse Čapek.\n[user]\nName Čapek\n[user]\ncrop label',
-                            response=None if failure == 'transport' else invalid.output_text)] * 2
+                            response=None if failure == 'transport' else invalid.output_text, accepted=False)] * 2
     assert 'PRIVATE' not in json.dumps(records) and 'private-api-key' not in json.dumps(records)
 
 
@@ -388,7 +388,7 @@ def test_explicit_collection_preserves_existing_entries_and_is_request_local(mon
     }[method]
     expected = [{'ok': 'Čapek'}] if parallel else {'ok': 'Čapek'}
     assert operation(argument, interactions=interactions) == expected
-    first = {'prompt': '[user]\nfirst', 'response': ' {"ok": "Čapek"}\n'}
+    first = {'prompt': '[user]\nfirst', 'response': ' {"ok": "Čapek"}\n', 'accepted': True}
     assert interactions == ([[prior], [first]] if parallel else [prior, first])
     # Calls without a sink neither retain diagnostics nor mutate an earlier sink.
     saved = deepcopy(interactions)
@@ -397,7 +397,7 @@ def test_explicit_collection_preserves_existing_entries_and_is_request_local(mon
     separate = []
     other = [{'name': 'second'}] if parallel else {'name': 'second'}
     assert operation(other, interactions=separate) == expected
-    second = {'prompt': '[user]\nsecond', 'response': ' {"ok": "Čapek"}\n'}
+    second = {'prompt': '[user]\nsecond', 'response': ' {"ok": "Čapek"}\n', 'accepted': True}
     assert separate == ([[second]] if parallel else [second])
     assert interactions == saved
     assert operation(other, interactions=interactions) == expected
@@ -435,9 +435,9 @@ def test_parallel_capture_preserves_all_request_groups_on_failure(monkeypatch, r
     assert prompter.process_parallel(requests, interactions=interactions) == [
         {'name': 'first'}, None, {'name': 'last'}]
     assert interactions == [prior,
-        [{'prompt': '[user]\nfirst', 'response': '{"name": "first"}'}],
-        [{'prompt': '[user]\nbad', 'response': bad_text}] * 2,
-        [{'prompt': '[user]\nlast', 'response': '{"name": "last"}'}]]
+        [{'prompt': '[user]\nfirst', 'response': '{"name": "first"}', 'accepted': True}],
+        [{'prompt': '[user]\nbad', 'response': bad_text, 'accepted': False}] * 2,
+        [{'prompt': '[user]\nlast', 'response': '{"name": "last"}', 'accepted': True}]]
 
 
 def test_empty_parallel_requests_do_not_change_the_output_collection(monkeypatch):
