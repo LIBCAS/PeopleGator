@@ -461,6 +461,60 @@ def test_conflicting_metadata_first_wins_and_long_line_offsets(mode, recovered):
         assert detector.llm_prompter.process_parallel.call_args.kwargs['stop_on_failure'] is True
 
 
+def test_retried_earlier_chunk_wins_over_saved_overlap(tmp_path, monkeypatch):
+    from people_gator.core.checkpoints import load_checkpoint
+    from people_gator.engines import llm
+    from people_gator.engines.text_entity_detection import TextEntityDetectionError
+    from test_checkpoints import pipeline, snapshots
+    from test_llm_prompts import InlinePool
+
+    doc = document('aaaa Karel came zzzz')
+    detector = engine(CHUNKING_MAX_CHARS='16', CHUNKING_OVERLAP_CHARS='12',
+                      PROCESSING_MODE='document_parallel', NUM_PROCESSES='2', MAX_ATTEMPTS='1')
+    parser, _, _ = pipeline(tmp_path, monkeypatch)
+    parser.engines = [detector]
+
+    # Both overlapping requests are dispatched before the first failure is observed.
+    later_response = json.dumps({'entities': [entity(proposed='Later proposal')]})
+    create = Mock(side_effect=[responses_result(status='failed'),
+                               responses_result(status='completed', output_text=later_response)])
+    monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=NS(responses=NS(create=create))))
+    monkeypatch.setattr(llm.multiprocessing, 'Pool', InlinePool)
+
+    with pytest.raises(TextEntityDetectionError, match='chunk 0'):
+        parser.process_document(doc)
+
+    stage, = snapshots(tmp_path)
+    pending, metadata = load_checkpoint(stage)
+    assert metadata['unfinished'] is True
+    assert not pending.page_layouts[0].text_entities
+    earlier, later = pending.text_chunks.chunks
+    assert earlier.text == 'aaaa Karel came '
+    assert later.text == ' Karel came zzzz'
+    assert [call.kwargs['input'][-1]['content'][0]['text'] for call in create.call_args_list] == [
+        earlier.text, later.text]
+    failed_attempt, = earlier.llm_interactions
+    saved_attempt, = later.llm_interactions
+    assert failed_attempt['accepted'] is False
+    assert saved_attempt['accepted'] is True
+    assert saved_attempt['response'] == later_response
+
+    create.reset_mock(side_effect=True)
+    create.return_value = responses_result(
+        status='completed', output_text=json.dumps({'entities': [entity(proposed='Earlier proposal')]}))
+    resumed = parser.process_document(None, resume_from_checkpoint=stage)
+
+    create.assert_called_once()
+    assert create.call_args.kwargs['input'][-1]['content'][0]['text'] == earlier.text
+    page, = resumed.page_layouts
+    mention, = page.text_entities
+    assert mention.page_identity.identity.name == 'Earlier proposal'
+    [(line, start, end)] = mention.spans
+    assert line is page.regions[0].lines[0]
+    assert (start, end) == (5, 10)
+    assert resumed.text_chunks is None
+
+
 def test_multiline_identity_helpers():
     from people_gator.core.layout import (
         PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorPageLayout, PeopleGatorTextEntityCluster,
