@@ -265,6 +265,11 @@ def test_empty_irregular_nontext_and_immutability():
     assert source == original
     assert first.chunks[0].text.startswith(" \t\n")
     assert first.chunks[0].mappings[0].line is text.lines[5]
+    assert all(not chunk.llm_interactions for chunk in first.chunks)
+    first.chunks[0].llm_interactions.append({'prompt': 'test', 'response': None, 'accepted': False})
+    assert all(not chunk.llm_interactions for chunk in first.chunks[1:])
+    assert all(not chunk.llm_interactions for chunk in chunker.chunk_document(source).chunks)
+    assert source == original
     empty_page = page()
     assert chunker.chunk_document(document(page(region()), empty_page)).chunks == ()
 

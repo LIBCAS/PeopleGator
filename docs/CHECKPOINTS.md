@@ -11,12 +11,12 @@ peoplegator --config config.ini --input-alto-path input/alto \
   --input-image-path input/images --processing-checkpoints processing-checkpoints
 ```
 
-After each successful engine, the parser writes a new stage directory under `DIR/<run>/<stage-number>-<engine-class>/`. Numbering starts at 0001. Each invocation that saves, including a resumed run, gets its own run directory named `YYYY-MM-DD-HH-MM-SS_<uuid>`. The timestamp uses UTC and a 24-hour clock. Sorting by name orders these runs to second precision. The random UUID suffix distinguishes runs started within the same second.
+The parser writes a stage after each successful engine and after a controlled text detection failure. Each stage goes under `DIR/<run>/<stage-number>-<engine-class>/`. Numbering starts at 0001. Each invocation that saves, including a resumed run, gets its own run directory named `YYYY-MM-DD-HH-MM-SS_<uuid>`. The timestamp uses UTC and a 24-hour clock. Sorting by name orders these runs to second precision. The random UUID suffix distinguishes runs started within the same second.
 
 Each stage contains two files, written in this order.
 
-- `document.pkl` contains the complete document returned by the engine, including layouts, shared identities, prompts, linking receipts and any cached images. For both confirmed and uncertain entity creates, new receipts retain the descriptions submitted in the POST.
-- `checkpoint.json` contains the document ID, completed engine class, zero-based `last_completed` index and zero-based `next_step` index into the loaded engine list. Only `next_step` controls resume.
+- `document.pkl` contains the complete document at the stage boundary, including layouts, shared identities, prompts, linking receipts and any cached images. For both confirmed and uncertain entity creates, new receipts retain the descriptions submitted in the POST.
+- `checkpoint.json` contains the document ID, stage engine class, zero-based `last_completed` index and zero-based `next_step` index into the loaded engine list. Only `next_step` controls resume.
 
 Pass the stage directory or its `checkpoint.json`. A copied pair works on its own, and existing UUID-only run directories can still be used. For example, if the first engine was face detection, substitute its actual run directory below.
 
@@ -33,7 +33,39 @@ layout order.
 
 Resume skips fresh XML/metadata loading and the initial app import. It runs the remaining engines with the current settings, device and credentials. Choose a checkpoint whose index fits the intended engine order. To save subsequent stages elsewhere, supply a new checkpoint output directory. A final-stage checkpoint goes straight to the requested app and file exports, including relocated face-prompt output.
 
-If an engine or save fails, use the last successfully written pair. An interrupted save can leave an incomplete stage. Filesystem, JSON and Pickle errors surface directly. Cached images can make the Pickle large. Keep original files at their recorded paths when a later operation needs them, such as lazy JPEG loading or ALTO export using the source XML.
+Use a successfully written pair for recovery. An interrupted save can leave an incomplete stage. Filesystem, JSON and Pickle errors surface directly, and a load failure stops processing. Cached images can make the Pickle large. Keep original files at their recorded paths when a later operation needs them, such as lazy JPEG loading or ALTO export using the source XML.
+
+## Resume unfinished text detection
+
+On a terminal failure from the text detector, the parser stops before later
+engines and final exports. With saving enabled, it writes the usual Pickle/JSON
+pair after already-started parallel requests finish. It saves once at this
+boundary. Unexpected termination, operating-system crashes and programming
+errors have no unfinished-stage recovery guarantee.
+
+The unfinished stage identifies the failed detection engine in `engine` and
+sets `unfinished` to `true`. Its `next_step` is the failed engine's zero-based
+index. Its `last_completed` is the preceding index, or `-1` when detection is
+first. The Pickle holds the original source-mapped chunks, each chunk's rendered
+prompts and raw attempt responses, and the pre-existing mentions. It contains no
+new detection mentions or service credentials. If saving fails, the error
+includes the original detection failure as exception context.
+
+Pass this stage to `--resume-from-checkpoint` to retry detection. The detector
+reuses the saved chunks and the latest accepted response per chunk that passes
+current response validation, including a valid empty result. It sends fresh
+requests for the remaining nonblank chunks using the current request settings,
+then applies current matching settings to all results in original order.
+**You are responsible for choosing the correct checkpoint and configuration.**
+There are no configuration comparisons or automatic chunk regeneration. If
+`next_step` no longer points at a text detection engine, processing logs a
+warning and continues from that index under the usual resume rules.
+
+A repeated failure saves the combined attempt histories to a new run directory
+when saving is enabled. Earlier checkpoints are left intact. With saving
+disabled, the detector still reuses loaded histories in memory. Successful
+detection clears the chunks before the completed-stage save. Keep unfinished
+pairs in private storage if you need to inspect their raw interactions.
 
 ## Inspect a stage
 
@@ -50,9 +82,11 @@ to mention entries. Inspection requires the model classes and their dependencies
 
 ## App writes and legacy recovery
 
-A checkpoint records state **after its engine and before final exports**. Resuming an older stage can repeat entity creation, append duplicate annotations or repeat a destructive app export. Check the app after an uncertain write, reconcile its state, and enable export only when intended. Receipts in the saved document reflect what the engine knew at that stage.
+A checkpoint records state **at its engine boundary and before final exports**. Resuming an older stage can repeat entity creation, append duplicate annotations or repeat a destructive app export. Check the app after an uncertain write, reconcile its state, and enable export only when intended. Receipts in the saved document reflect what the engine knew at that stage.
 
 Native Pickle requires compatible Python classes and pickleable fields.
+Use the producing PeopleGator version to recover checkpoints from before text
+detection began storing chunk histories.
 Checkpoints whose mentions were stored with `line`, `span`, `source_spans`
 and `text` require a PeopleGator version that supports those fields.
 Older payloads can contain custom external-image references or need legacy

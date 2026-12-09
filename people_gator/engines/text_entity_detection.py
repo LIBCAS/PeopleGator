@@ -1,5 +1,6 @@
 """Extract person-like beings while retaining exact OCR occurrence addresses."""
 
+import json
 import logging
 import re
 from difflib import SequenceMatcher
@@ -8,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, PrivateAttr, ValidationError, field_validator, model_validator
 
 from people_gator.engines import DocumentProcessingEngine, LLMBasedEngine
+from people_gator.engines.llm import LLMPrompter
 from people_gator.enums import ProcessingMode
 from people_gator.core.layout import (
     PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorPageIdentity, PeopleGatorTextEntityMention,
@@ -192,6 +194,10 @@ def match_mention(text, name, context, cutoff=80):
     return candidates[0] if len(candidates) == 1 else None
 
 
+class TextEntityDetectionError(RuntimeError):
+    """A required chunk did not receive a usable LLM response."""
+
+
 class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
     """Stage unresolved OCR mentions atomically; never assign app identities."""
 
@@ -221,8 +227,58 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
             document: Source document; OCR/layout objects are retained.
 
         Raises:
-            RuntimeError: Request failure or invalid top-level extraction response.
+            TextEntityDetectionError: A required chunk failed to produce a usable response.
         """
+        if document.text_chunks is None:
+            document.text_chunks = self.chunker.chunk_document(document)
+        chunks = document.text_chunks.chunks
+
+        results = []
+        for chunk in chunks:
+            result = None
+            if chunk.text.strip():
+                for interaction in reversed(chunk.llm_interactions):
+                    raw_response = interaction['response']
+                    if not interaction['accepted'] or not isinstance(raw_response, str):
+                        continue
+                    try:
+                        result = LLMPrompter.decode_response(raw_response, TextEntityDetectionResult)
+                    except (json.JSONDecodeError, ValidationError):
+                        continue
+                    break
+            results.append(result)
+
+        parallel = self.processing_mode == ProcessingMode.DOCUMENT_PARALLEL
+        if parallel:
+            pending_chunks = [chunk for chunk, result in zip(chunks, results)
+                              if result is None and chunk.text.strip()]
+            histories = []
+            parallel_results = iter(self.llm_prompter.process_parallel(
+                [{'text': chunk.text} for chunk in pending_chunks],
+                response_model=TextEntityDetectionResult, interactions=histories,
+                stop_on_failure=True))
+            for chunk, history in zip(pending_chunks, histories):
+                chunk.llm_interactions.extend(history)
+
+        for number, (chunk, result) in enumerate(zip(chunks, results)):
+            if not chunk.text.strip() or result is not None:
+                continue
+            if parallel:
+                result = next(parallel_results)
+            else:
+                result = self.llm_prompter({'text': chunk.text}, response_model=TextEntityDetectionResult,
+                                           interactions=chunk.llm_interactions)
+            if result is not None:
+                try:
+                    results[number] = TextEntityDetectionResult.model_validate(result)
+                    continue
+                except ValidationError:
+                    pass
+            logger.error('Document %s: text detection page=%s chunk=%d failed; detection stopped',
+                         document.id, chunk.page.id, number)
+            raise TextEntityDetectionError(f'Text detection failed at page {chunk.page.id}, chunk {number}; '
+                                           'check LLM service and response format')
+
         staged = {}
         existing_spans = {}
         for page in document.page_layouts:
@@ -234,31 +290,9 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                     # Keep malformed annotations outside the deduplication index.
                     continue
             existing_spans[id(page)] = occurrences
-        chunks = self.chunker.chunk_document(document).chunks
-        parallel = self.processing_mode == ProcessingMode.DOCUMENT_PARALLEL
-        if parallel:
-            results = iter(self.llm_prompter.process_parallel(
-                [{'text': chunk.text} for chunk in chunks if chunk.text.strip()],
-                response_model=TextEntityDetectionResult, stop_on_failure=True))
-
-        for number, chunk in enumerate(chunks):
-            if not chunk.text.strip():
-                continue
-            try:
-                if parallel:
-                    result = next(results)
-                else:
-                    result = self.llm_prompter({'text': chunk.text},
-                                               response_model=TextEntityDetectionResult)
-                if result is not None:
-                    result = TextEntityDetectionResult.model_validate(result)
-            except ValidationError:
-                result = None
+        for number, (chunk, result) in enumerate(zip(chunks, results)):
             if result is None:
-                logger.error('Document %s: text detection page=%s chunk=%d failed; detection stopped',
-                             document.id, chunk.page.id, number)
-                raise RuntimeError(f'Text detection failed at page {chunk.page.id}, chunk {number}; '
-                                   'check LLM service and response format')
+                continue
             rejected = result._rejected_candidates
             for entity in result.entities:
                 for mention in entity.mentions:
@@ -289,5 +323,6 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
             tag_id, mods_id = new_text_identity_ids(page)
             mention.page_identity = PeopleGatorPageIdentity(tag_id, mods_id, identity)
             page.text_entities.append(mention)
+        document.text_chunks = None
         logger.info('Text detection added %d mentions', len(staged))
         return document

@@ -1,7 +1,8 @@
 # `TEXT_ENTITY_DETECTION`
 
 `LLMTextEntityDetectionEngine` receives and returns the same document, runs the
-independent chunker once, and attaches unresolved mentions to page layouts. It
+independent chunker when the document has no saved chunks, and attaches unresolved
+mentions to page layouts after all required requests succeed. It
 needs processing extras and the configured OpenAI-compatible Responses service;
 it never loads images or requires GPU inference or PeopleGatorApp credentials.
 
@@ -64,7 +65,7 @@ matching the existing face/entity engines.
 [Prompt template](../../resources/prompts/text_entity_detection.json)
 
 Extract person-like beings and their exact OCR occurrences in one request per
-nonblank chunk. The request has no images, and `text` is its only template
+nonblank chunk without a usable accepted response. The request has no images, and `text` is its only template
 variable.
 
 | Placeholder | Description |
@@ -150,14 +151,20 @@ Empty source and whitespace-only chunks trigger no request. Valid empty arrays
 produce no mentions. Malformed entities, unsupported types and invalid/unmatched
 mentions are skipped individually with safe rejection counts. If the shared
 prompter returns `None`, the engine logs the page ID and chunk position and
-raises `RuntimeError`. New annotations are staged until all chunks succeed,
+raises `TextEntityDetectionError` (a `RuntimeError`). New annotations are staged until all chunks succeed,
 so failure preserves existing annotations and publishes no new mentions.
 Sequential detection stops before requesting the next chunk. In document-parallel
 mode, the dispatcher observes terminal failures in completion order and stops
-submitting new requests. Already-dispatched requests finish, and mentions are
-still considered in source order. The parser stops before later engines run or
-a completed detection checkpoint is saved. Logs omit OCR, names, response
-payloads and credentials.
+submitting new requests. Already-dispatched requests finish, and their
+histories are appended to their original chunks. The detector holds rendered
+prompts, raw output and each attempt's acceptance in memory even when
+checkpoint saving is disabled. The parser can save the unfinished state before
+propagating the failure. See [unfinished detection recovery](../CHECKPOINTS.md#resume-unfinished-text-detection).
+On resume, the detector validates saved accepted responses with the current
+response model and requests any missing or unusable results. After every
+required response succeeds, it interprets them in source order and clears the
+chunks after publishing mentions. Logs omit OCR, names, response payloads and
+credentials.
 
 PeopleGator writes and reloads linked and unlinked
 [PAGE XML text mentions](../OUTPUT_FORMATS.md#page-text-mentions), including their

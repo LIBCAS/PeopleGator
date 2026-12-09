@@ -17,6 +17,7 @@ from anno_page.enums import Language
 from people_gator import globals
 from people_gator.core.utils import load_image, find_source_region_by_bounding_box
 from people_gator.core.services import DateTimeService
+from people_gator.text import TextChunkCollection
 
 
 logger = logging.getLogger(__name__)
@@ -435,7 +436,10 @@ class PeopleGatorFaceMetadata(AnnoPageBaseMetadata):
             engine: Calling engine's method name.
             interactions: Caller-owned rendered prompt/raw response records.
         """
-        self.prompts.extend(dict(engine=engine, **record) for record in interactions)
+        self.prompts.extend(
+            dict(engine=engine, prompt=record['prompt'], response=record['response'])
+            for record in interactions
+        )
 
     def __repr__(self):
         """Return a diagnostic representation of the stored fields.
@@ -1139,6 +1143,7 @@ class PeopleGatorDocument:
         page_order: Resolved source filename stems, empty without file provenance.
         page_images: Page-ID-to-image cache.
         text_entity_clusters: Shared identities for text mentions.
+        text_chunks: Source chunks and attempts retained during unfinished text detection.
         source_metadata: Complete original metadata JSON, including uninterpreted keys.
     """
 
@@ -1184,6 +1189,7 @@ class PeopleGatorDocument:
         self.alto_xmls_dir: str|None = alto_xmls_dir
         self.metadata_path: str|None = metadata_path
         self.source_metadata = None
+        self.text_chunks: TextChunkCollection | None = None
 
         self.text_entity_clusters: list[PeopleGatorTextEntityCluster] = text_entity_clusters if text_entity_clusters is not None else []
 

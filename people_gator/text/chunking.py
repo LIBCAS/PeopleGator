@@ -9,7 +9,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from bisect import bisect_right
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 import unicodedata
 from typing import TYPE_CHECKING
@@ -37,11 +37,12 @@ class ChunkMapping:
 
 @dataclass(frozen=True)
 class TextChunk:
-    """Exact chunk text, original page, and OCR mappings."""
+    """Exact chunk text, original page, OCR mappings, and LLM attempt history."""
 
     text: str
     page: PeopleGatorPageLayout
     mappings: tuple[ChunkMapping, ...]
+    llm_interactions: list[dict] = field(default_factory=list, compare=False, repr=False)
 
     def resolve(self, start: int, end: int) -> tuple[ChunkMapping, ...]:
         """Resolve a substring, retaining clipped synthetic separator entries.

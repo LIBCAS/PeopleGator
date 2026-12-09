@@ -134,6 +134,7 @@ def test_resume_with_current_settings_and_export(tmp_path, monkeypatch, checkpoi
     now.return_value = datetime(2026, 12, 3, 13, 38, 8, tzinfo=timezone.utc)
     clock_values = [10.0, 11.25, 30.0, 32.5] if checkpoint_index == 0 else []
     monkeypatch.setattr(document_parser, 'perf_counter', Mock(side_effect=clock_values))
+    caplog.clear()
     with caplog.at_level(logging.INFO, logger=document_parser.__name__):
         restored = resumed.process_document(None, resume_from_checkpoint=copied, import_from_app=checkpoint_index == 0,
                                             export_to_app=True, drop_existing_annotations=True)
@@ -434,3 +435,75 @@ def test_creation_receipt_preserves_post_descriptions_on_checkpoint_resume(tmp_p
     assert receipt['short_description'] == payload['short_description']
     assert (cluster.identity.peoplegator_id if cluster.identity is not None else None) == expected_id
     assert db.connector.post.call_count == 1
+
+
+def test_unfinished_checkpoint_wrong_engine_warns_and_uses_next_step(tmp_path, monkeypatch, caplog):
+    from people_gator.core.layout import PeopleGatorDocument
+
+    stage = tmp_path / 'unfinished'
+    save_checkpoint(stage, PeopleGatorDocument(name='before'),
+                    {'engine': 'LLMTextEntityDetectionEngine', 'unfinished': True,
+                     'last_completed': 0, 'next_step': 1})
+    parser, engines, _ = pipeline(tmp_path, monkeypatch)
+
+    result = parser.process_document(None, resume_from_checkpoint=stage)
+
+    engines[0].process_document.assert_not_called()
+    assert result.name == 'before 1 2'
+    assert any(record.levelno == logging.WARNING
+               and 'next_step=1 does not point to a text detection engine' in record.message
+               for record in caplog.records)
+
+
+@pytest.mark.parametrize('error', [PermissionError('read-only checkpoint storage'),
+                                   pickle.PicklingError('cannot serialize document')])
+def test_unfinished_checkpoint_write_failure_keeps_detection_context(tmp_path, monkeypatch, caplog, error):
+    from people_gator.engines.text_entity_detection import TextEntityDetectionError
+    from test_text_entity_detection import document, engine
+
+    detector = engine(MAX_ATTEMPTS='1')
+    parser, engines, _ = pipeline(tmp_path, monkeypatch)
+    detector.llm_prompter = Mock(return_value=None)
+    parser.engines = [detector, engines[1]]
+    if isinstance(error, PermissionError):
+        monkeypatch.setattr(Path, 'mkdir', Mock(side_effect=error))
+    else:
+        monkeypatch.setattr(pickle, 'dump', Mock(side_effect=error))
+
+    with pytest.raises(type(error)) as raised:
+        parser.process_document(document('Karel came'))
+
+    assert raised.value is error
+    assert isinstance(raised.value.__context__, TextEntityDetectionError)
+    assert 'chunk 0' in str(raised.value.__context__)
+    assert 'Saved unfinished text detection checkpoint' not in caplog.text
+    engines[1].process_document.assert_not_called()
+    assert not snapshots(tmp_path)
+
+
+def test_cli_detection_failure_skips_output_and_disabled_saving(tmp_path, monkeypatch):
+    from people_gator.engines import llm
+    from test_text_entity_detection import document
+    from user_scripts import parse_folder
+
+    prompt = Path(__file__).parent / 'resources' / 'text_entity_detection' / 'prompt.json'
+    config = tmp_path / 'pipeline.ini'
+    config.write_text(f'[PARSE_FOLDER]\nPROCESSING_CHECKPOINTS = {tmp_path / "snapshots"}\n'
+                      f'[ENGINE_1]\nMETHOD = TEXT_ENTITY_DETECTION\n'
+                      f'PROMPT_TEMPLATE_PATH = {prompt}\nMAX_ATTEMPTS = 1\n', encoding='utf-8')
+    doc = document('Karel came')
+    monkeypatch.setattr(parse_folder, 'load_document', Mock(return_value=doc))
+    provider = Mock(side_effect=OSError('provider unavailable'))
+    monkeypatch.setattr(llm, 'OpenAI', Mock(return_value=SimpleNamespace(responses=SimpleNamespace(create=provider))))
+    output = tmp_path / 'output'
+    monkeypatch.setattr(sys, 'argv', ['peoplegator', '--config', str(config), '--processing-checkpoints', '',
+                                     '--output-xml-path', str(output)])
+
+    with pytest.raises(RuntimeError, match='chunk 0'):
+        parse_folder.main()
+
+    assert not output.exists()
+    assert not snapshots(tmp_path)
+    chunk, = doc.text_chunks.chunks
+    assert len(chunk.llm_interactions) == 1
+    assert chunk.llm_interactions[0]['accepted'] is False

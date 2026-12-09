@@ -44,7 +44,9 @@ The local script loads the INI configuration and constructs a `PeopleGatorDocume
 
 When `[PARSE_FOLDER] PROCESSING_CHECKPOINTS` or `--processing-checkpoints` names
 a directory, the parser saves the returned document and the next engine index after each
-successful engine. `--resume-from-checkpoint` loads a trusted Pickle/JSON pair,
+successful engine. For a controlled text detection failure, it also saves the
+unfinished document with the failed engine as the next step.
+`--resume-from-checkpoint` loads a trusted Pickle/JSON pair,
 skips initial XML loading and app import, and runs the remaining engines using
 the current configuration. See [Processing checkpoints and recovery](CHECKPOINTS.md).
 
@@ -94,8 +96,11 @@ construction. Avoid intermediary processing layers that only relocate complexity
 
 The independent `people_gator/text/` package owns reusable OCR chunking, source
 mappings and normalization. Its chunker supplies source-mapped OCR chunks to the
-text detection engine; it is not a document-processing engine. See
-[chunker inputs, outputs and configuration](PROCESSING.md#reusable-text-chunking)
+text detection engine without mutating the document. The detector owns
+`PeopleGatorDocument.text_chunks`, response reuse and mention publication. Each
+chunk keeps its own history of shared prompter attempts and references to its
+original page and OCR lines. The detector releases the chunks after successful
+publication. See [chunker inputs, outputs and configuration](PROCESSING.md#reusable-text-chunking)
 and [implementation rules](../AGENTS.md#implementation-style-and-scope).
 
 ## Data model
@@ -175,4 +180,4 @@ use request-local identifiers for correlation.
 - [PeopleGatorApp](https://github.com/DCGM/PeopleGatorApp) provides the person/face database API and the interface for reviewing and correcting assigned identities.
 - The configured YOLO and LLM engines supply detection and contextual identification.
 
-The pipeline links source-mapped text mentions and document-level clusters with faces and person identities. See the [processing overview](PROCESSING.md) for orchestration, the [engine specifications](PROCESSING.md#current-engines) for engine options and contracts, and [Output formats](OUTPUT_FORMATS.md) for ALTO/PAGE, in-memory and app persistence boundaries. Optional [checkpoints](CHECKPOINTS.md) preserve post-engine document state. PAGE persists text occurrences and their page identities. Checkpoints also preserve cluster membership.
+The pipeline links source-mapped text mentions and document-level clusters with faces and person identities. See the [processing overview](PROCESSING.md) for orchestration, the [engine specifications](PROCESSING.md#current-engines) for engine options and contracts, and [Output formats](OUTPUT_FORMATS.md) for ALTO/PAGE, in-memory and app persistence boundaries. Optional [checkpoints](CHECKPOINTS.md) preserve document state at an engine boundary. PAGE persists text occurrences and their page identities. Checkpoints also preserve cluster membership.
