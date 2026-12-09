@@ -1,13 +1,15 @@
 import pytest
 
 
-@pytest.mark.parametrize(('birth_date', 'death_date', 'life_years'), [
-    ('1875-03', '1942-06-20', '1875-1942'),
-    ('1875', None, '1875-'),
-    (None, '1942-06', '-1942'),
-    (None, None, None),
+@pytest.mark.parametrize(('name', 'birth_date', 'death_date', 'life_years', 'description'), [
+    ('Novák, Jan Antonín', '1875-03', '1942-06-20', '1875-1942', 'Novák, Jan Antonín, 1875-1942'),
+    ('Novák, Jan Antonín', '1875', None, '1875-', 'Novák, Jan Antonín, 1875-'),
+    ('Novák, Jan Antonín', None, '1942-06', '-1942', 'Novák, Jan Antonín, -1942'),
+    ('Novák, Jan Antonín', None, None, None, 'Novák, Jan Antonín'),
+    (None, '1875', '1942', '1875-1942', None),
 ])
-def test_alto_identity_name_parts_and_authority_ids(runtime_mode, birth_date, death_date, life_years):
+def test_alto_identity_name_parts_and_authority_ids(runtime_mode, name, birth_date, death_date,
+                                                   life_years, description):
     if runtime_mode == 'client':
         pytest.skip('ALTO identity serialization requires processing extras')
 
@@ -16,8 +18,8 @@ def test_alto_identity_name_parts_and_authority_ids(runtime_mode, birth_date, de
     from people_gator.globals import mods_xml_namespace
 
     person = PeopleGatorIdentity(
-        'Jan Antonín Novák', 'app-id', {'wikidata_id': 'Q1', 'nlcr_authority_id': 'jk01021023'},
-        first_name='Jan', middle_names='Antonín' if birth_date and death_date else None,
+        name, 'app-id', {'wikidata_id': 'Q1', 'nlcr_authority_id': 'jk01021023', 'viaf_id': '123'},
+        description='Biography', first_name='Jan', middle_names='Antonín' if birth_date and death_date else None,
         surname='Novák', birth_date=birth_date, death_date=death_date,
     )
     page_identity = PeopleGatorPageIdentity('person_1', 'MODS_PERSON_1', person)
@@ -27,14 +29,16 @@ def test_alto_identity_name_parts_and_authority_ids(runtime_mode, birth_date, de
 
     assert person.to_dict() == before
     tag = tags.find('NamedEntityTag')
-    assert tag.get('ID') == 'person_1'
+    assert tag.attrib == {'ID': 'person_1', 'LABEL': 'person'} | (
+        {'DESCRIPTION': description} if description is not None else {})
     namespaces = {'mods': mods_xml_namespace}
     mods = tag.find('XmlData/mods:mods', namespaces)
-    assert mods.get('ID') == 'MODS_PERSON_1'
+    assert mods.attrib == {'ID': 'MODS_PERSON_1'}
     name = mods.find('mods:name', namespaces)
     assert name.attrib == {'type': 'personal', 'authority': 'peoplegator'}
 
-    expected_parts = [(None, 'Jan Antonín Novák'), ('given', 'Jan')]
+    expected_parts = [(None, person.name)] if person.name is not None else []
+    expected_parts.append(('given', 'Jan'))
     if birth_date and death_date:
         expected_parts.append(('middle', 'Antonín'))
     expected_parts.append(('family', 'Novák'))
@@ -46,7 +50,7 @@ def test_alto_identity_name_parts_and_authority_ids(runtime_mode, birth_date, de
         expected_parts.append(('death-date', death_date))
     assert [(part.get('type'), part.text) for part in name.findall('mods:namePart', namespaces)] == expected_parts
     assert [(item.get('type'), item.text) for item in name.findall('mods:nameIdentifier', namespaces)] == [
-        ('peoplegator', 'uuid:app-id'), ('wikidata_id', 'Q1'), ('nlcr_authority_id', 'jk01021023'),
+        ('peoplegator', 'uuid:app-id'), ('wikidata', 'Q1'), ('nacr', 'jk01021023'), ('viaf_id', '123'),
     ]
 
 

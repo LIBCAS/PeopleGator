@@ -4,7 +4,32 @@ PeopleGator enriches document layouts with face regions, person identities, faci
 
 ## ALTO XML
 
-`PeopleGatorFaceRegionLayout.to_altoxml()` creates a `ComposedBlock TYPE="Face"` with a nested `GraphicalElement`. The block's `TAGREFS` points to the face `LayoutTag`. The face tag contains MODS references to the person `NamedEntityTag` and, when available, the source photograph.
+PeopleGator generates ALTO 4.4 by default and can enrich an existing ALTO 4.4
+tree. Each linked person has one page-local `NamedEntityTag` and MODS record
+shared by their linked face and text occurrences. People with the same name
+and different linked app IDs retain separate records.
+
+During enrichment, existing source IDs and references are preserved. When a
+PeopleGator annotation ID is already in use anywhere in the source tree, the
+writer uses the first free slot in its ID sequence and uses that ID in the
+new references. This also accounts for IDs in embedded MODS records and
+preserves the original page identity objects.
+
+A face's `ComposedBlock TYPE="Face"` contains a `GraphicalElement` and references
+its face `LayoutTag`. For a linked face the block also references the shared
+person tag, and the face MODS record links to the shared person MODS record.
+The face tag's `DESCRIPTION` and MODS supplied title use the canonical name
+when available. The face MODS record links to the source photograph when
+available, including for unresolved faces. Unresolved faces retain their
+structural annotation, geometry, landmarks and provenance.
+
+A linked text mention adds the shared person tag ID to every existing ALTO
+`String/@TAGREFS` covered by its original line spans. This includes Strings
+with attached punctuation and all participating lines for multiline or
+hyphenated mentions. Existing references and OCR content are preserved. When
+a linked occurrence has an invalid or unmappable span, the writer logs a
+warning and skips the whole occurrence. Unresolved text mentions leave the
+Strings unchanged.
 
 ```xml
 <alto xmlns="http://www.loc.gov/standards/alto/ns-v4#">
@@ -24,9 +49,10 @@ PeopleGator enriches document layouts with face regions, person identities, faci
     </LayoutTag>
 
     <!-- Face annotation added by PeopleGator -->
-    <LayoutTag TYPE="Structural" ID="face_001" LABEL="face">
+    <LayoutTag TYPE="Structural" ID="face_001" LABEL="face" DESCRIPTION="Karel Čapek">
       <XmlData>
         <mods:mods xmlns:mods="http://www.loc.gov/mods/v3" ID="MODS_FACE_0001">
+          <mods:titleInfo supplied="yes"><mods:title>Karel Čapek</mods:title></mods:titleInfo>
           <mods:physicalDescription>
             <mods:extent unit="pixels">80x80</mods:extent>
           </mods:physicalDescription>
@@ -51,7 +77,7 @@ PeopleGator enriches document layouts with face regions, person identities, faci
             </mods:languageOfCataloging>
           </mods:recordInfo>
         </mods:mods>
-        <pg:peoplegator xmlns:pg="https://orbis.lib.cas.cz/ns/people-gator">
+        <pg:people-gator xmlns:pg="https://orbis.lib.cas.cz/ns/people-gator">
           <pg:key-points>
             <pg:points key="left-eye" x="525.00" y="625.00" unit="pixels"/>
             <pg:points key="right-eye" x="555.00" y="625.00" unit="pixels"/>
@@ -59,12 +85,12 @@ PeopleGator enriches document layouts with face regions, person identities, faci
             <pg:points key="left-mouth-corner" x="530.00" y="660.00" unit="pixels"/>
             <pg:points key="right-mouth-corner" x="550.00" y="660.00" unit="pixels"/>
           </pg:key-points>
-        </pg:peoplegator>
+        </pg:people-gator>
       </XmlData>
     </LayoutTag>
 
     <!-- Person identity added by PeopleGator -->
-    <NamedEntityTag ID="person_001" LABEL="person">
+    <NamedEntityTag ID="person_001" LABEL="person" DESCRIPTION="Karel Čapek, 1890-1938">
       <XmlData>
         <mods:mods xmlns:mods="http://www.loc.gov/mods/v3" ID="MODS_PERSON_0001">
           <mods:name type="personal" authority="peoplegator">
@@ -75,8 +101,8 @@ PeopleGator enriches document layouts with face regions, person identities, faci
             <mods:namePart type="birth-date">1890-01-09</mods:namePart>
             <mods:namePart type="death-date">1938-12</mods:namePart>
             <mods:nameIdentifier type="peoplegator">uuid:ed8bae46-adff-4c10-81d7-2b03c210cc3e</mods:nameIdentifier>
-            <mods:nameIdentifier type="wikidata_id">Q155855</mods:nameIdentifier>
-            <mods:nameIdentifier type="nlcr_authority_id">jk01021023</mods:nameIdentifier>
+            <mods:nameIdentifier type="wikidata">Q155855</mods:nameIdentifier>
+            <mods:nameIdentifier type="nacr">jk01021023</mods:nameIdentifier>
           </mods:name>
           <mods:recordInfo>
             <mods:recordCreationDate>2026-10-19T12:00:00+00:00</mods:recordCreationDate>
@@ -104,26 +130,38 @@ PeopleGator enriches document layouts with face regions, person identities, faci
         </ComposedBlock>
         <ComposedBlock ID="P0001_CB0002" TYPE="Face"
                        HEIGHT="80" WIDTH="80" VPOS="600" HPOS="500"
-                       TAGREFS="face_001">
+                       TAGREFS="person_001 face_001">
           <GraphicalElement ID="P0001_GE0002"
                             HEIGHT="80" WIDTH="80" VPOS="600" HPOS="500"/>
         </ComposedBlock>
+        <TextBlock ID="P0001_TB0001" HEIGHT="40" WIDTH="250" VPOS="700" HPOS="500">
+          <TextLine ID="P0001_TL0001" HEIGHT="40" WIDTH="250" VPOS="700" HPOS="500">
+            <String CONTENT="Karla" TAGREFS="person_001"/>
+            <String CONTENT="Čapka." TAGREFS="person_001"/>
+          </TextLine>
+        </TextBlock>
       </PrintSpace>
     </Page>
   </Layout>
 </alto>
 ```
 
-**Code comparison:** The face block references only `face_001` in `TAGREFS`; the person is linked through `mods:relatedItem IDREF="MODS_PERSON_0001"`. The face MODS ID uses the `MODS_FACE` prefix. The bounding box, metadata extent, and all five landmarks now share the same page-image coordinates. The example has the ALTO namespace, the `pg` namespace, and matching closing elements.
-
-The source photograph is supplied by the document/AnnoPage layout. The writer also adds processing records and generated MODS metadata; the example concentrates on the face and identity information.
+The face bounding box, extent and five landmarks use page-image pixels. AnnoPage
+supplies the source photograph and its metadata. The writer also adds processing
+records and generated MODS provenance.
 
 The untyped MODS `namePart` carries the canonical name. The `given`, `middle`
 and `family` parts carry `first_name`, `middle_names` and `surname` separately.
 The `birth-date` and `death-date` parts retain the stored date precision.
 Unknown parts are omitted. During export, the years form the `date` part as
 `birth year-death year`, `birth year-` or `-death year` according to the
-available dates. With both dates unknown, the writer omits the `date` part.
+available dates. The person tag's `DESCRIPTION` is the canonical name followed
+by a comma and that year range when available. With neither date it contains
+only the name. An unnamed person has no `DESCRIPTION`.
+
+ALTO maps `wikidata_id` and `nlcr_authority_id` to the MODS identifier types
+`wikidata` and `nacr`. Other authority keys and all identifier values are
+preserved. The app ID remains `type="peoplegator"` with the `uuid:` prefix.
 
 ## PAGE XML
 
