@@ -686,10 +686,11 @@ followed by a layout upload. A completed processing command can include partial
 transfers. Text mention numbers are one-based positions on the page.
 
 Failed PeopleGatorApp requests produce a warning or error, including unsuccessful
-statuses, transport errors and unusable responses. During export, a document lookup
-that returns HTTP 404 is an expected absence. Export logs the creation attempt at
-INFO. Other document and page lookup misses still produce warnings. An expired-token
-response is logged before the existing authentication retry. Database diagnostics
+statuses, transport errors and unusable responses. During export, HTTP 404 from
+a document or page existence check indicates an expected absence. Export logs
+the document creation attempt at INFO and the page creation attempt at DEBUG.
+Lookup misses during import still produce warnings. An expired-token response
+is logged before the existing authentication retry. Database diagnostics
 identify the operation and status where available. For example,
 `create_face failed (HTTP 422); expected 201 [POST faces endpoint] for face face_1`.
 Logical endpoint labels omit request URLs and route overrides, which can carry
