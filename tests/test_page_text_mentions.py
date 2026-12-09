@@ -530,6 +530,29 @@ def test_page_identity_import_preserves_typed_values_and_optional_defaults(annot
     assert defaulted_data['identity'] == {'name': None, 'peoplegator_id': None, 'other_ids': None}
 
 
+def test_page_2013_restores_shared_face_wrappers(annotated_page):
+    from copy import copy, deepcopy
+    from pero_ocr.core.layout import PAGEVersion
+
+    face, = annotated_page.faces
+    other = copy(face)
+    other.id = 'face_2'
+    other.face_metadata = deepcopy(face.face_metadata)
+    other.face_metadata.tag_id = 'face_2'
+    other.face_metadata.mods_id = 'MODS_FACE_0002'
+    other.face_metadata.page_identity.tag_id = 'person_002'
+    other.face_metadata.page_identity.mods_id = 'MODS_PERSON_0002'
+    annotated_page.regions.append(other)
+
+    restored = parse_layout(serialized_page(annotated_page, version=PAGEVersion.PAGE_2013_07_15))
+
+    first, second = restored.faces
+    assert first.face_metadata.page_identity is second.face_metadata.page_identity
+    assert first.face_metadata.page_identity.to_dict() == face.face_metadata.page_identity.to_dict()
+    assert first.source_region is second.source_region
+    assert restored.text_entities == []
+
+
 def test_old_and_empty_page_are_readable_without_annotations():
     root = page_xml()
     old = parse_layout(root)
@@ -813,6 +836,45 @@ def test_detaching_mentions_does_not_clear_a_shared_face_link(annotated_page):
     assert unresolved.page_identity is None
     assert len({wrapper.tag_id, first.page_identity.tag_id, multiline.page_identity.tag_id}) == 3
     assert len({wrapper.mods_id, first.page_identity.mods_id, multiline.page_identity.mods_id}) == 3
+
+
+def test_detaching_shared_text_wrappers_allows_independent_distribution(annotated_page):
+    from people_gator.core.layout import (
+        PeopleGatorDocument, PeopleGatorIdentity, PeopleGatorTextEntityCluster,
+    )
+
+    annotated_page.regions.remove(annotated_page.faces[0])
+    page = parse_layout(serialized_page(annotated_page))
+    doc = PeopleGatorDocument(page_layouts=[page])
+    first, unresolved, multiline = page.text_entities
+    wrapper = first.page_identity
+    assert multiline.page_identity is wrapper
+    before = wrapper.to_dict()
+
+    doc.build_text_entity_clusters(drop_mentions_identities=True)
+
+    cluster, = doc.text_entity_clusters
+    assert cluster.text_entities == [first, multiline]
+    assert cluster.identity.to_dict() == before['identity']
+    assert multiline.page_identity is wrapper
+    assert first.page_identity is not wrapper
+    assert first.page_identity.identity is multiline.page_identity.identity is None
+    assert unresolved.page_identity is None
+    assert first.page_identity.to_dict() == before | {
+        'tag_id': 'person_text_001', 'mods_id': 'MODS_PERSON_TEXT_0001', 'identity': None,
+    }
+    assert wrapper.to_dict() == before | {'identity': None}
+
+    first_cluster = PeopleGatorTextEntityCluster([first], PeopleGatorIdentity('First', 'first-app-id'))
+    second_cluster = PeopleGatorTextEntityCluster([multiline], PeopleGatorIdentity('Second', 'second-app-id'))
+    doc.text_entity_clusters = [first_cluster, second_cluster]
+
+    assert doc.distribute_text_entity_identities([first_cluster])
+    assert first.page_identity.identity is first_cluster.identity
+    assert multiline.page_identity.identity is None
+    assert doc.distribute_text_entity_identities([second_cluster])
+    assert first.page_identity.identity is first_cluster.identity
+    assert multiline.page_identity.identity is second_cluster.identity
 
 
 def test_refresh_shares_same_app_person_across_separate_clusters(annotated_page, tmp_path):

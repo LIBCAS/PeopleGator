@@ -316,7 +316,8 @@ mentions have empty OCR context. OCR context and cluster membership are availabl
 references through native Pickle. On each PAGE load, agreeing face and mention
 snapshots with the same app ID share the first wrapper, in face order followed
 by mention order. Occurrence IDs and original source spans remain separate.
-The document then rebuilds linked text clusters across pages. Inconsistent
+PAGE 2013 face records also restore shared wrappers. Text mentions use PAGE
+2019. The document then rebuilds linked text clusters across pages. Inconsistent
 person snapshots retain their fields and produce a warning.
 
 The writer adds or replaces `text_entities` in the JSON object emitted by

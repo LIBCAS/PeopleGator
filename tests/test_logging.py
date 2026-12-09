@@ -422,21 +422,22 @@ def test_assignment_updates_and_missing_results(processing, caplog):
 
     identity = processing.PeopleGatorIdentity("before", None)
     face = SimpleNamespace(id="f1", face_metadata=processing.PeopleGatorFaceMetadata("f1", "MODS_FACE", SimpleNamespace(identity=identity), *[processing.Position(0, 0) for _ in range(5)]))
-    page = SimpleNamespace(id="P1")
+    page = processing.PeopleGatorPageLayout("P1")
+    document = processing.PeopleGatorDocument(page_layouts=[page])
     single = object.__new__(LLMFaceAssignmentEngine)
     data = FaceAssignmentData(face, None, (10, 20), None)
     with caplog.at_level(logging.DEBUG):
-        assert single.update_layout(page, [data]) is page
+        assert single.update_layout(page, [data], document) is page
     assert identity.name == "before"
     data.result = FaceAssignmentResult(name_normalized="after", name_in_text=None)
-    single.update_layout(page, [data])
+    single.update_layout(page, [data], document)
     assert identity.name == "after"
     batch = object.__new__(LLMBatchFaceAssignmentEngine)
     data = BatchFaceAssignmentData(faces=[{"id": 0, "coordinates": (10, 20)}], face_regions=[face])
-    batch.update_layout([data])
+    batch.update_layout(page, [data], document)
     assert identity.name == "after"
     data.result = BatchFaceAssignmentResult(faces=[BatchFaceAssignmentResultItem(id=0, coordinates=[10, 20], name_normalized="batch", name_in_text=None)])
-    batch.update_layout([data])
+    batch.update_layout(page, [data], document)
     assert identity.name == "batch"
     assert "after" not in caplog.text and "before" not in caplog.text
 

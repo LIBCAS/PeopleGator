@@ -369,8 +369,11 @@ The image labels in the prompt instructions describe the unlabeled images.
 In both engines, a missing response or a null, empty or whitespace-only
 `name_normalized` leaves the existing name, identity object and app/authority
 IDs unchanged. The engines apply only strings with non-whitespace content and
-retain their original spelling and whitespace. The response has no manual or
-verified-state fields. Name assignment needs no additional LLM request.
+retain their original spelling and whitespace. A changed proposal applies to
+the target face only. If its person object is shared, the face gets an
+independent person snapshot with the same app and authority IDs. If its page
+wrapper is shared, the face also gets its own wrapper with fresh local XML IDs
+and the existing provenance. The response has no manual or verified-state fields. Name assignment needs no additional LLM request.
 Evaluate names against your corpus. [Entity matching](engines/entity_matching.md)
 handles app linking. See [PAGE text mentions](OUTPUT_FORMATS.md#page-text-mentions)
 for serialization.

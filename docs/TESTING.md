@@ -101,7 +101,7 @@ RapidFuzz is a processing-extra dependency; client/base installs remain free of 
 
 ## Face assignment with text evidence
 
-`tests/test_face_assignment_text_entities.py` covers sorting and request/result correspondence across single and batch modes; image crops and coordinates; caption-first evidence and surrounding/remaining-page fallbacks; Unicode, multiline/legacy provenance, homonyms and repeated IDs. Regressions ensure ambiguous or blank predictions do not erase protected identities, and that face/text association remains source-grounded. The external face prompt fixture exercises the current evidence contract and template diagnostics.
+`tests/test_face_assignment_text_entities.py` covers sorting and request/result correspondence across single and batch modes; image crops and coordinates; caption-first evidence and surrounding/remaining-page fallbacks; Unicode, multiline/legacy provenance, homonyms and repeated IDs. Regressions ensure ambiguous or blank predictions do not erase protected identities, changed proposals affect only the target face when page or person identities are shared, and face/text association remains source-grounded. The external face prompt fixture exercises the current evidence contract and template diagnostics.
 
 ```bash
 python -m pytest -q tests/test_face_assignment_text_entities.py
@@ -125,7 +125,7 @@ confirmed by create, selection and description updates. Regressions check
 shared page wrappers for faces and mentions, stable first-wrapper selection,
 distinct wrappers across pages, and collision-free local XML IDs. PAGE tests
 check restored wrapper sharing, distinct original spans, preservation of
-conflicting person snapshots and safe mention detachment. Authority regressions
+conflicting person snapshots and independent distribution after mention detachment. Authority regressions
 cover supported app fields in PAGE, MODS, import and export, confirmed nulls,
 missing fields, and conflicts that defer local application without reposting.
 

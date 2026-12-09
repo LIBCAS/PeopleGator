@@ -224,7 +224,7 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
                 pages.append((page_layout, face_data))
             self._assign_parallel([item for _, face_data in pages for item in face_data])
             for page_layout, face_data in pages:
-                self.update_layout(page_layout, face_data)
+                self.update_layout(page_layout, face_data, document)
         else:
             for page_image, page_layout in document.pages_iterator():
                 self.process_page(page_image, page_layout, document=document)
@@ -259,7 +259,7 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
                     if metadata is not None:
                         metadata.record_interactions("LLM_FACE_ASSIGNMENT", interactions)
 
-        return self.update_layout(page_layout, face_data)
+        return self.update_layout(page_layout, face_data, document)
 
     def _assign_parallel(self, face_data):
         """Assign ordered requests and attach attempts to their original faces.
@@ -316,12 +316,13 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
             item.entity_context = context
         return face_data
 
-    def update_layout(self, page_layout, face_data: list[FaceAssignmentData]):
+    def update_layout(self, page_layout, face_data: list[FaceAssignmentData], document: PeopleGatorDocument):
         """Apply nonblank names and preserve existing identities on unresolved predictions.
 
         Args:
             page_layout: Page layout supplying regions, OCR, or source references.
             face_data: Prepared face request objects with optional assignment results.
+            document: Original document holding any shared person references.
 
         Returns:
             The updated page layout.
@@ -338,7 +339,7 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
 
                 name = face_item.result.name_normalized
                 if isinstance(name, str) and name.strip():
-                    face_region.face_metadata.page_identity.identity.name = name
+                    document.assign_face_name(page_layout, face_region, name)
 
         return page_layout
 
@@ -458,14 +459,15 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
         Args:
             document: Document to process or transfer; updated in place.
         """
-        all_face_data = []
+        pages = []
         for page_image, page_layout in document.pages_iterator():
             face_data = self.prepare_face_data(page_image, page_layout, document=document)
             logger.debug("Page %s: prepared %d LLM assignment requests", page_layout.id, len(face_data))
-            all_face_data.extend(face_data)
+            pages.append((page_layout, face_data))
 
-        self._assign_parallel(all_face_data)
-        self.update_layout(all_face_data)
+        self._assign_parallel([item for _, face_data in pages for item in face_data])
+        for page_layout, face_data in pages:
+            self.update_layout(page_layout, face_data, document)
 
     def _assign_parallel(self, face_data):
         """Assign ordered batches and record their attempts on the original faces.
@@ -520,7 +522,7 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
                             metadata.record_interactions("LLM_BATCH_FACE_ASSIGNMENT", interactions)
                 face_item.result = result
 
-        self.update_layout(face_data)
+        self.update_layout(page_layout, face_data, document)
 
         return page_layout
 
@@ -589,11 +591,13 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
             item.entity_context = context
         return face_data
 
-    def update_layout(self, face_data: list[BatchFaceAssignmentData]):
+    def update_layout(self, page_layout, face_data: list[BatchFaceAssignmentData], document: PeopleGatorDocument):
         """Apply nonblank names and preserve existing identities on unresolved predictions.
 
         Args:
+            page_layout: Original page containing the faces.
             face_data: Prepared face request objects with optional assignment results.
+            document: Original document holding any shared person references.
         """
         for face_item in face_data:
             if face_item.result is None:
@@ -617,4 +621,4 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
 
                     name = face_result.name_normalized
                     if isinstance(name, str) and name.strip():
-                        target_face_region.face_metadata.page_identity.identity.name = name
+                        document.assign_face_name(page_layout, target_face_region, name)

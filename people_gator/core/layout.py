@@ -3,8 +3,9 @@ import logging
 import cv2
 import json
 import numpy as np
+from collections import Counter
 from collections.abc import Iterable
-from copy import copy
+from copy import copy, deepcopy
 
 from lxml import etree as ET
 from typing import Tuple
@@ -1593,9 +1594,12 @@ class PeopleGatorDocument:
                     clusters.append(cluster)
                     identity_to_cluster[identity_id] = cluster
 
-        face_wrappers = set(self._face_identity_wrappers()) if drop_mentions_identities else set()
-        mention_pages = ({mention: page for page in self.page_layouts for mention in page.text_entities}
-                         if face_wrappers else {})
+        if drop_mentions_identities:
+            mention_pages = {mention: page for page in self.page_layouts for mention in page.text_entities}
+            wrapper_uses = Counter(mention.page_identity for mention in mention_pages)
+            wrapper_uses.update(face.face_metadata.page_identity for face in self.faces
+                                if face.face_metadata is not None)
+
         consistent = []
         for identity_id, cluster in identity_to_cluster.items():
             identity = cluster.identity
@@ -1608,18 +1612,58 @@ class PeopleGatorDocument:
                 for mention in cluster.text_entities:
                     wrapper = mention.page_identity
                     if wrapper is not None:
-                        if wrapper in face_wrappers:
-                            # Detach the mention without clearing the face's person.
+                        if wrapper_uses[wrapper] > 1:
+                            # Keep this mention independent of the remaining owners.
                             tag_id, mods_id = new_text_identity_ids(mention_pages[mention])
                             mention.page_identity = copy(wrapper)
                             mention.page_identity.tag_id = tag_id
                             mention.page_identity.mods_id = mods_id
+                            wrapper_uses[wrapper] -= 1
                         mention.page_identity.identity = None
             elif identity_id is not None:
                 consistent.append(cluster)
         self.text_entity_clusters = clusters
         if consistent:
             self.distribute_text_entity_identities(consistent)
+
+    def assign_face_name(self, page, face, name):
+        """Apply a name proposal to one face, retaining its app link and local metadata.
+
+        Args:
+            page: Original page containing the face.
+            face: Face whose assignment is being updated.
+            name: Nonblank normalized name returned for this occurrence.
+        """
+        metadata = face.face_metadata
+        wrapper = metadata.page_identity
+        person = wrapper.identity
+        if person.name == name:
+            return
+
+        shared_person = any(cluster.identity is person for cluster in self.text_entity_clusters)
+        shared_wrapper = False
+        for layout in self.page_layouts:
+            for occurrence in _identity_occurrences(layout):
+                if occurrence is metadata or occurrence.page_identity is None:
+                    continue
+                other = occurrence.page_identity
+                if other is wrapper:
+                    shared_wrapper = True
+                    break
+                if other.identity is person:
+                    shared_person = True
+            if shared_wrapper:
+                break
+
+        if shared_wrapper:
+            tag_id = get_next_region_id(page, prefix="person")
+            mods_id = get_next_mods_id(page, prefix="MODS_PERSON")
+            metadata.page_identity = copy(wrapper)
+            metadata.page_identity.tag_id = tag_id
+            metadata.page_identity.mods_id = mods_id
+        if shared_wrapper or shared_person:
+            metadata.page_identity.identity = deepcopy(person)
+        metadata.page_identity.identity.name = name
 
     def consolidate_page_identities(self):
         """Consolidate each page and retain existing document-wide person sharing."""
@@ -1898,6 +1942,8 @@ def pagexml_load_text_entities(page_layout, page_tree):
     """
     schema = f"{{{globals.page_xml_namespace}}}"
     if page_tree.getroot().tag != schema + "PcGts":
+        # Face records have already loaded, including in PAGE 2013.
+        page_layout.consolidate_page_identities()
         return
 
     text_regions = {

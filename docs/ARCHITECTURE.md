@@ -141,6 +141,9 @@ first existing wrapper for each linked app ID whose person snapshots agree.
 The page model owns this operation and local identifier allocation. The
 document keeps existing person-level sharing across clusters and pages.
 Face regions and OCR mentions retain their individual data and source references.
+The document isolates a changed name proposal to the target face when person
+information is shared. Explicit mention detachment leaves each detached
+mention with its own wrapper for later independent assignment.
 
 ## Original object references
 
