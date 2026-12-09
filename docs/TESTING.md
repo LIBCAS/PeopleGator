@@ -29,7 +29,7 @@ python -m compileall -q people_gator processing_api user_scripts
 
 The full runtime mode requires both the processing stack and DocAPI: missing dependencies fail rather than silently skip tests. The build and syntax checks complement behavioral tests; neither proves the issue requirements on its own.
 
-Use **separate clean environments** when testing partial installations:
+Use **separate clean Python 3.12 or newer environments** when testing partial installations:
 
 | Environment | Install | Test command |
 | --- | --- | --- |
@@ -37,11 +37,16 @@ Use **separate clean environments** when testing partial installations:
 | Local processing tool (without DocAPI) | `python -m pip install '.[tool,test]'` | `python -m pytest -q --runtime-mode=tool` |
 | Packaging only | `python -m pip install -e '.[test]'` | `python -m pytest -q tests/test_packaging.py` |
 
-Run `python -m pip check` in each environment. The partial runtime modes skip only tests requiring packages outside that mode; the client-only mode also checks that processing dependencies are absent.
+Run `python -m pip check` in each environment. The partial runtime modes skip
+tests for components outside each mode. The client-only mode checks that processing dependencies are absent, and the tool-only
+mode checks that DocAPI is absent. When changing DocAPI or the dependency extras,
+also check each supported installation's OpenCV distribution and exercise `cv2`.
+`pip check` alone cannot detect two distributions that provide the same module.
+See the [installation combinations](../README.md#installation).
 
 `tests/test_packaging.py` checks dependency declarations and entry points, builds an sdist and wheel, and verifies packaged imports and commands without runtime dependencies. `tests/test_runtime.py` exercises installed imports, CLI behavior and synthetic PAGE-to-ALTO/PAGE processing (with DocAPI mocked where appropriate). `tests/test_worker.py` covers DocAPI job options, subprocess forwarding and success/failure propagation; run it with `.[worker,test]` or `.[full,test]`. The full suite also exercises a real worker subprocess on synthetic data.
 
-Python 3.10 and Windows may require independent verification even when checks pass on another platform. Confirm that pytest actually **collected and executed tests**; record exact commands, outcomes and blockers in the PR. If essential validation is blocked, leave the PR in draft rather than claim success.
+Run checks on Python 3.12 to verify the minimum supported version. Windows may require independent verification. Confirm that pytest actually **collected and executed tests**; record exact commands, outcomes and blockers in the PR. If essential validation is blocked, leave the PR in draft rather than claim success.
 
 For changes confined to documentation, run applicable documentation checks and inspect links and contract references. Full processing tests are not necessary unless tested behavior changed.
 

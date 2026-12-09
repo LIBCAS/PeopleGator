@@ -9,17 +9,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tarfile
+import tomllib
 import venv
 import zipfile
 
 import pytest
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10
-    import tomli as tomllib
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +31,7 @@ def run(*args, cwd):
 
 def test_metadata_and_direct_dependencies():
     project = CONFIG["project"]
+    assert project["requires-python"] == ">=3.12"
     assert project["readme"] == "README.md"
     assert (ROOT / project["license"]["file"]).is_file()
 
@@ -55,7 +52,19 @@ def test_metadata_and_direct_dependencies():
               for extra, dependencies in extras.items()}
     assert groups["client"] == groups["api"] == groups["worker"] == {"doc-api"}
     assert "doc-api" not in groups["tool"]
-    assert set(extras["full"]) == set(extras["tool"]) | set(extras["client"])
+    doc_api_pin = "git+https://github.com/DCGM/DocAPI.git@f4e54148a4fd9728f63b64f867c77efa7e3b44de"
+    for extra, components in (
+        ("api", {"server"}), ("client", {"client"}), ("worker", {"worker"}),
+        ("full", {"client", "worker"}),
+    ):
+        requirement, = (Requirement(d) for d in extras[extra] if Requirement(d).name == "doc-api")
+        assert requirement.extras == components
+        assert requirement.url == doc_api_pin
+    assert set(extras["full"]) == set(extras["tool"]) | {
+        f"doc-api[client,worker] @ {doc_api_pin}",
+        "aiofiles", "alembic", "defusedxml", "python-multipart",
+        "SQLAlchemy[postgresql_asyncpg]", "starlette", "uvicorn",
+    }
     for directory in SOURCE_DIRS:
         declared = groups["worker"] if directory == "processing_api" else groups["tool"]
         for path in (ROOT / directory).rglob("*.py"):

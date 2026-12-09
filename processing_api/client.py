@@ -93,7 +93,7 @@ def main():
     """List engines or submit and retrieve a document job.
 
     Returns:
-        Zero after the command completes normally.
+        Zero on success, or one if the job pipeline or engine listing fails.
     """
     args = parse_args()
 
@@ -106,6 +106,9 @@ def main():
     if args.list_engines:
         adapter = Adapter(args.api_url, connector)
         engines = adapter.get_engines()
+        if not engines.is_success:
+            logger.error("Failed to list available engines.")
+            return 1
         if engines.data:
             output = format_engines(engines.data)
             logger.info(output)
@@ -118,7 +121,7 @@ def main():
                                    polling_interval=args.polling_interval)
 
         logger.info("Submitting document job and waiting for results")
-        client.run_job_pipeline(
+        job = client.run_job_pipeline(
             images_dir=args.images,
             result_dir=args.output,
             alto_dir=args.alto_xmls,
@@ -126,6 +129,8 @@ def main():
             meta_file=args.metadata,
             engine_name=args.engine_name,
         )
+        if job is None:
+            return 1
 
     logger.debug("Client operation completed")
     return 0

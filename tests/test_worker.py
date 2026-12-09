@@ -15,14 +15,16 @@ import pytest
 
 @pytest.fixture
 def worker_module(runtime_mode):
-    if runtime_mode == "tool":
-        pytest.skip("DocAPI is outside the tool installation mode")
+    if runtime_mode != "full":
+        pytest.skip("DocAPI worker is outside this installation mode")
     return importlib.import_module("processing_api.worker")
 
 
 @pytest.fixture
 def invoke(worker_module, monkeypatch, tmp_path):
     monkeypatch.setattr(worker_module.DocWorkerWrapper, "__init__", Mock(return_value=None))
+    from doc_worker.doc_worker_wrapper import WorkerResponseStatus
+
     popen = Mock()
     popen.return_value.returncode = 0
     popen.return_value.communicate.return_value = ("", "")
@@ -42,11 +44,11 @@ def invoke(worker_module, monkeypatch, tmp_path):
         job = SimpleNamespace(id=None, engine_settings=settings, alto_required=alto,
                               page_required=page, meta_json_required=metadata, images=images)
         response = worker.process_job(
-            job, Mock(), "input images", str(tmp_path / "results"),
+            job, "input images", str(tmp_path / "results"),
             alto_dir=alto_dir, page_xml_dir=page_xml_dir, meta_file=meta_file,
             engine_dir=str(tmp_path / "engine"),
         )
-        assert response.success == expect_success
+        assert response.status == (WorkerResponseStatus.OK if expect_success else WorkerResponseStatus.FAIL)
         if not expect_success:
             popen.assert_not_called()
             return response
@@ -140,9 +142,9 @@ def test_malformed_delivered_metadata_fails_without_exposing_contents(
     original.write_text(payload)
     with caplog.at_level(logging.ERROR):
         response = invoke(meta_file=str(original), expect_success=False)
-    assert message in response.error_message
+    assert message in response.final_log_user
     assert diagnostic in caplog.text
-    assert "private-input" not in response.error_message + caplog.text
+    assert "private-input" not in response.final_log_user + caplog.text
     assert original.read_text() == payload
 
 
@@ -154,7 +156,7 @@ def test_ambiguous_job_order_fails(invoke, images, message, diagnostic, caplog):
     with caplog.at_level(logging.ERROR):
         response = invoke(images=[SimpleNamespace(name=name, order=order) for name, order in images],
                           expect_success=False)
-    assert message in response.error_message
+    assert message in response.final_log_user
     assert diagnostic in caplog.text
     assert "private-" not in caplog.text
 
@@ -245,7 +247,7 @@ def invoke_completion(worker_module, monkeypatch, tmp_path):
                               page_required=input_format == "page",
                               meta_json_required=True,
                               engine_settings={"outputs": {"alto": True, "page": True, "renders": True}})
-        return instance.process_job(job, None, "input images", "results",
+        return instance.process_job(job, "input images", "results",
                                     alto_dir="input alto", page_xml_dir="input page",
                                     meta_file=str(meta_file), engine_dir="engine")
 
@@ -271,12 +273,11 @@ def test_failure_response_and_diagnostics(invoke_completion, worker_module, capl
     with caplog.at_level(logging.ERROR, logger=worker_module.__name__):
         response = invoke_completion(returncode, output, job_id)
     job_label = job_id or "unknown"
-    assert response == worker_module.WorkerResponse.fail(
-        f"peoplegator processing for job {job_label} failed with return code {returncode}"
-    )
+    message = f"peoplegator processing for job {job_label} failed with return code {returncode}"
+    assert response == worker_module.WorkerResponse.fail(final_log=message, final_log_user=message)
     messages = [record.getMessage() for record in caplog.records
                 if record.name == worker_module.__name__ and record.levelno == logging.ERROR]
-    assert response.error_message in messages
+    assert response.final_log_user in messages
     assert f"Job {job_label} subprocess output: stdout={len(output[0])} chars, stderr={len(output[1])} chars" in messages
     invoke_completion.process.communicate.assert_called_once_with()
 
@@ -289,7 +290,7 @@ def test_failure_message_omits_output_and_credentials(invoke_completion, worker_
     for value in ("worker-secret", "child-secret", "sensitive diagnostic"):
         assert value not in caplog.text
     for value in ("worker-secret", "child-secret", "sensitive diagnostic", "--config"):
-        assert value not in response.error_message
+        assert value not in response.final_log + response.final_log_user
 
 
 @pytest.mark.parametrize("input_format", ["alto", "page"])

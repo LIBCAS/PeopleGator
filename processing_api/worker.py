@@ -93,7 +93,6 @@ class PeopleGatorWorker(DocWorkerWrapper):
                  polling_interval: float = 5.0,
                  cleanup_job_dir: bool = False,
                  cleanup_old_engines: bool = False,
-                 download_engine_using_stream: bool = False,
                  device="cpu",
                  gpu_id: Optional[int] = None):
         """Initialize PeopleGatorWorker from the supplied settings and data.
@@ -107,7 +106,6 @@ class PeopleGatorWorker(DocWorkerWrapper):
             polling_interval: Seconds between DocAPI polling attempts.
             cleanup_job_dir: Whether successful job data is removed; defaults to False.
             cleanup_old_engines: Whether old engine versions are removed; defaults to False.
-            download_engine_using_stream: Whether engine downloads are streamed; defaults to False.
             device: Processing device (torch device or cpu/gpu selection).
             gpu_id: Optional CUDA index forwarded to processing; defaults to None.
         """
@@ -120,7 +118,6 @@ class PeopleGatorWorker(DocWorkerWrapper):
             polling_interval=polling_interval,
             cleanup_job_dir=cleanup_job_dir,
             cleanup_old_engines=cleanup_old_engines,
-            download_engine_using_stream=download_engine_using_stream
         )
 
         self.device = device
@@ -175,7 +172,6 @@ class PeopleGatorWorker(DocWorkerWrapper):
 
     def process_job(self,
                     job: Job,
-                    job_log_file_handler: logging.FileHandler,
                     images_dir: str,
                     result_dir: str,
                     alto_dir: Optional[str] = None,
@@ -186,7 +182,6 @@ class PeopleGatorWorker(DocWorkerWrapper):
 
         Args:
             job: DocAPI job with input requirements.
-            job_log_file_handler: Job log handler supplied by DocAPI; retained for interface compatibility.
             images_dir: Downloaded page-image directory.
             result_dir: Directory for job results.
             alto_dir: Input ALTO XML directory.
@@ -216,7 +211,7 @@ class PeopleGatorWorker(DocWorkerWrapper):
             message = f"Cannot prepare metadata for job {job_id}. {detail}"
             logger.error("Cannot prepare metadata for job %s (%s); subprocess launch skipped",
                          job_id, type(exc).__name__)
-            return WorkerResponse.fail(message)
+            return WorkerResponse.fail(final_log=message, final_log_user=message)
 
         engine_settings = job.engine_settings if job.engine_settings else {}
         outputs_settings = engine_settings.get("outputs", {})
@@ -269,7 +264,7 @@ class PeopleGatorWorker(DocWorkerWrapper):
             logger.error("%s", message)
             logger.error("Job %s subprocess output: stdout=%d chars, stderr=%d chars",
                          job_id, len(stdout or ""), len(stderr or ""))
-            return WorkerResponse.fail(message)
+            return WorkerResponse.fail(final_log=message, final_log_user=message)
 
         logger.debug("Job %s subprocess output: stdout=%d chars, stderr=%d chars",
                      job_id, len(stdout or ""), len(stderr or ""))
@@ -315,7 +310,6 @@ def main():
         polling_interval=args.polling_interval,
         cleanup_job_dir=args.cleanup_job_dir,
         cleanup_old_engines=args.cleanup_old_engines,
-        download_engine_using_stream=True,
         device=args.device,
         gpu_id=args.gpu_id
     )

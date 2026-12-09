@@ -62,7 +62,9 @@ def test_example_populated_prompts_load_through_shared_engine_factory(method, fa
     assert engine.llm_prompter is not None
 
 
-def test_example_prompt_jinja_inputs():
+def test_example_prompt_jinja_inputs(runtime_mode):
+    if runtime_mode == 'client':
+        pytest.skip('Prompt template parsing requires processing extras')
     from jinja2 import Environment, meta
     expected = {
         'TEXT_ENTITY_DETECTION': {'text'},

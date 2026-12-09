@@ -9,15 +9,15 @@ description = "Face detection and person identification in digitized documents"
 authors = [{name = "Martin Kišš", email = "ikiss@fit.vutbr.cz"}]
 license = {file = "LICENSE"}
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = []
 
 [project.optional-dependencies]
 api = [
-    "doc-api @ git+https://github.com/DCGM/DocAPI.git@f1e19e4bf9699736ed999bad6b7abf9205d25d42",
+    "doc-api[server] @ git+https://github.com/DCGM/DocAPI.git@f4e54148a4fd9728f63b64f867c77efa7e3b44de",
 ]
 client = [
-    "doc-api @ git+https://github.com/DCGM/DocAPI.git@f1e19e4bf9699736ed999bad6b7abf9205d25d42",
+    "doc-api[client] @ git+https://github.com/DCGM/DocAPI.git@f4e54148a4fd9728f63b64f867c77efa7e3b44de",
 ]
 tool = [
     "anno-page @ git+https://github.com/LIBCAS/AnnoPage.git@1fa885d55d516f782ed5ac2fcabe8801e5fb8838",
@@ -42,7 +42,7 @@ tool = [
     "ultralytics>=8",
 ]
 worker = [
-    "doc-api @ git+https://github.com/DCGM/DocAPI.git@f1e19e4bf9699736ed999bad6b7abf9205d25d42",
+    "doc-api[worker] @ git+https://github.com/DCGM/DocAPI.git@f4e54148a4fd9728f63b64f867c77efa7e3b44de",
 ]
 full = [
     "anno-page @ git+https://github.com/LIBCAS/AnnoPage.git@1fa885d55d516f782ed5ac2fcabe8801e5fb8838",
@@ -65,14 +65,21 @@ full = [
     "torch>=2.0.1",
     "torchvision",
     "ultralytics>=8",
-    "doc-api @ git+https://github.com/DCGM/DocAPI.git@f1e19e4bf9699736ed999bad6b7abf9205d25d42",
+    "doc-api[client,worker] @ git+https://github.com/DCGM/DocAPI.git@f4e54148a4fd9728f63b64f867c77efa7e3b44de",
+    # DocAPI server requirements not covered by its client/worker extras.
+    "aiofiles",
+    "alembic",
+    "defusedxml",
+    "python-multipart",
+    "SQLAlchemy[postgresql_asyncpg]",
+    "starlette",
+    "uvicorn",
 ]
 test = [
     "pytest>=8",
     "build",
     "packaging",
     "setuptools>=61",
-    "tomli; python_version < '3.11'",
 ]
 
 [project.urls]
