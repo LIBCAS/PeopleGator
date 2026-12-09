@@ -1,5 +1,7 @@
 <!-- Use this template for PRs implementing PeopleGator issues.
-Follow AGENTS.md and docs/TESTING.md. Target develop and request human review.
+Follow AGENTS.md and docs/TESTING.md. Target develop for implementation and
+release preparation. For release promotion from develop to main, follow
+docs/RELEASE_WORKFLOW.md. Request human review.
 Keep actual results separate from planned checks. -->
 
 ## Summary
