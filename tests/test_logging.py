@@ -8,7 +8,7 @@ import re
 import subprocess
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock, call
+from unittest.mock import ANY, Mock, call
 
 import pytest
 
@@ -543,6 +543,10 @@ def test_import_export_keeps_app_contract(processing, monkeypatch, caplog):
         assert document_parser.import_document(document, service) is document
         assert document_parser.export_document(document, service) is None
     assert page.regions == [imported]
+    assert service.get_page_info.call_args_list == [
+        call("doc1", "P1", library="library1"),
+        call("doc1", "P1", library="library1", allow_missing=True),
+    ]
     factory.assert_called_once_with({"entity_id": None, "detection_id": "face1"}, None, page)
     service.create_face.assert_called_once_with(imported, "page-source", accepted_face_models=None)
     assert service.put_page_image.call_args.args[0] is image
@@ -626,6 +630,10 @@ def test_batch_assignment_page_requests(processing, parallel, caplog, tmp_path):
     assert "after" not in caplog.text
 
 
+@pytest.mark.parametrize("resource, page_args, extra_params", [
+    ("document", (), {}),
+    ("page", ("P1",), {"page_id": "P1"}),
+], ids=["document", "page"])
 @pytest.mark.parametrize("lookup_options", [{}, {"allow_missing": False}, {"allow_missing": True}],
                          ids=["default", "required", "allow-missing"])
 @pytest.mark.parametrize("status, data", [
@@ -635,7 +643,7 @@ def test_batch_assignment_page_requests(processing, parallel, caplog, tmp_path):
     (404, None),
     (503, None),
 ], ids=["found", "unusable-record", "forbidden", "missing", "server-error"])
-def test_document_lookup_warning_policy(processing, caplog, status, data, lookup_options):
+def test_lookup_warning_policy(processing, caplog, resource, page_args, extra_params, status, data, lookup_options):
     from people_gator.core.db import DatabaseApiService
 
     service = object.__new__(DatabaseApiService)
@@ -646,8 +654,14 @@ def test_document_lookup_warning_policy(processing, caplog, status, data, lookup
     response.json.return_value = data
     service.connector.get.return_value = response
 
+    lookup = service.get_document_info if resource == "document" else service.get_page_info
     with caplog.at_level(logging.DEBUG):
-        assert service.get_document_info("doc1", "library1", **lookup_options) is data
+        assert lookup("doc1", *page_args, "library1", **lookup_options) is data
+
+    service.connector.get.assert_called_once_with(
+        f"https://example.invalid/api/v1/{resource}s/lookup",
+        params={"document_id": "doc1", "library": "library1", **extra_params},
+    )
 
     warnings = [record for record in caplog.records if record.levelno >= logging.WARNING]
     if status in (403, 503):
@@ -660,50 +674,117 @@ def test_document_lookup_warning_policy(processing, caplog, status, data, lookup
         assert body not in record.message
     elif data == {}:
         record, = warnings
-        assert "get_document_info: unusable response object (HTTP 200)" in record.message
+        assert f"get_{resource}_info: unusable response object (HTTP 200)" in record.message
     else:
         assert not warnings
     assert response.json.call_count == (1 if status == 200 else 0)
 
 
-@pytest.mark.parametrize("lookup_status", [200, 404], ids=["found", "missing"])
-def test_export_document_lookup_and_conditional_creation(processing, caplog, lookup_status):
+@pytest.mark.parametrize("allow_missing", [False, True])
+def test_page_lookup_retains_positional_route_and_response_model(processing, caplog, allow_missing):
+    from pydantic import BaseModel
+
+    from people_gator.core.db import DatabaseApiService
+
+    class PageRecord(BaseModel):
+        source_id: str
+
+    service = object.__new__(DatabaseApiService)
+    service.api_url = "https://example.invalid"
+    service.connector = Mock()
+    response = Mock(status_code=200, text="lookup response")
+    response.json.side_effect = [{"source_id": "app-page"}, {}]
+    service.connector.get.return_value = response
+    args = ("doc1", "P1", "library1", "/custom/page-lookup", PageRecord)
+
+    with pytest.raises(TypeError):
+        service.get_page_info(*args, allow_missing)
+    service.connector.get.assert_not_called()
+
+    assert service.get_page_info(*args, allow_missing=allow_missing) == PageRecord(source_id="app-page")
+    assert service.get_page_info(*args, allow_missing=allow_missing) is None
+    assert service.connector.get.call_args_list == [
+        call("https://example.invalid/custom/page-lookup",
+             params={"library": "library1", "document_id": "doc1", "page_id": "P1"}),
+    ] * 2
+    record, = (record for record in caplog.records if record.levelno >= logging.WARNING)
+    assert "get_page_info: invalid response model (ValidationError, HTTP 200)" in record.message
+
+
+@pytest.mark.parametrize("document_status", [200, 404], ids=["document-found", "document-missing"])
+@pytest.mark.parametrize("page_status", [200, 404, 503], ids=["page-found", "page-missing", "page-error"])
+def test_export_lookup_and_conditional_creation(processing, caplog, document_status, page_status):
+    import numpy as np
+
     from people_gator.core.db import DatabaseApiService
     from people_gator.core.document_parser import export_document
 
-    document = processing.PeopleGatorDocument(id="doc1", name="Example document", library="library1")
+    page = processing.PeopleGatorPageLayout(id="P1", page_size=(10, 10))
+    image = np.zeros((10, 10, 3), dtype=np.uint8)
+    document = processing.PeopleGatorDocument(
+        id="doc1", name="Example document", library="library1",
+        page_layouts=[page], page_images={page.id: image},
+    )
     service = object.__new__(DatabaseApiService)
     service.api_url = "https://example.invalid"
     service.connector = Mock()
     document_record = {"source_id": "app-document"}
-    lookup_data = document_record if lookup_status == 200 else {
+    lookup_data = document_record if document_status == 200 else {
         "detail": {"code": "not_found", "message": "Document not found"},
     }
+    page_record = {"source_id": "app-page"}
     service.connector.get.side_effect = [
-        Mock(status_code=lookup_status, json=Mock(return_value=lookup_data)),
+        Mock(status_code=document_status, json=Mock(return_value=lookup_data)),
         Mock(status_code=200, json=Mock(return_value={"items": []})),
+        Mock(status_code=page_status, text="lookup response", json=Mock(return_value=page_record)),
     ]
-    service.connector.post.return_value = Mock(
-        name="create_response", status_code=201, json=Mock(return_value=document_record),
-    )
+    create_responses = []
+    if document_status == 404:
+        create_responses.append(Mock(status_code=201, json=Mock(return_value=document_record)))
+    if page_status != 200:
+        create_responses.append(Mock(status_code=201, json=Mock(return_value=page_record)))
+    service.connector.post.side_effect = create_responses
+    service.connector.put.side_effect = [
+        Mock(status_code=200, json=Mock(return_value=page_record)),
+        Mock(status_code=200, json=Mock(return_value=page_record)),
+    ]
 
     assert export_document(document, service) is None
-    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
+    warnings = [record for record in caplog.records if record.levelno >= logging.WARNING]
+    if page_status == 503:
+        record, = warnings
+        assert "get_page_info lookup returned no usable record (HTTP 503" in record.message
+    else:
+        assert not warnings
 
     expected_requests = [
         call.get("https://example.invalid/api/v1/documents/lookup",
                  params={"library": "library1", "document_id": "doc1"}),
     ]
-    if lookup_status == 404:
+    if document_status == 404:
         expected_requests.append(call.post("https://example.invalid/api/v1/documents",
                                            json={"library": "library1", "document_id": "doc1",
                                                  "name": "Example document"}))
-    expected_requests.append(call.get("https://example.invalid/api/v1/face-models"))
+    expected_requests += [
+        call.get("https://example.invalid/api/v1/face-models"),
+        call.get("https://example.invalid/api/v1/pages/lookup",
+                 params={"library": "library1", "document_id": "doc1", "page_id": "P1"}),
+    ]
+    if page_status != 200:
+        expected_requests.append(call.post("https://example.invalid/api/v1/pages",
+                                           json={"library": "library1", "document_id": "doc1",
+                                                 "page_id": "P1", "page_number": 1}))
+    expected_requests += [
+        call.put("https://example.invalid/api/v1/pages/app-page/image",
+                 files={"file": ("app-page.jpg", ANY, "image/jpeg")}),
+        call.put("https://example.invalid/api/v1/pages/app-page/page-layout", json=page.to_app_dict()),
+    ]
     assert service.connector.mock_calls == expected_requests
 
 
+@pytest.mark.parametrize("resource, page_args", [("document", ()), ("page", ("P1",))])
 @pytest.mark.parametrize("allow_missing", [False, True])
-def test_http_transport_failure_propagates_without_payload(processing, caplog, allow_missing):
+def test_http_transport_failure_propagates_without_payload(processing, caplog, resource, page_args, allow_missing):
     import requests
     from people_gator.core.connector import Connector
     from people_gator.core.db import DatabaseApiService
@@ -714,8 +795,9 @@ def test_http_transport_failure_propagates_without_payload(processing, caplog, a
     service.connector.session = Mock()
     failure = requests.ConnectionError("secret-url-and-token")
     service.connector.session.get.side_effect = failure
+    lookup = service.get_document_info if resource == "document" else service.get_page_info
     with caplog.at_level(logging.DEBUG), pytest.raises(requests.ConnectionError) as caught:
-        service.get_document_info("doc1", "library1", allow_missing=allow_missing)
+        lookup("doc1", *page_args, "library1", allow_missing=allow_missing)
     assert caught.value is failure
     service.connector.session.get.assert_called_once()
     record, = [record for record in caplog.records if record.levelno >= logging.WARNING]
@@ -802,7 +884,8 @@ def test_database_rejection_context_omits_route_override(processing, caplog):
     assert all(value not in caplog.text for value in ("private-url", "private-path", "private-token", "private-title"))
 
 
-def test_database_invalid_json_logs_operation_and_preserves_exception(processing, caplog):
+@pytest.mark.parametrize("allow_missing", [False, True])
+def test_database_invalid_json_logs_operation_and_preserves_exception(processing, caplog, allow_missing):
     from people_gator.core.db import DatabaseApiService
 
     service = object.__new__(DatabaseApiService)
@@ -813,7 +896,7 @@ def test_database_invalid_json_logs_operation_and_preserves_exception(processing
     response.json.side_effect = failure
     service.connector.get.return_value = response
     with caplog.at_level(logging.DEBUG), pytest.raises(ValueError) as caught:
-        service.get_page_info("doc-1", "page-2", "archive")
+        service.get_page_info("doc-1", "page-2", "archive", allow_missing=allow_missing)
     assert caught.value is failure
     assert service.connector.get.call_count == 1
     assert "get_page_info: invalid JSON response (HTTP 200) [GET pages endpoint]" in caplog.text

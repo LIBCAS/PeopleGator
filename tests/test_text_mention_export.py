@@ -45,7 +45,9 @@ def service():
     result = Mock(spec=DatabaseApiService)
     result.get_document_info.return_value = {'source_id': 'document-source'}
     result.get_face_models.return_value = None
-    result.get_page_info.side_effect = lambda doc, page, library: {'source_id': SOURCES[int(page[-1])]}
+    result.get_page_info.side_effect = lambda doc, page, library, *, allow_missing=False: {
+        'source_id': SOURCES[int(page[-1])],
+    }
     result.create_text_mention.return_value = response_payload()
     return result
 

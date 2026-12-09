@@ -343,7 +343,8 @@ def export_document(document: PeopleGatorDocument, db_api_service: DatabaseApiSe
         accepted_face_models = {model.model_stub: model.embedding_dim for model in face_models.items}
 
     for page_number, (page_image, page_layout) in enumerate(document.pages_iterator(), start=1):
-        db_page = db_api_service.get_page_info(document.id, page_layout.id, library=document.library)
+        db_page = db_api_service.get_page_info(
+            document.id, page_layout.id, library=document.library, allow_missing=True)
         if not db_page:
             logger.debug("Document %s page %s: app lookup returned no usable record; attempting creation",
                          document.id, page_layout.id)
