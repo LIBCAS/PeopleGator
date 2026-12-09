@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -65,26 +66,76 @@ def test_installed_cli_help(name, options, tmp_path, runtime_mode):
         assert option in output
 
 
-def test_installed_client_list_engines(tmp_path, runtime_mode):
+@pytest.mark.parametrize(("listing", "exit_status", "message"), [
+    ("populated", 0, "Name: 'engine'"),
+    ("empty", 0, "No available engines."),
+    ("failed", 1, "Failed to list available engines."),
+])
+def test_installed_client_list_engines(tmp_path, runtime_mode, listing, exit_status, message):
     if runtime_mode == "tool":
         pytest.skip("DocAPI is outside the tool installation mode")
     result = subprocess.run([sys.executable, "-I", "-c", """
+from doc_api.adapter import AdapterResponse
+from doc_api.api.schemas.base_objects import Engine
 from importlib.metadata import distribution
-from types import SimpleNamespace
 from unittest.mock import patch
 import importlib
 import sys
+
 entry, = (e for e in distribution('people-gator').entry_points if e.name == 'peoplegator_client')
 main = entry.load()
 module = importlib.import_module(main.__module__)
-sys.argv = ['peoplegator_client', '--api-url', 'https://example.invalid', '--api-key', 'test', '--list-engines']
+listing = sys.argv[1]
+sys.argv = ['peoplegator_client', '--api-url', 'https://example.invalid',
+            '--api-key', 'private-test-credential', '--list-engines']
+if listing == 'failed':
+    response = AdapterResponse(status=403)
+else:
+    engines = []
+    if listing == 'populated':
+        engines.append(Engine(name='engine', version='1', description='A test engine', default=True))
+    response = AdapterResponse(data=engines, status=200)
 with patch.object(module, 'Adapter') as adapter:
-    adapter.return_value.get_engines.return_value = SimpleNamespace(data=[])
-    assert main() == 0
+    adapter.return_value.get_engines.return_value = response
+    exit_status = main()
     adapter.return_value.get_engines.assert_called_once_with()
-"""], cwd=tmp_path, text=True, capture_output=True)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "No available engines." in result.stderr
+raise SystemExit(exit_status)
+""", listing], cwd=tmp_path, text=True, capture_output=True)
+    assert result.returncode == exit_status, result.stdout + result.stderr
+    assert message in result.stderr
+    assert "private-test-credential" not in result.stderr
+    if listing == "failed":
+        assert "No available engines." not in result.stderr
+
+
+@pytest.mark.parametrize("exit_status", [0, 1])
+def test_client_pipeline_exit_status(monkeypatch, runtime_mode, exit_status):
+    if runtime_mode == "tool":
+        pytest.skip("DocAPI is outside the tool installation mode")
+    from doc_api.api.schemas.base_objects import Job
+    from processing_api import client
+
+    monkeypatch.setattr(sys, "argv", [
+        "peoplegator_client", "--api-url", "https://example.invalid", "--api-key", "test",
+        "--images", "input", "--page-xmls", "page", "--metadata", "meta.json",
+        "--engine-name", "engine", "--output", "output",
+    ])
+    pipeline = Mock(return_value=Job.model_construct() if exit_status == 0 else None)
+    monkeypatch.setattr(client.PeopleGatorClient, "run_job_pipeline", pipeline)
+    monkeypatch.setattr(client, "setup_logging", Mock())
+
+    assert client.main() == exit_status
+    pipeline.assert_called_once_with(images_dir="input", result_dir="output", alto_dir=None,
+                                     page_xml_dir="page", meta_file="meta.json", engine_name="engine")
+
+
+def test_installed_client_invalid_arguments(tmp_path, runtime_mode):
+    if runtime_mode == "tool":
+        pytest.skip("DocAPI is outside the tool installation mode")
+    executable = Path(sys.executable).parent / ("peoplegator_client.exe" if os.name == "nt" else "peoplegator_client")
+    result = subprocess.run([str(executable)], cwd=tmp_path, text=True, capture_output=True)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "usage:" in result.stderr
 
 
 def test_api_wrapper(monkeypatch, runtime_mode):

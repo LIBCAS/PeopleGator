@@ -107,6 +107,10 @@ Installed commands delegate to the existing `main()` functions and retain the mo
 
 All command wrappers are installed with the base package; running each command requires the extra listed above. `peoplegator_api` starts DocAPI using environment configuration and has no `--help` interface. The other commands support `--help`.
 
+`peoplegator_client` exits with status `0` on success, `1` when engine
+listing or the job pipeline fails, and `2` for invalid command-line arguments.
+A successful engine listing with no available engines exits with status `0`.
+
 For an existing DocAPI database, follow the pinned revision’s [schema upgrade instructions](https://github.com/DCGM/DocAPI/blob/f4e54148a4fd9728f63b64f867c77efa7e3b44de/doc_api/README.md#database-compatibility-and-migrations). Its startup defaults require the schema revision to match.
 
 With the `tool` extra installed, inspect the local CLI options:
