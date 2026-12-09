@@ -30,6 +30,8 @@ def processing(runtime_mode):
 def test_repeated_logging_setup(module_name, existing, tmp_path, runtime_mode):
     if runtime_mode == "client" and module_name.startswith("user_scripts"):
         pytest.skip("Processing stack is outside client-only mode")
+    if runtime_mode == "client" and module_name == "processing_api.worker":
+        pytest.skip("DocAPI worker is outside client-only mode")
     if runtime_mode == "tool" and module_name.startswith("processing_api"):
         pytest.skip("DocAPI is outside tool-only mode")
     module = importlib.import_module(module_name)
@@ -447,8 +449,8 @@ def test_assignment_updates_and_missing_results(processing, caplog):
 
 @pytest.mark.parametrize("exit_status", [0, 7])
 def test_worker_completion_keeps_response_contract(exit_status, monkeypatch, caplog, runtime_mode, tmp_path):
-    if runtime_mode == "tool":
-        pytest.skip("DocAPI is outside tool-only mode")
+    if runtime_mode != "full":
+        pytest.skip("DocAPI worker is outside this installation mode")
     from processing_api import worker
 
     process = Mock(returncode=exit_status)
@@ -459,9 +461,10 @@ def test_worker_completion_keeps_response_contract(exit_status, monkeypatch, cap
     instance.gpu_id = None
     job = SimpleNamespace(id="job1", alto_required=False, page_required=False, meta_json_required=False, engine_settings={}, images=[])
     with caplog.at_level(logging.DEBUG):
-        result = instance.process_job(job, None, "images", str(tmp_path / "results"), engine_dir="engine")
+        result = instance.process_job(job, "images", str(tmp_path / "results"), engine_dir="engine")
+    message = f"peoplegator processing for job job1 failed with return code {exit_status}"
     expected = worker.WorkerResponse.ok() if exit_status == 0 else worker.WorkerResponse.fail(
-        f"peoplegator processing for job job1 failed with return code {exit_status}"
+        final_log=message, final_log_user=message
     )
     assert result == expected
     assert "job1" in caplog.text
@@ -471,8 +474,8 @@ def test_worker_completion_keeps_response_contract(exit_status, monkeypatch, cap
 
 
 def test_worker_arguments_never_logged(monkeypatch, caplog, runtime_mode):
-    if runtime_mode == "tool":
-        pytest.skip("DocAPI is outside tool-only mode")
+    if runtime_mode != "full":
+        pytest.skip("DocAPI worker is outside this installation mode")
     from processing_api import worker
 
     monkeypatch.setattr("sys.argv", ["worker", "--api-key", "secret-token"])

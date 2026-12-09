@@ -53,7 +53,7 @@ PeopleGator uses OCR layout primitives from [pero-ocr](https://github.com/DCGM/p
 
 ## Installation
 
-Use Python 3.10 or newer and Git (needed for the pinned AnnoPage and pero-ocr dependencies). From a checkout of this repository, create an environment and explicitly select the components you need. For local processing and entity merging, install the `tool` extra:
+Use Python 3.12 or newer and Git for the pinned DocAPI, AnnoPage and pero-ocr dependencies. From a checkout of this repository, create an environment and explicitly select the components you need. For local processing and entity merging, install the `tool` extra:
 
 ~~~bash
 python -m venv .venv
@@ -73,7 +73,19 @@ python -m pip install '.[full]'      # all application components
 python -m pip install -e '.[full,test]'  # editable development install and test/build tools
 ~~~
 
-The `client`, `api` and `worker` extras install only the pinned DocAPI distribution and its transitive dependencies. They do not install the PeopleGator processing stack (AnnoPage, pero-ocr, PyTorch, Ultralytics or LLM libraries). DocAPI itself currently requires NumPy and OpenCV, so those remain transitive dependencies. The `tool` extra provides all local processing dependencies without DocAPI; `full` combines both sets. To execute local processing jobs from a worker, install `.[worker,tool]` or `.[full]` so the worker subprocess has the processing dependencies. The `test` extra installs only test/build tooling and can be combined with any application extra.
+The `api`, `client` and `worker` extras select the corresponding DocAPI
+components without installing the PeopleGator processing stack. Standalone
+`api` uses `opencv-python-headless`. The `client`, `worker`, `tool` and `full`
+extras use `opencv-python`. Keep standalone `api` in a separate environment
+from those extras because the two OpenCV distributions provide the same
+`cv2` module.
+
+Use `.[full]` for the server alongside processing, client or worker components.
+It selects DocAPI's client and worker extras and explicitly includes the
+remaining server dependencies so the server can use the same `opencv-python`
+installation as the processing stack. Use `.[worker,tool]` or `.[full]` to run
+the worker's PeopleGator processing subprocess. The `test` extra adds test
+and build tooling and can be combined with any supported installation.
 
 PeopleGator reads its runtime version from the installed distribution metadata.
 After changing the version in `pyproject.toml`, rerun the editable installation
@@ -94,6 +106,8 @@ Installed commands delegate to the existing `main()` functions and retain the mo
 | `peoplegator_worker` | `processing_api.worker` | `worker` or `full` |
 
 All command wrappers are installed with the base package; running each command requires the extra listed above. `peoplegator_api` starts DocAPI using environment configuration and has no `--help` interface. The other commands support `--help`.
+
+For an existing DocAPI database, follow the pinned revision’s [schema upgrade instructions](https://github.com/DCGM/DocAPI/blob/f4e54148a4fd9728f63b64f867c77efa7e3b44de/doc_api/README.md#database-compatibility-and-migrations). Its startup defaults require the schema revision to match.
 
 With the `tool` extra installed, inspect the local CLI options:
 

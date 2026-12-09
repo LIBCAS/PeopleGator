@@ -31,10 +31,16 @@ processing_modules = (
     'people_gator.engines.llm', 'user_scripts.parse_folder',
     'user_scripts.merge_document_entities',
 )
-api_modules = ('processing_api.api', 'processing_api.client', 'processing_api.worker')
-modules = processing_modules if mode == 'tool' else api_modules if mode == 'client' else processing_modules + api_modules
+if mode == 'tool':
+    modules = processing_modules
+elif mode == 'client':
+    modules = ('processing_api.client',)
+else:
+    modules = processing_modules + ('processing_api.api', 'processing_api.client', 'processing_api.worker')
 for module in modules:
     importlib.import_module(module)
+if mode == 'tool':
+    assert importlib.util.find_spec('doc_api') is None
 if mode == 'client':
     for module in ('torch', 'timm', 'ultralytics', 'anno_page', 'pero_ocr'):
         assert importlib.util.find_spec(module) is None, module + ' must be absent in the client-only environment'
@@ -82,8 +88,8 @@ with patch.object(module, 'Adapter') as adapter:
 
 
 def test_api_wrapper(monkeypatch, runtime_mode):
-    if runtime_mode == "tool":
-        pytest.skip("DocAPI is outside the tool installation mode")
+    if runtime_mode != "full":
+        pytest.skip("API startup is outside this installation mode")
     api = importlib.import_module("processing_api.api")
     calls = []
     monkeypatch.delenv("SERVER_NAME", raising=False)
@@ -157,6 +163,7 @@ from unittest.mock import patch
 from uuid import UUID
 from doc_api.api.schemas.base_objects import Image, Job
 from doc_api.connector import Connector
+from doc_worker.doc_worker_wrapper import WorkerResponseStatus
 from processing_api.worker import PeopleGatorWorker
 logging.basicConfig(level=logging.INFO)
 root = Path.cwd()
@@ -176,9 +183,9 @@ class CapturedProcess(subprocess.Popen):
         return stdout, stderr
 
 with patch('processing_api.worker.subprocess.Popen', CapturedProcess):
-    response = worker.process_job(job, None, str(root / 'images'), str(root / 'results'),
+    response = worker.process_job(job=job, images_dir=str(root / 'images'), result_dir=str(root / 'results'),
                                   page_xml_dir=str(root / 'pages'), engine_dir=str(root))
-assert response.success
+assert response.status == WorkerResponseStatus.OK
 """], cwd=tmp_path, text=True, capture_output=True,
             env={**os.environ, "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")})
         assert result.returncode == 0, result.stdout + result.stderr

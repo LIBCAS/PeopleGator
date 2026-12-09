@@ -70,18 +70,16 @@ def test_output_token_exhaustion_uses_all_five_attempts_without_parsing_partial_
     assert 'secret' not in caplog.text
 
 
-@pytest.mark.parametrize('failure', [
-    pytest.param(OSError('private transport'), id='transport'),
-    pytest.param(responses_result(status='failed', incomplete_details=NS(reason='max_output_tokens')),
-                 id='failed-status'),
-    pytest.param(responses_result(status='incomplete', incomplete_details=NS(reason='other')),
-                 id='other-incomplete-status'),
-    pytest.param(responses_result(status='completed', output_text='private invalid JSON'), id='json'),
-    pytest.param(responses_result(status='completed', output_text='{"private": "invalid schema"}'),
-                 id='schema'),
+@pytest.mark.parametrize('failure_fields', [
+    pytest.param(None, id='transport'),
+    pytest.param({'status': 'failed', 'incomplete_details': NS(reason='max_output_tokens')}, id='failed-status'),
+    pytest.param({'status': 'incomplete', 'incomplete_details': NS(reason='other')}, id='other-incomplete-status'),
+    pytest.param({'status': 'completed', 'output_text': 'private invalid JSON'}, id='json'),
+    pytest.param({'status': 'completed', 'output_text': '{"private": "invalid schema"}'}, id='schema'),
 ])
 def test_other_failures_preserve_current_allowance_and_next_request_restarts(
-        failure, monkeypatch, caplog):
+        failure_fields, monkeypatch, caplog):
+    failure = OSError('private transport') if failure_fields is None else responses_result(**failure_fields)
     partial = responses_result(status='incomplete', incomplete_details=NS(reason='max_output_tokens'),
                                output_text='{"entities": ["private partial response"]}')
     completed = responses_result(status='completed', output_text='{"entities": []}')
@@ -322,12 +320,13 @@ def test_noncompleted_status_retries_until_completed(monkeypatch):
     assert create.call_count == 2
 
 
-@pytest.mark.parametrize('later_failure', [
-    responses_result(status='failed'),
-    responses_result(status='completed', output_text='invalid JSON'),
-    OSError('private transport'),
+@pytest.mark.parametrize('failure_fields', [
+    pytest.param({'status': 'failed'}, id='failed-status'),
+    pytest.param({'status': 'completed', 'output_text': 'invalid JSON'}, id='json'),
+    pytest.param(None, id='transport'),
 ])
-def test_later_failure_discards_previous_invalid_content(monkeypatch, later_failure):
+def test_later_failure_discards_previous_invalid_content(monkeypatch, failure_fields):
+    later_failure = OSError('private transport') if failure_fields is None else responses_result(**failure_fields)
     llm, create = prompter_client(monkeypatch, [responses_result(status='completed', output_text='{"private": true}'),
         later_failure])
     schema = {'type': 'object', 'required': ['ok']}
