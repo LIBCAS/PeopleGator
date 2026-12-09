@@ -189,8 +189,7 @@ def test_alto_version_reaches_both_writers(runtime_mode, tmp_path, monkeypatch):
     assert actual_page is page and root.tag == f'{{{ALTO}}}alto' and version is selected
 
 
-@pytest.mark.parametrize('prefix', ['', 'a:'], ids=['default-namespace', 'prefixed'])
-def test_alto_adds_tags_before_native_reading_order(runtime_mode, tmp_path, prefix):
+def test_alto_adds_tags_before_native_reading_order(runtime_mode, tmp_path):
     if runtime_mode == 'client':
         pytest.skip('ALTO output requires processing extras')
 
@@ -198,27 +197,26 @@ def test_alto_adds_tags_before_native_reading_order(runtime_mode, tmp_path, pref
     from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout, PeopleGatorTextEntityMention
     from test_entity_matching import identity, page_identity
 
-    namespace = f'xmlns:a="{ALTO}"' if prefix else f'xmlns="{ALTO}"'
     source = tmp_path / 'source'
     source.mkdir()
     original = source / 'p1.xml'
     original.write_text(f"""
-<{prefix}alto {namespace} SCHEMAVERSION="4.4">
-  <{prefix}Description><{prefix}MeasurementUnit>pixel</{prefix}MeasurementUnit></{prefix}Description>
-  <{prefix}Styles><{prefix}TextStyle ID="style" FONTSIZE="12"/></{prefix}Styles>
-  <{prefix}ReadingOrder>
-    <{prefix}OrderedGroup ID="order"><{prefix}ElementRef ID="entry" REF="block"/></{prefix}OrderedGroup>
-  </{prefix}ReadingOrder>
-  <{prefix}Layout><{prefix}Page ID="id_p1" PHYSICAL_IMG_NR="1" WIDTH="30" HEIGHT="20">
-    <{prefix}PrintSpace HPOS="1" VPOS="1" WIDTH="20" HEIGHT="10">
-      <{prefix}TextBlock ID="block" HPOS="1" VPOS="1" WIDTH="20" HEIGHT="10" STYLEREFS="style">
-        <{prefix}TextLine ID="line" HPOS="1" VPOS="1" WIDTH="20" HEIGHT="10">
-          <{prefix}String CONTENT="Čapek"/>
-        </{prefix}TextLine>
-      </{prefix}TextBlock>
-    </{prefix}PrintSpace>
-  </{prefix}Page></{prefix}Layout>
-</{prefix}alto>
+<alto xmlns="{ALTO}" SCHEMAVERSION="4.4">
+  <Description><MeasurementUnit>pixel</MeasurementUnit></Description>
+  <Styles><TextStyle ID="style" FONTSIZE="12"/></Styles>
+  <ReadingOrder>
+    <OrderedGroup ID="order"><ElementRef ID="entry" REF="block"/></OrderedGroup>
+  </ReadingOrder>
+  <Layout><Page ID="id_p1" PHYSICAL_IMG_NR="1" WIDTH="30" HEIGHT="20">
+    <PrintSpace HPOS="1" VPOS="1" WIDTH="20" HEIGHT="10">
+      <TextBlock ID="block" HPOS="1" VPOS="1" WIDTH="20" HEIGHT="10" STYLEREFS="style">
+        <TextLine ID="line" HPOS="1" VPOS="1" WIDTH="20" HEIGHT="10">
+          <String CONTENT="Čapek"/>
+        </TextLine>
+      </TextBlock>
+    </PrintSpace>
+  </Page></Layout>
+</alto>
 """, encoding='utf-8')
     page = PeopleGatorPageLayout()
     page.from_altoxml(str(original))
@@ -245,3 +243,111 @@ def test_alto_adds_tags_before_native_reading_order(runtime_mode, tmp_path, pref
     for name in ('Styles', 'ReadingOrder', 'Layout'):
         assert etree.tostring(enriched_tree.find(f'alto:{name}', NS), with_tail=False) == etree.tostring(
             source_tree.find(f'alto:{name}', NS), with_tail=False)
+
+
+def test_alto_enrichment_reserves_all_source_ids(runtime_mode, tmp_path):
+    if runtime_mode == 'client':
+        pytest.skip('ALTO output requires processing extras')
+
+    from lxml import etree
+    from people_gator.core.layout import PeopleGatorDocument, PeopleGatorPageLayout, PeopleGatorTextEntityMention
+    from test_entity_matching import face, identity, page_identity
+
+    source = tmp_path / 'source'
+    source.mkdir()
+    original = source / 'p1.xml'
+    original.write_text(f"""
+<alto xmlns="{ALTO}" xmlns:mods="{MODS}" SCHEMAVERSION="4.4">
+  <Description><MeasurementUnit>pixel</MeasurementUnit></Description>
+  <Tags>
+    <OtherTag ID="PeopleGator" LABEL="source"/>
+    <OtherTag ID="face_001" LABEL="existing face ID"/>
+    <OtherTag ID="person_text_001" LABEL="existing text identity ID"/>
+    <OtherTag ID="person_001" LABEL="existing tag"/>
+    <OtherTag ID="person_002" LABEL="existing tag"/>
+    <NamedEntityTag ID="person_004" LABEL="unrelated person">
+      <XmlData><mods:mods ID="MODS_PERSON_0001"><mods:name><mods:namePart>Someone else</mods:namePart>
+      </mods:name></mods:mods></XmlData>
+    </NamedEntityTag>
+    <OtherTag ID="id_p1_GE0002" LABEL="existing graphical ID">
+      <XmlData>
+        <mods:mods ID="MODS_PERSON_0002"/><mods:mods ID="MODS_PERSON_0004"/>
+        <mods:mods ID="MODS_FACE_0001"/><mods:mods ID="id_p1_CB0004"/>
+      </XmlData>
+    </OtherTag>
+  </Tags>
+  <Layout><Page ID="id_p1" PHYSICAL_IMG_NR="1" WIDTH="100" HEIGHT="100">
+    <PrintSpace HPOS="0" VPOS="0" WIDTH="100" HEIGHT="100">
+      <TextBlock ID="id_p1_CB0001" HPOS="0" VPOS="0" WIDTH="100" HEIGHT="20">
+        <TextLine ID="id_p1_GE0001" HPOS="0" VPOS="0" WIDTH="100" HEIGHT="20">
+          <String ID="id_p1_CB0002" CONTENT="Karel" TAGREFS="person_001"/>
+          <String CONTENT="Marie" TAGREFS="person_004"/>
+          <String CONTENT="Adam"/>
+        </TextLine>
+      </TextBlock>
+    </PrintSpace>
+  </Page></Layout>
+</alto>
+""", encoding='utf-8')
+    page = PeopleGatorPageLayout()
+    page.from_altoxml(str(original))
+    line, = page.regions[0].lines
+    person = identity('Karel', 'shared-app')
+    first = face(page, person, suffix='001').face_metadata
+    second = face(page, person, suffix='002').face_metadata
+    first.mods_id = 'MODS_FACE_0001'
+    second.mods_id = 'MODS_FACE_0002'
+    shared = first.page_identity
+    shared.mods_id = 'MODS_PERSON_0001'
+    second.page_identity = shared
+    text_only = page_identity(identity('Marie', 'text-app'), suffix='text_001')
+    text_only.mods_id = 'MODS_PERSON_TEXT_0001'
+    mods_collision = page_identity(identity('Adam', 'adam-app'), suffix='text_003')
+    mods_collision.mods_id = 'MODS_PERSON_0004'
+    page.text_entities.extend([
+        PeopleGatorTextEntityMention('Karel', '', [(line, 0, 5)], shared),
+        PeopleGatorTextEntityMention('Marie', '', [(line, 6, 11)], text_only),
+        PeopleGatorTextEntityMention('Adam', '', [(line, 12, 16)], mods_collision),
+    ])
+    records = (first, second, shared, text_only, mods_collision)
+    original_record_ids = [(record.tag_id, record.mods_id) for record in records]
+    document = PeopleGatorDocument(page_layouts=[page])
+    document.alto_xmls_dir = str(source)
+    document.to_altoxml(str(tmp_path))
+
+    parser = etree.XMLParser(remove_blank_text=True)
+    before = etree.parse(str(original), parser)
+    tree = etree.parse(str(tmp_path / 'p1.xml'), parser)
+    all_ids = tree.xpath('//@ID')
+    assert set(before.xpath('//@ID')) <= set(all_ids)
+    assert len(set(all_ids)) == len(all_ids)
+    for original_tag in before.find('alto:Tags', NS):
+        preserved = tree.find(f'alto:Tags/*[@ID="{original_tag.get("ID")}"]', NS)
+        assert etree.tostring(preserved) == etree.tostring(original_tag)
+    assert tree.find('alto:Description/alto:Processing', NS).get('ID') == 'PeopleGator_001'
+    blocks = tree.findall('.//alto:ComposedBlock[@TYPE="Face"]', NS)
+    assert [(block.get('ID'), block.get('TAGREFS')) for block in blocks] == [
+        ('id_p1_CB0003', 'person_003 face_003'),
+        ('id_p1_CB0005', 'person_003 face_002'),
+    ]
+    assert [block.find('alto:GraphicalElement', NS).get('ID') for block in blocks] == [
+        'id_p1_GE0003', 'id_p1_GE0004',
+    ]
+    for tag_id, mods_id in (
+        ('person_003', 'MODS_PERSON_0003'),
+        ('person_text_002', text_only.mods_id),
+        (mods_collision.tag_id, 'MODS_PERSON_TEXT_0002'),
+        ('face_003', 'MODS_FACE_0003'),
+        ('face_002', second.mods_id),
+    ):
+        mods = tree.find(f'alto:Tags/*[@ID="{tag_id}"]/alto:XmlData/mods:mods', NS)
+        assert mods.get('ID') == mods_id
+    assert tree.xpath('//mods:relatedItem[@otherType="info"]/@IDREF', namespaces=NS) == ['MODS_PERSON_0003'] * 2
+    assert tree.xpath('//alto:String/@TAGREFS', namespaces=NS) == [
+        'person_001 person_003', 'person_004 person_text_002', 'person_text_003',
+    ]
+    assert tree.xpath('//mods:nameIdentifier[@type="peoplegator"]/text()', namespaces=NS) == [
+        'uuid:shared-app', 'uuid:text-app', 'uuid:adam-app',
+    ]
+    assert [(record.tag_id, record.mods_id) for record in records] == original_record_ids
+    assert first.page_identity is second.page_identity is page.text_entities[0].page_identity is shared

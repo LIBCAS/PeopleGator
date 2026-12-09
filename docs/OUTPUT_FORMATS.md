@@ -9,6 +9,12 @@ tree. Each linked person has one page-local `NamedEntityTag` and MODS record
 shared by their linked face and text occurrences. People with the same name
 and different linked app IDs retain separate records.
 
+During enrichment, existing source IDs and references are preserved. When a
+PeopleGator annotation ID is already in use anywhere in the source tree, the
+writer uses the first free slot in its ID sequence and uses that ID in the
+new references. This also accounts for IDs in embedded MODS records and
+preserves the original page identity objects.
+
 A face's `ComposedBlock TYPE="Face"` contains a `GraphicalElement` and references
 its face `LayoutTag`. For a linked face the block also references the shared
 person tag, and the face MODS record links to the shared person MODS record.
