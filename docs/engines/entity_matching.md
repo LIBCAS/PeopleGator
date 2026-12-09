@@ -34,9 +34,8 @@ including singletons, and already named faces. Configure section order as:
 TEXT_ENTITY_DETECTION → TEXT_ENTITY_CLUSTERING → face detection/LLM naming (optional) → ENTITY_MATCHING
 ```
 
-Text-only, face-only, mixed and empty documents are supported. The optional future
-DB-based assignment of still-unnamed faces (step 5 of #33) is independent and is
-not required. Unnamed/unusable face proposals cause no search or mutation. Without
+Text-only, face-only, mixed and empty documents are supported. Matching searches
+for faces with usable name proposals and leaves unnamed faces unchanged. Without
 `[DB_API]`, linking logs a warning and returns the document unchanged. Cluster
 membership must be nonempty, disjoint and refer to original document mentions;
 invalid membership fails before any app request.

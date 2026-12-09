@@ -2,6 +2,8 @@
 
 PeopleGator enriches document layouts with face regions, person identities, facial landmarks, and processing metadata. ALTO XML and PAGE XML are the primary formats. The examples below use one photograph with a detected face associated with Karel Čapek; identifiers and dates are illustrative.
 
+See the [technical manual](TECHNICAL_MANUAL.md) for the chapter order and the [user manual](USER_MANUAL.md#read-the-results) for choosing an output.
+
 ## ALTO XML
 
 PeopleGator generates ALTO 4.4 by default and can enrich an existing ALTO 4.4
@@ -378,11 +380,30 @@ PeopleGator also warns and skips occurrences with invalid source mappings.
 
 The PAGE reader restores face `ImageRegion` elements marked with the
 `face` category in the JSON `custom` attribute and restores PAGE text mentions
-from `TextLine/@custom`. ALTO face and identity loading is pending, so replay
-of saved face annotations uses PAGE XML. The ALTO cleanup
-helper `remove_peoplegator_elements()` currently preserves the input unchanged.
+from `TextLine/@custom` in PAGE 2019. Use PAGE XML to resume work from saved face annotations. During ALTO enrichment, the writer keeps the source tree and adds annotations to it.
+
+## PeopleGatorApp face import
+
+With app import enabled, the parser looks up the document by ID and library,
+then looks up each loaded layout's page ID. It uses the returned page
+`source_id` to read stored faces from `GET /api/v1/faces`. For linked faces
+it reads the recorded entity record from `GET /api/v1/entities/{entity_id}`.
+The layout model reconstructs the face region, geometry, landmarks and person
+snapshot. The import operation appends the face to the loaded page.
 
 ## PeopleGatorApp face export
+
+Export looks up the document and pages by their external IDs and library and
+uses the registered page `source_id` in annotation and upload requests. It
+creates missing document and page records, sends faces and text mentions, then
+uploads the JPEG and app layout to `PUT /api/v1/pages/{source_id}/image` and
+`PUT /api/v1/pages/{source_id}/page-layout`.
+
+Each `POST /api/v1/faces` sends the page `source_id`, face region ID as
+`identifier`, a pixel bounding box (`x`, `y`, `width`, `height`), five typed
+pixel keypoints and export confidence `1`. Linked faces include the recorded
+`entity_id` and `entity_link_state: automatic`. Unlinked faces omit those
+fields.
 
 Page creation sends the one-based `page_number` from the
 [resolved document order](PROCESSING.md#document-metadata-and-page-order).
@@ -394,17 +415,14 @@ For each face with a valid recorded person UUID, export calls the existing
 same UUID. A lookup that returns a record reuses that entity. When the lookup
 returns `None`, export sends `PUT /api/v1/entities/{entity_id}` with
 `entity_type: person`, the recorded name (an empty string when missing), and a
-recorded Wikidata ID when available. A successful PUT allows the face to export
+recorded Wikidata or NLCR authority IDs when available. A successful PUT allows the face to export
 with its original UUID. An unsuccessful PUT response is logged and the affected
 face is skipped. Export leaves the in-memory identity and input XML untouched.
 
 [PeopleGatorApp's PUT route](https://github.com/DCGM/PeopleGatorApp/pull/174)
 returns 201 for creation, 200 for replacement and 409 for an entity-type
-conflict. Replacement can clear omitted optional fields. The existing lookup
-returns `None` for both HTTP 404 and other unsuccessful HTTP responses. Export
-uses either result to attempt PUT, so a failed lookup or a concurrent creation
-between GET and PUT can cause an existing record to be replaced. Distinguishing
-not-found responses from other lookup failures is deferred.
+conflict. A lookup returning `None` selects the PUT path. Replacement clears omitted
+optional fields.
 
 Before exporting pages, PeopleGator reads the destination app's model registry
 once via `GET /api/v1/face-models`. The endpoint requires browse permission and returns
@@ -426,7 +444,7 @@ warns once at the document level and continues without embeddings. Faces
 without qualifying embeddings are still created with the field omitted.
 Model registration is managed separately in PeopleGatorApp.
 
-Re-export reuses existing entities but can append duplicate annotation rows.
+Re-export reuses existing entities and sends new annotation create requests.
 `--drop-existing-annotations` removes stored faces before exporting and
 leaves stored entities and text mentions in place. See the
 [CLI invocation](PROCESSING.md#export-pre-annotated-page-xml).
@@ -476,17 +494,9 @@ serialization and global document errors can still abort output. The in-memory
 but is not part of either XML format or the app persistence contract. Reconstructing
 a document from XML loses these receipts. Optional [processing checkpoints](CHECKPOINTS.md)
 preserve the receipts present after each completed engine. Resuming an older
-snapshot can repeat later writes. Reconcile the app after an uncertain write. See
+snapshot runs the subsequent stages with the receipts recorded at that boundary. See
 [linking/retry rules](engines/entity_matching.md#propagation-protected-links-and-retry-limits).
 
-
-The existing face ALTO writer assumes a default ALTO namespace on its enclosing
-source tree. Normal enrichment of original ALTO retains that namespace. Fresh
-source-less ALTO generation containing a populated face can currently fail with
-`KeyError: None` in `to_altoxml_identity`; this predates document linking and remains
-part of the [step-7 output work in #33](https://github.com/LIBCAS/PeopleGator/issues/33).
-The linking regressions exercise original-ALTO enrichment and PAGE generation
-with named faces, plus text-only generation in both formats.
 
 ## PeopleGatorApp text-mention export
 
@@ -512,18 +522,11 @@ counts. Export preserves mention data and identity associations without creating
 placeholder entities. Each failed create is logged independently, and export
 continues with the remaining annotations and page artifacts.
 
-The app payload cannot store `source_spans`, OCR character offsets, local XML tags
-or external mention identifiers. These remain available in memory. PAGE XML
-persistence is described above. Database import and cluster persistence are outside
-the app export contract.
-
-Identical names at separate positions are intentionally sent separately.
-Repeated export can append duplicates; strict per-occurrence idempotency is
-unavailable with the current API. `drop_existing_annotations` still removes only
-faces and does **not** delete or replace text mentions. There is no automatic
-deduplication, deletion or retry of uncertain mention writes. Reconcile app state
-before repeating an export after a partial/uncertain write. See
-[processing behavior](PROCESSING.md#text-mention-export).
+Source spans, OCR character offsets and local annotation IDs belong to the
+in-memory occurrence and the PAGE serialization. The app receives the fields
+in the table. Each export submits new create requests, including for occurrences
+with identical names at separate positions. `--drop-existing-annotations`
+applies to faces. See [processing behavior](PROCESSING.md#text-mention-export).
 
 
 ## Face embeddings
