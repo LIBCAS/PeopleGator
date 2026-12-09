@@ -369,8 +369,11 @@ The image labels in the prompt instructions describe the unlabeled images.
 In both engines, a missing response or a null, empty or whitespace-only
 `name_normalized` leaves the existing name, identity object and app/authority
 IDs unchanged. The engines apply only strings with non-whitespace content and
-retain their original spelling and whitespace. The response has no manual or
-verified-state fields. Name assignment needs no additional LLM request.
+retain their original spelling and whitespace. A changed proposal applies to
+the target face only. If its person object is shared, the face gets an
+independent person snapshot with the same app and authority IDs. If its page
+wrapper is shared, the face also gets its own wrapper with fresh local XML IDs
+and the existing provenance. The response has no manual or verified-state fields. Name assignment needs no additional LLM request.
 Evaluate names against your corpus. [Entity matching](engines/entity_matching.md)
 handles app linking. See [PAGE text mentions](OUTPUT_FORMATS.md#page-text-mentions)
 for serialization.
@@ -416,7 +419,13 @@ The authoritative [app payload, eligibility and retry limitations](OUTPUT_FORMAT
 
 ### Linked text identities
 
-PAGE loading rebuilds linked clusters by app ID. When the member snapshots
+After entity matching and after PAGE loading, faces and mentions with the
+same linked app ID share one page identity when their person snapshots agree.
+The page keeps the first wrapper in face order followed by mention order and
+retains its record metadata, with colliding person XML identifiers repaired
+locally. A person's occurrences on different pages keep separate page wrappers.
+
+PAGE document loading rebuilds linked clusters by app ID. When the member snapshots
 agree, they share an existing person object. When they disagree, the members
 keep their snapshots and the rebuilt cluster has no consolidated identity.
 The loader logs the inconsistency. See

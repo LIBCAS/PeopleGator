@@ -312,10 +312,13 @@ PAGE carries the OCR name, source spans and any page identity for the
 occurrence. Canonical names, parsed names, life dates and descriptions live
 in the nested person identity, including when its app ID is null. Imported
 mentions have empty OCR context. OCR context and cluster membership are available in
-[processing checkpoints](CHECKPOINTS.md). After loading all pages, PeopleGator
-rebuilds linked clusters by app ID. Consistent occurrence snapshots share an
-existing identity; inconsistent snapshots remain on their original wrappers
-with a warning.
+[processing checkpoints](CHECKPOINTS.md), which also retain shared wrapper
+references through native Pickle. On each PAGE load, agreeing face and mention
+snapshots with the same app ID share the first wrapper, in face order followed
+by mention order. Occurrence IDs and original source spans remain separate.
+PAGE 2013 face records also restore shared wrappers. Text mentions use PAGE
+2019. The document then rebuilds linked text clusters across pages. Inconsistent
+person snapshots retain their fields and produce a warning.
 
 The writer adds or replaces `text_entities` in the JSON object emitted by
 PERO OCR and removes that member when the line has no current mentions.
@@ -407,16 +410,18 @@ After a successful text link, each member wrapper refers to the same person
 object as its consolidated cluster. A face that explicitly shares a member's
 person identity follows that member to the consolidated object. Separate
 clusters for the same confirmed app person share the object and write
-consistent person snapshots. Page-local XML identifiers, provenance and OCR
-occurrence fields stay on the original wrappers and mentions.
-Conflicting linked app IDs block distribution.
+consistent person snapshots. Conflicting linked app IDs block distribution.
+At the end of matching, the page model shares the first wrapper among
+occurrences of the same linked person when their snapshots agree. The wrapper
+keeps its provenance and unique XML identifiers. Collisions with distinct
+records receive fresh identifiers using the existing face and text prefixes.
+OCR occurrence fields and face metadata stay with their respective occurrences.
 
 The app-connected processing workflow refreshes known linked text people once
 per app ID through the person endpoint before engines or export. Successful
 matching and refresh synchronize the complete confirmed person fields, including
-parsed names and life dates as returned by the app. Independently resolved
-faces keep their original page wrappers. PAGE output writes the resulting
-in-memory snapshots and
+parsed names and life dates as returned by the app. PAGE output writes the
+resulting in-memory snapshots and
 keeps locally available snapshots when a refresh fails. When creating a missing
 app person for a recorded face, app export sends the supported authority IDs
 `wikidata_id` and `nlcr_authority_id` when present.

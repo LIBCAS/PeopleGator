@@ -132,9 +132,18 @@ flowchart TD
 | Face metadata | Five landmarks, MODS/tag identifiers, provenance, page identity |
 | Text mention | Verbatim OCR name and context, ordered original line spans, optional page identity |
 | Text cluster | Original mention references and consolidated identity |
-| Page identity | Page-local XML identifiers, provenance and a person identity reference |
+| Page identity | Page-local XML identifiers, provenance and a person identity reference shared by linked occurrences on the page |
 | Person identity | Canonical name, optional parsed names, life dates and descriptions, optional app entity ID and external authority identifiers |
 
+
+At the end of entity matching and after PAGE loading, each page shares the
+first existing wrapper for each linked app ID whose person snapshots agree.
+The page model owns this operation and local identifier allocation. The
+document keeps existing person-level sharing across clusters and pages.
+Face regions and OCR mentions retain their individual data and source references.
+The document isolates a changed name proposal to the target face when person
+information is shared. Explicit mention detachment leaves each detached
+mention with its own wrapper for later independent assignment.
 
 ## Original object references
 

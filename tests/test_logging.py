@@ -388,7 +388,9 @@ def test_matching_candidates_preserve_identity(processing, count, caplog):
         "image", "MODS_IMAGE", title="Czech writer"))
     face = processing.PeopleGatorFaceRegionLayout("face1", None, None, source)
     identity = processing.PeopleGatorIdentity("private-name", None)
-    face.face_metadata = processing.PeopleGatorFaceMetadata("face1", "MODS_FACE", SimpleNamespace(identity=identity), *[processing.Position(0, 0) for _ in range(5)])
+    wrapper = processing.PeopleGatorPageIdentity("person_001", "MODS_PERSON_0001", identity)
+    face.face_metadata = processing.PeopleGatorFaceMetadata(
+        "face1", "MODS_FACE", wrapper, *[processing.Position(0, 0) for _ in range(5)])
     page = processing.PeopleGatorPageLayout("P1", (100, 100))
     page.regions = [face]
     engine = object.__new__(EntityMatchingEngine)
@@ -418,23 +420,27 @@ def test_assignment_updates_and_missing_results(processing, caplog):
         BatchFaceAssignmentResult, BatchFaceAssignmentResultItem,
     )
 
+    from test_entity_matching import face as add_face
+
     identity = processing.PeopleGatorIdentity("before", None)
-    face = SimpleNamespace(id="f1", face_metadata=processing.PeopleGatorFaceMetadata("f1", "MODS_FACE", SimpleNamespace(identity=identity), *[processing.Position(0, 0) for _ in range(5)]))
-    page = SimpleNamespace(id="P1")
+    page = processing.PeopleGatorPageLayout("P1")
+    face = add_face(page, identity)
+    document = processing.PeopleGatorDocument(page_layouts=[page])
+    identity_counts = document.identity_reference_counts()
     single = object.__new__(LLMFaceAssignmentEngine)
     data = FaceAssignmentData(face, None, (10, 20), None)
     with caplog.at_level(logging.DEBUG):
-        assert single.update_layout(page, [data]) is page
+        assert single.update_layout(page, [data], document, identity_counts) is page
     assert identity.name == "before"
     data.result = FaceAssignmentResult(name_normalized="after", name_in_text=None)
-    single.update_layout(page, [data])
+    single.update_layout(page, [data], document, identity_counts)
     assert identity.name == "after"
     batch = object.__new__(LLMBatchFaceAssignmentEngine)
     data = BatchFaceAssignmentData(faces=[{"id": 0, "coordinates": (10, 20)}], face_regions=[face])
-    batch.update_layout([data])
+    batch.update_layout(page, [data], document, identity_counts)
     assert identity.name == "after"
     data.result = BatchFaceAssignmentResult(faces=[BatchFaceAssignmentResultItem(id=0, coordinates=[10, 20], name_normalized="batch", name_in_text=None)])
-    batch.update_layout([data])
+    batch.update_layout(page, [data], document, identity_counts)
     assert identity.name == "batch"
     assert "after" not in caplog.text and "before" not in caplog.text
 
@@ -559,10 +565,12 @@ def test_authentication_failure_does_not_log_response(processing, monkeypatch, c
 def test_single_assignment_request_contract(processing, caplog, tmp_path):
     from people_gator.engines.face_assignment import LLMFaceAssignmentEngine, FaceAssignmentData, FaceAssignmentResult
 
+    from test_entity_matching import face as add_face
+
     identity = processing.PeopleGatorIdentity("before", None)
-    face = SimpleNamespace(id="f1", face_metadata=processing.PeopleGatorFaceMetadata("f1", "MODS_FACE", SimpleNamespace(identity=identity), *[processing.Position(0, 0) for _ in range(5)]))
-    data = FaceAssignmentData(face, None, (10, 20), None, context_text="private OCR")
     page = processing.PeopleGatorPageLayout(id="P1")
+    face = add_face(page, identity)
+    data = FaceAssignmentData(face, None, (10, 20), None, context_text="private OCR")
     document = processing.PeopleGatorDocument(page_layouts=[page], page_images={page.id: None})
     prompt = tmp_path / 'single-prompt.json'
     prompt.write_text(json.dumps({'user': '{{ face_coordinates }} {{ context_text }} {{ caption_text }}'}))
@@ -590,10 +598,12 @@ def test_batch_assignment_page_requests(processing, parallel, caplog, tmp_path):
     from people_gator.engines.face_assignment import LLMBatchFaceAssignmentEngine, BatchFaceAssignmentData, BatchFaceAssignmentResult, BatchFaceAssignmentResultItem
     from people_gator.enums import ProcessingMode
 
+    from test_entity_matching import face as add_face
+
     identity = processing.PeopleGatorIdentity("before", None)
-    face = SimpleNamespace(id="f1", face_metadata=processing.PeopleGatorFaceMetadata("f1", "MODS_FACE", SimpleNamespace(identity=identity), *[processing.Position(0, 0) for _ in range(5)]))
-    data = BatchFaceAssignmentData(faces=[{"id": 0, "coordinates": (10, 20)}], face_regions=[face])
     page = processing.PeopleGatorPageLayout(id="P1")
+    face = add_face(page, identity)
+    data = BatchFaceAssignmentData(faces=[{"id": 0, "coordinates": (10, 20)}], face_regions=[face])
     document = processing.PeopleGatorDocument(page_layouts=[page], page_images={page.id: None})
     prompt = tmp_path / 'batch-prompt.json'
     prompt.write_text(json.dumps({'user': '{{ faces }} {{ context_text }} {{ caption_text }}'}))

@@ -52,6 +52,7 @@ def snapshots(tmp_path):
 def test_native_checkpoint_pair(tmp_path, fmt):
     import cv2
     import numpy as np
+    from people_gator.core.document_parser import DocumentParser
     from test_entity_matching import document, face, identity
     person = identity(entity_id='app-person')
     doc = document(fmt, linked=person)
@@ -60,6 +61,8 @@ def test_native_checkpoint_pair(tmp_path, fmt):
     [(original_line, start, end)] = original_mention.spans
     region = page.regions[0]
     saved_face = face(page, person, source=region)
+    doc.distribute_text_entity_identities()
+    doc.consolidate_page_identities()
     saved_face.face_metadata.prompts.append({'prompt': 'Čapek', 'response': 'raw'})
     doc.extra = {'source_line': region.lines[0]}
     doc.entity_linking_journal.append({'state': 'created', 'targets': [doc.text_entity_clusters[0]]})
@@ -74,14 +77,20 @@ def test_native_checkpoint_pair(tmp_path, fmt):
     assert {p.name for p in stage.iterdir()} == {'document.pkl', 'checkpoint.json'}
     with (stage / 'document.pkl').open('rb') as stream:
         assert pickle.load(stream).text_entities[0].name == 'Karel Čapek'
-    restored, info = load_checkpoint(stage / 'checkpoint.json')
+    _, info = load_checkpoint(stage / 'checkpoint.json')
     assert info == metadata
+    parser = DocumentParser(ConfigParser(), 'cpu', str(tmp_path))
+    restored = parser.process_document(None, resume_from_checkpoint=stage)
     page, lazy_page = restored.page_layouts
     cluster = restored.text_entity_clusters[0]
     assert cluster.text_entities[0] is page.text_entities[0]
     assert cluster.text_entities[1] is lazy_page.text_entities[0]
     assert restored.entity_linking_journal[0]['targets'][0] is cluster
-    assert page.faces[0].face_metadata.page_identity.identity is cluster.identity
+    wrapper = page.faces[0].face_metadata.page_identity
+    assert wrapper is page.text_entities[0].page_identity
+    assert wrapper.identity is cluster.identity
+    assert lazy_page.text_entities[0].page_identity is not wrapper
+    assert lazy_page.text_entities[0].page_identity.identity is cluster.identity
     assert page.faces[0].source_region is page.regions[0]
     assert restored.extra['source_line'] is page.regions[0].lines[0]
     assert restored.extra['source_line'].transcription == region.lines[0].transcription

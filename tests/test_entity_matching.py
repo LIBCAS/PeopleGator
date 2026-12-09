@@ -434,6 +434,50 @@ def test_shared_faces_resolve_once_and_unnamed_faces_stay_unchanged(engine):
         assert f.face_metadata.to_dict() == original
 
 
+def test_protected_link_consolidates_agreeing_faces_and_mentions_without_requests(engine):
+    doc = document()
+    first_page, second_page = doc.page_layouts
+    cluster, = doc.text_entity_clusters
+    person = cluster.identity
+    person.peoplegator_id = 'confirmed'
+    portrait_person = deepcopy(person)
+    first, duplicate, homonym, unresolved, off_page = [
+        face(page, snapshot, suffix=str(index)) for index, (page, snapshot) in enumerate((
+            (first_page, portrait_person), (first_page, deepcopy(person)),
+            (first_page, deepcopy(person)), (first_page, identity(None)),
+            (second_page, portrait_person),
+        ))
+    ]
+    homonym.face_metadata.page_identity.identity.peoplegator_id = 'other-id'
+    original = first.face_metadata.page_identity
+    original.record_identifier = 'original-record'
+    original.used_ai_models = {'record-source': 'first'}
+    mention = first_page.text_entities[0]
+    other_wrapper = second_page.text_entities[0].page_identity
+    unresolved_wrapper = unresolved.face_metadata.page_identity
+    distinct_wrapper = homonym.face_metadata.page_identity
+    unresolved_before = unresolved_wrapper.to_dict()
+    before = (mention.name, mention.context, tuple(mention.spans))
+    engine.process_document(doc)
+
+    assert first.face_metadata.page_identity is duplicate.face_metadata.page_identity is mention.page_identity is original
+    assert original.record_identifier == 'original-record'
+    assert original.used_ai_models == {'record-source': 'first'}
+    assert original.identity is person is cluster.identity
+    assert (mention.name, mention.context, tuple(mention.spans)) == before
+    assert off_page.face_metadata.page_identity is second_page.text_entities[0].page_identity
+    assert off_page.face_metadata.page_identity is not original
+    assert off_page.face_metadata.page_identity.identity is person
+    assert second_page.text_entities[0].page_identity is not other_wrapper
+    assert homonym.face_metadata.page_identity is distinct_wrapper
+    assert unresolved.face_metadata.page_identity is unresolved_wrapper
+    assert unresolved_wrapper.to_dict() == unresolved_before
+    engine.db_api_service.create_person.assert_not_called()
+    engine.db_api_service.get_person_info.assert_not_called()
+    engine.db_api_service.search_people.assert_not_called()
+    engine.llm_prompter.assert_not_called()
+
+
 def test_explicit_face_text_identity_reuses_one_resolution(engine):
     person = identity()
     doc = document(linked=person)
@@ -858,7 +902,8 @@ def test_separate_clusters_share_confirmed_person_after_later_match(engine, tmp_
 
     assert doc.text_entity_clusters == clusters
     assert [tuple(cluster.text_entities) for cluster in clusters] == memberships
-    assert [member.page_identity for member in doc.text_entities] == wrappers
+    expected_wrappers = wrappers if outcome == 'authority_conflict' else [*wrappers[:2], wrappers[1]]
+    assert [member.page_identity for member in doc.text_entities] == expected_wrappers
     assert [tuple(member.spans) for member in doc.text_entities] == spans
     assert first.identity is original
     engine.db_api_service.get_person_info.assert_called_once_with('existing')
@@ -873,7 +918,7 @@ def test_separate_clusters_share_confirmed_person_after_later_match(engine, tmp_
         return
 
     assert later.identity is original
-    assert all(wrapper.identity is original for wrapper in wrappers)
+    assert all(member.page_identity.identity is original for member in doc.text_entities)
     assert original.other_ids == {'wikidata_id': 'Q42', 'viaf': '123', 'isni': '456'}
     expected = updated if outcome == 'updated' else selected
     assert (original.description, original.short_description) == (expected['description'], expected['short_description'])
@@ -1058,6 +1103,8 @@ def test_multiline_and_single_line_mentions_keep_provenance_and_original_objects
     assert single.spans == [(a, 0, 5)]
     assert multiline.name == 'Karel\nČapek' and single.name == 'Karel'
     assert all(m.page_identity.identity.peoplegator_id == 'created' for m in c.text_entities)
+    assert multiline.page_identity is single.page_identity is page.text_entities[0].page_identity
+    assert c.text_entities[1].page_identity is not multiline.page_identity
 
 
 def test_uncertain_write_also_blocks_other_same_name_sources_on_retry(engine):
@@ -1221,6 +1268,7 @@ def test_mixed_linking_preserves_ocr_and_face_xml_contract(engine, fmt, tmp_path
         'created', description=shared.description, short_description=shared.short_description,
         wikidata_id='Q155855', nlcr_authority_id='jk01021023')
     f = face(doc.page_layouts[0], shared)
+    another_face = face(doc.page_layouts[0], shared, suffix='2')
     f.face_metadata.creation_date_time = '2026-01-01T00:00:00+00:00'
     f.face_metadata.page_identity.creation_date_time = '2026-01-01T00:00:00+00:00'
     original_metadata = deepcopy(f.face_metadata.to_dict())
@@ -1240,6 +1288,8 @@ def test_mixed_linking_preserves_ocr_and_face_xml_contract(engine, fmt, tmp_path
         doc.alto_xmls_dir = str(source_dir)
         source_strings = etree.parse(str(source_dir / 'p0.xml')).xpath('//*[local-name()="String"]/@CONTENT')
     engine.process_document(doc)
+    wrapper = f.face_metadata.page_identity
+    assert another_face.face_metadata.page_identity is doc.page_layouts[0].text_entities[0].page_identity is wrapper
     out = tmp_path / 'mixed-output'
     out.mkdir()
     if fmt == 'alto':
@@ -1252,6 +1302,8 @@ def test_mixed_linking_preserves_ocr_and_face_xml_contract(engine, fmt, tmp_path
         assert tree.xpath('//*[local-name()="nameIdentifier" and @type="peoplegator"]/text()') == ['uuid:created']
         assert tree.xpath('//*[local-name()="nameIdentifier" and @type="wikidata_id"]/text()') == ['Q155855']
         assert tree.xpath('//*[local-name()="nameIdentifier" and @type="nlcr_authority_id"]/text()') == ['jk01021023']
+        face_links = tree.xpath('//*[local-name()="relatedItem" and @otherType="info"]/@IDREF')
+        assert face_links == [wrapper.mods_id, wrapper.mods_id]
     else:
         region = tree.xpath('//*[local-name()="ImageRegion" and @id="face_1"]')[0]
         payload = json.loads(region.attrib['custom'])['metadata']['page_identity']

@@ -216,6 +216,7 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
         Returns:
             The processed document (the same instance for the built-in engines).
         """
+        identity_counts = document.identity_reference_counts()
         if self.processing_mode == ProcessingMode.DOCUMENT_PARALLEL:
             pages = []
             for page_image, page_layout in document.pages_iterator():
@@ -224,20 +225,21 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
                 pages.append((page_layout, face_data))
             self._assign_parallel([item for _, face_data in pages for item in face_data])
             for page_layout, face_data in pages:
-                self.update_layout(page_layout, face_data)
+                self.update_layout(page_layout, face_data, document, identity_counts)
         else:
             for page_image, page_layout in document.pages_iterator():
-                self.process_page(page_image, page_layout, document=document)
+                self.process_page(page_image, page_layout, document, identity_counts)
 
         return document
 
-    def process_page(self, page_image, page_layout, document: PeopleGatorDocument):
+    def process_page(self, page_image, page_layout, document: PeopleGatorDocument, identity_counts):
         """Request one prediction per face as part of document processing.
 
         Args:
             page_image: Page image array in page-layout coordinates.
             page_layout: Page layout supplying regions, OCR, or source references.
             document: Original document for cross-page evidence.
+            identity_counts: Current document wrapper and person reference counts.
 
         Returns:
             The page layout after in-place processing.
@@ -259,7 +261,7 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
                     if metadata is not None:
                         metadata.record_interactions("LLM_FACE_ASSIGNMENT", interactions)
 
-        return self.update_layout(page_layout, face_data)
+        return self.update_layout(page_layout, face_data, document, identity_counts)
 
     def _assign_parallel(self, face_data):
         """Assign ordered requests and attach attempts to their original faces.
@@ -316,12 +318,15 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
             item.entity_context = context
         return face_data
 
-    def update_layout(self, page_layout, face_data: list[FaceAssignmentData]):
+    def update_layout(self, page_layout, face_data: list[FaceAssignmentData],
+                      document: PeopleGatorDocument, identity_counts):
         """Apply nonblank names and preserve existing identities on unresolved predictions.
 
         Args:
             page_layout: Page layout supplying regions, OCR, or source references.
             face_data: Prepared face request objects with optional assignment results.
+            document: Original document holding any shared person references.
+            identity_counts: Current document wrapper and person reference counts.
 
         Returns:
             The updated page layout.
@@ -338,7 +343,7 @@ class LLMFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
 
                 name = face_item.result.name_normalized
                 if isinstance(name, str) and name.strip():
-                    face_region.face_metadata.page_identity.identity.name = name
+                    document.assign_face_name(page_layout, face_region, name, identity_counts)
 
         return page_layout
 
@@ -444,28 +449,31 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
             The processed document (the same instance for the built-in engines).
         """
         logger.debug("Document %s: batch assignment mode=%s", document.id, self.processing_mode.name)
+        identity_counts = document.identity_reference_counts()
         if self.processing_mode == ProcessingMode.DOCUMENT_PARALLEL:
-            self._process_document_parallel(document)
+            self._process_document_parallel(document, identity_counts)
         else:
             for page_image, page_layout in document.pages_iterator():
-                self.process_page(page_image, page_layout, document=document)
+                self.process_page(page_image, page_layout, document, identity_counts)
 
         return document
 
-    def _process_document_parallel(self, document: PeopleGatorDocument):
+    def _process_document_parallel(self, document: PeopleGatorDocument, identity_counts):
         """Assign source-region batches across the document using a process pool.
 
         Args:
             document: Document to process or transfer; updated in place.
+            identity_counts: Current document wrapper and person reference counts.
         """
-        all_face_data = []
+        pages = []
         for page_image, page_layout in document.pages_iterator():
             face_data = self.prepare_face_data(page_image, page_layout, document=document)
             logger.debug("Page %s: prepared %d LLM assignment requests", page_layout.id, len(face_data))
-            all_face_data.extend(face_data)
+            pages.append((page_layout, face_data))
 
-        self._assign_parallel(all_face_data)
-        self.update_layout(all_face_data)
+        self._assign_parallel([item for _, face_data in pages for item in face_data])
+        for page_layout, face_data in pages:
+            self.update_layout(page_layout, face_data, document, identity_counts)
 
     def _assign_parallel(self, face_data):
         """Assign ordered batches and record their attempts on the original faces.
@@ -489,13 +497,14 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
         for face_item, result in zip(face_data, results):
             face_item.result = result
 
-    def process_page(self, page_image, page_layout, document: PeopleGatorDocument):
+    def process_page(self, page_image, page_layout, document: PeopleGatorDocument, identity_counts):
         """Process one page in place as part of document processing.
 
         Args:
             page_image: Page image array in page-layout coordinates.
             page_layout: Page layout supplying regions, OCR, or source references.
             document: Original document for cross-page evidence.
+            identity_counts: Current document wrapper and person reference counts.
 
         Returns:
             The page layout after in-place processing.
@@ -520,7 +529,7 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
                             metadata.record_interactions("LLM_BATCH_FACE_ASSIGNMENT", interactions)
                 face_item.result = result
 
-        self.update_layout(face_data)
+        self.update_layout(page_layout, face_data, document, identity_counts)
 
         return page_layout
 
@@ -589,11 +598,15 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
             item.entity_context = context
         return face_data
 
-    def update_layout(self, face_data: list[BatchFaceAssignmentData]):
+    def update_layout(self, page_layout, face_data: list[BatchFaceAssignmentData],
+                      document: PeopleGatorDocument, identity_counts):
         """Apply nonblank names and preserve existing identities on unresolved predictions.
 
         Args:
+            page_layout: Original page containing the faces.
             face_data: Prepared face request objects with optional assignment results.
+            document: Original document holding any shared person references.
+            identity_counts: Current document wrapper and person reference counts.
         """
         for face_item in face_data:
             if face_item.result is None:
@@ -617,4 +630,4 @@ class LLMBatchFaceAssignmentEngine(DocumentProcessingEngine, LLMBasedEngine):
 
                     name = face_result.name_normalized
                     if isinstance(name, str) and name.strip():
-                        target_face_region.face_metadata.page_identity.identity.name = name
+                        document.assign_face_name(page_layout, target_face_region, name, identity_counts)

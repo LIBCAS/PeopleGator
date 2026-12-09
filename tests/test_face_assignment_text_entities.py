@@ -846,6 +846,147 @@ def test_unresolved_predictions_preserve_existing_face_identities(tmp_path, mode
             assert identity.other_ids == before[i]['other_ids']
 
 
+@pytest.mark.parametrize('mode', [
+    'single', 'single_page_parallel', 'single_document_parallel', 'sequential', 'page_parallel', 'document_parallel',
+])
+@pytest.mark.parametrize('sharing', ['wrapper', 'person', 'other_page', 'cluster'])
+def test_face_proposal_leaves_other_owners_of_person_unchanged(tmp_path, mode, sharing):
+    from people_gator.core.layout import PeopleGatorTextEntityCluster
+    from people_gator.engines.face_assignment import FaceAssignmentResult, BatchFaceAssignmentResult
+
+    doc, _ = engine_document()
+    first_page, other_page = doc.page_layouts
+    unresolved, assigned, _, _ = first_page.faces
+    wrapper = unresolved.face_metadata.page_identity
+    other_mention = other_page.text_entities[0]
+    other_wrapper = other_mention.page_identity
+    if sharing == 'cluster':
+        person = deepcopy(other_wrapper.identity)
+    elif sharing == 'other_page':
+        person = other_wrapper.identity
+    else:
+        person = wrapper.identity
+    person.name = 'Existing name'
+    person.peoplegator_id = 'existing-app-id'
+    person.other_ids = {'wikidata_id': 'Q42'}
+    person.description = 'Existing description'
+    wrapper.record_identifier = 'original face record'
+    if sharing == 'wrapper':
+        assigned.face_metadata.page_identity = wrapper
+    else:
+        assigned.face_metadata.page_identity.tag_id = 'person_001'
+        assigned.face_metadata.page_identity.mods_id = 'MODS_PERSON_0001'
+        assigned.face_metadata.page_identity.identity = person
+
+    local_mention = first_page.text_entities[0]
+    local_mention.page_identity = wrapper
+    if sharing != 'cluster':
+        other_wrapper.identity = person
+    cluster = PeopleGatorTextEntityCluster([local_mention, other_mention], person)
+    if sharing != 'other_page':
+        doc.text_entity_clusters = [cluster]
+    assigned_wrapper = assigned.face_metadata.page_identity
+    before_wrapper = assigned_wrapper.to_dict()
+    before = person.to_dict()
+
+    engine = make_engine(tmp_path, mode)
+
+    def predict(data, images, response_model, interactions=None):
+        if data['caption_text'] != 'Caption A':
+            return None
+        if mode.startswith('single'):
+            if data['face_coordinates'][0] != 40:
+                return None
+            return FaceAssignmentResult(name_in_text='New name', name_normalized='New name')
+        return BatchFaceAssignmentResult(faces=[
+            dict(id=entry['id'], coordinates=entry['coordinates'], name_in_text=None,
+                 name_normalized='New name' if entry['id'] else None)
+            for entry in data['faces']
+        ])
+
+    engine.llm_prompter = Mock(side_effect=predict)
+    engine.llm_prompter.process.side_effect = predict
+    engine.llm_prompter.process_parallel.side_effect = lambda data_list, images_list, response_model, interactions=None: [
+        predict(data, images, response_model) for data, images in zip(data_list, images_list)]
+
+    assert engine.process_document(doc) is doc
+
+    result = assigned.face_metadata.page_identity
+    assert (result is assigned_wrapper) is (sharing != 'wrapper')
+    assert result.identity is not person
+    assert result.identity.to_dict() == before | {'name': 'New name'}
+    assert result.record_identifier == before_wrapper['record_identifier']
+    assert result.used_ai_models == before_wrapper['used_ai_models']
+    if sharing == 'wrapper':
+        assert (result.tag_id, result.mods_id) == ('person_001', 'MODS_PERSON_0001')
+    else:
+        assert (result.tag_id, result.mods_id) == (before_wrapper['tag_id'], before_wrapper['mods_id'])
+    assert unresolved.face_metadata.page_identity is local_mention.page_identity is wrapper
+    assert other_mention.page_identity is other_wrapper
+    if sharing != 'cluster':
+        assert other_wrapper.identity is person
+    if sharing in ('wrapper', 'person'):
+        assert wrapper.identity is person
+    if sharing != 'other_page':
+        assert cluster.identity is person
+    assert person.to_dict() == before
+
+
+@pytest.mark.parametrize('mode', ['single', 'document_parallel'])
+@pytest.mark.parametrize('sharing', ['wrapper', 'person'])
+def test_successive_face_assignments_update_ownership_without_rescanning_document(tmp_path, monkeypatch, mode, sharing):
+    from people_gator.core import layout
+    from people_gator.engines.face_assignment import FaceAssignmentResult, BatchFaceAssignmentResult
+
+    doc, _ = engine_document()
+    first_page, other_page = doc.page_layouts
+    first, second, _, _ = first_page.faces
+    second_wrapper = second.face_metadata.page_identity
+    original_person = second_wrapper.identity
+    original_person.name = 'Original'
+    original_person.peoplegator_id = 'original-app-id'
+    if sharing == 'wrapper':
+        first.face_metadata.page_identity = second_wrapper
+    else:
+        first.face_metadata.page_identity.identity = original_person
+    first_wrapper = first.face_metadata.page_identity
+
+    visits = Mock(wraps=layout._identity_occurrences)
+    monkeypatch.setattr(layout, '_identity_occurrences', visits)
+    engine = make_engine(tmp_path, mode)
+
+    def predict(data, images, response_model, interactions=None):
+        if data['caption_text'] != 'Caption A':
+            return None
+        if mode == 'single':
+            name = 'Second' if data['face_coordinates'][0] == 40 else 'First'
+            return FaceAssignmentResult(name_in_text=name, name_normalized=name)
+        return BatchFaceAssignmentResult(faces=[
+            dict(id=entry['id'], coordinates=entry['coordinates'], name_in_text=None,
+                 name_normalized='Second' if entry['id'] else 'First')
+            for entry in data['faces']
+        ])
+
+    engine.llm_prompter = Mock(side_effect=predict)
+    engine.llm_prompter.process_parallel.side_effect = lambda data_list, images_list, response_model, interactions=None: [
+        predict(data, images, response_model) for data, images in zip(data_list, images_list)]
+
+    assert engine.process_document(doc) is doc
+
+    result = first.face_metadata.page_identity
+    assert (result is first_wrapper) is (sharing == 'person')
+    assert result.identity is not original_person
+    assert (result.identity.name, result.identity.peoplegator_id) == ('First', 'original-app-id')
+    assert second.face_metadata.page_identity is second_wrapper
+    assert second_wrapper.identity is original_person
+    assert (original_person.name, original_person.peoplegator_id) == ('Second', 'original-app-id')
+    pages_visited = [args[0] for args, _ in visits.call_args_list]
+    assert pages_visited.count(other_page) == 1
+    if sharing == 'person':
+        # No wrapper allocation is needed in this case.
+        assert pages_visited == [first_page, other_page]
+
+
 def test_assigned_captions_sharing_one_ocr_line_select_only_their_characters():
     text = 'Image A: Alice Smith. Image B: Bob Jones.'
     p = page(line(text))

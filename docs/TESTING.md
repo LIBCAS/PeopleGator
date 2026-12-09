@@ -101,7 +101,7 @@ RapidFuzz is a processing-extra dependency; client/base installs remain free of 
 
 ## Face assignment with text evidence
 
-`tests/test_face_assignment_text_entities.py` covers sorting and request/result correspondence across single and batch modes; image crops and coordinates; caption-first evidence and surrounding/remaining-page fallbacks; Unicode, multiline/legacy provenance, homonyms and repeated IDs. Regressions ensure ambiguous or blank predictions do not erase protected identities, and that face/text association remains source-grounded. The external face prompt fixture exercises the current evidence contract and template diagnostics.
+`tests/test_face_assignment_text_entities.py` covers sorting and request/result correspondence across single and batch modes; image crops and coordinates; caption-first evidence and surrounding/remaining-page fallbacks; Unicode, multiline/legacy provenance, homonyms and repeated IDs. Regressions ensure ambiguous or blank predictions do not erase protected identities, changed proposals affect only the target face when page or person identities are shared, and face/text association remains source-grounded. Successive assignments verify that ownership is counted once per run and updated when a face detaches. The external face prompt fixture exercises the current evidence contract and template diagnostics.
 
 ```bash
 python -m pytest -q tests/test_face_assignment_text_entities.py
@@ -121,9 +121,11 @@ PAGE and export-only regressions exercise identical-but-stale and conflicting
 multi-page snapshots, one lookup per linked app ID, unchanged wrapper and OCR
 information, and continued export after a failed lookup. Matching regressions
 assert identity object sharing with existing faces and the person fields
-confirmed by create, selection and description updates. They exercise faces
-that share an original member identity, separate clusters for the same app
-person, and consistent PAGE snapshots after a later description update. Authority regressions
+confirmed by create, selection and description updates. Regressions check
+shared page wrappers for faces and mentions, stable first-wrapper selection,
+distinct wrappers across pages, and collision-free local XML IDs. PAGE tests
+check restored wrapper sharing, distinct original spans, preservation of
+conflicting person snapshots and independent distribution after mention detachment. Authority regressions
 cover supported app fields in PAGE, MODS, import and export, confirmed nulls,
 missing fields, and conflicts that defer local application without reposting.
 
@@ -180,7 +182,7 @@ supports a subset of models or the registry lookup fails.
 
 ## Processing checkpoints
 
-`tests/test_checkpoints.py` uses ALTO/PAGE fixtures to check native Pickle persistence of OCR, source references, identities, receipts and images. It exercises per-engine saves, ordinary read/write failures, CLI precedence, copied pairs, resumed exports and selected inspection output.
+`tests/test_checkpoints.py` uses ALTO/PAGE fixtures to check native Pickle persistence of OCR, source references, shared page and person identities, receipts and images. It exercises per-engine saves, ordinary read/write failures, CLI precedence, copied pairs, resumed exports and selected inspection output.
 
 ```bash
 python -m pytest -q tests/test_checkpoints.py

@@ -189,8 +189,7 @@ retain their existing meaning.
 Every non-null existing app ID is protected, irrespective of origin. Different
 linked app IDs block distribution. On resolution, the cluster's person identity
 receives the app ID, and its member page wrappers refer to that exact object.
-Their page-local XML IDs, provenance, OCR text and spans stay intact. The model
-allocates unique `person_text_*` and `MODS_PERSON_TEXT_*` IDs for members that
+OCR text and original source spans stay intact. The model allocates unique `person_text_*` and `MODS_PERSON_TEXT_*` IDs for members that
 need wrappers.
 
 See [pre-engine refresh of linked text identities](../PROCESSING.md#linked-text-identities)
@@ -200,10 +199,17 @@ For a new match, the engine reconciles the confirmed person fields before
 distributing the consolidated identity. Independently resolved faces also
 receive the confirmed person fields through their existing page wrappers.
 A face that already shares a text member's identity follows that member to the
-consolidated person object. The original face wrapper and face metadata are
-preserved. When multiple clusters resolve to the same confirmed app ID, they
-share a single person object while retaining separate memberships. Later
-confirmed changes are visible through all of that person's wrappers.
+consolidated person object. When multiple clusters resolve to the same
+confirmed app ID, they share a single person object while retaining separate
+memberships. Later confirmed changes are visible through all of that person's
+wrappers.
+
+At the end of matching, each page groups linked faces and text mentions by
+app ID. When their person snapshots agree, the occurrences share the first
+existing wrapper in face order followed by mention order. Its provenance and
+unique local XML IDs are retained. The model repairs IDs that collide with
+distinct records. Unresolved occurrences and conflicting person snapshots
+retain their existing identity information.
 
 The app response is authoritative for `wikidata_id` and `nlcr_authority_id`.
 A confirmed null clears that field. Missing response fields do not clear local
