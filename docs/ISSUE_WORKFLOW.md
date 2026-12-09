@@ -9,7 +9,7 @@ PeopleGator issues describe **what should change and how the result will be veri
 3. **Clarify material decisions before deciding.** If behavior, scope, defaults, validation/error handling, compatibility, stored data or an API contract is not established by the request or repository, ask the requester concise, focused questions. Do not guess. Resolve details already settled by the code or documentation without asking.
 4. **Draft the issue.** Use the sections below and the [change-request template](../.github/ISSUE_TEMPLATE/change_request.md). Separate verified current behavior, approved requirements, unapproved proposals and unresolved decisions. Apply the requirement-origin rule below.
 5. **Review and publish.** Audit requirement origins before creating or updating an issue, including immediate publication requests. Let the requester review the proposed title and body unless explicitly asked to publish immediately. If immediate publication was requested despite unresolved material decisions, publish a `[Draft]` issue with visible open questions. Otherwise clarify those decisions before publishing a ready issue. Reuse or refine an existing issue when it covers the request.
-6. **Implement later.** Work starts from an issue-specific branch based on `develop` and finishes with a tested pull request for review, following [AGENTS.md](../AGENTS.md).
+6. **Implement later.** Ordinary implementation starts on an issue-specific branch based on `develop` and finishes with a tested pull request targeting `develop`, following [AGENTS.md](../AGENTS.md). For the dedicated preparation issue, branch convention and promotion PR, see the [release workflow](RELEASE_WORKFLOW.md).
 
 A `[Draft]` issue must identify the outstanding decisions in an **Open questions / decisions** section. Update that same issue with the requester's answers before removing `[Draft]`; do not start implementation while material decisions remain open.
 
@@ -57,7 +57,7 @@ Start `codex` normally from the **root of your existing PeopleGator checkout**, 
 Implement LIBCAS/PeopleGator issue #N
 ```
 
-The root [`AGENTS.md`](../AGENTS.md) instructs the agent to create and work exclusively in **its own temporary remote clone**, push an issue branch, open a PR against `develop` and delete the clone **only after safe handoff**. You do not need to describe branching, sandbox or cleanup steps in every prompt, and should not use `codex --worktree` for this workflow. For permission prompts, review iterations, operating-system portability and safe cleanup, see [Temporary clones for coding agents](AGENT_TEMP_CLONES.md). This applies to **implementation**; issue drafting remains a separate workflow.
+The root [`AGENTS.md`](../AGENTS.md) instructs the agent to create and work exclusively in **its own temporary remote clone**, push the implementation branch, open a PR against `develop` and delete the clone **only after safe handoff**. You do not need to describe branching, sandbox or cleanup steps in every prompt, and should not use `codex --worktree` for this workflow. For permission prompts, review iterations, operating-system portability and safe cleanup, see [Temporary clones for coding agents](AGENT_TEMP_CLONES.md). This applies to **implementation**; issue drafting remains a separate workflow.
 
 ## What a complete issue contains
 

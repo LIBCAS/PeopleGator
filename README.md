@@ -40,6 +40,7 @@ The [architecture guide](docs/ARCHITECTURE.md) explains the DocAPI client/worker
 
 - [AGENTS.md](AGENTS.md) — instructions for Codex and other coding agents.
 - [Creating issues](docs/ISSUE_WORKFLOW.md) — turning a plain-language request into a reviewable GitHub issue.
+- [Release workflow](docs/RELEASE_WORKFLOW.md) — preparing, promoting and publishing a PeopleGator release.
 - [Architecture](docs/ARCHITECTURE.md) — modules, data flow and service boundaries.
 - [Processing](docs/PROCESSING.md) — input assumptions, engines and configuration.
 - [Example pipeline INI](resources/config.example.ini) and [prompt resources](resources/README.md) —

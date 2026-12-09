@@ -1,6 +1,6 @@
 # Agent instructions
 
-Before changing code or documentation, read [README.md](README.md), the applicable guide in `docs/`, the complete GitHub issue, affected callers and existing tests. Base new work on the latest `origin/develop` and open pull requests against protected `develop`.
+Before changing code or documentation, read [README.md](README.md), the applicable guide in `docs/`, the complete GitHub issue, affected callers and existing tests. Base new implementation on the latest `origin/develop` and open implementation pull requests against protected `develop`. Follow the [release workflow](docs/RELEASE_WORKFLOW.md) for release preparation, promotion and publication.
 
 ## Preparing issues
 
@@ -68,9 +68,9 @@ Treat demonstrably unnecessary abstractions or indirect data access, unrelated c
 
 ## GitHub development workflow
 
-All implementation work follows: **ready issue → branch → implementation and tests → verification → PR → review**.
+All implementation work follows: **ready issue → branch → implementation and tests → verification → PR → review**. A release preparation issue uses `release/<version>` from the latest `origin/develop` and targets `develop`. The [release workflow](docs/RELEASE_WORKFLOW.md) governs the separate promotion PR from `develop` to `main`.
 
-1. **In the agent-owned temporary remote clone** described above, fetch `origin/develop` and create an issue-specific branch **from its latest commit** (unless the issue names another base), using `issue/<number>-short-description`. For an existing issue PR, fetch and check out its remote branch instead. Do not change the branch or files in the original checkout. Do not implement directly on `develop` or `main`.
+1. **In the agent-owned temporary remote clone** described above, fetch `origin/develop` and create an issue-specific branch **from its latest commit** (unless the issue names another base), using `issue/<number>-short-description` for ordinary issues or `release/<version>` for release preparation. For an existing issue PR, fetch and check out its remote branch instead. Do not change the branch or files in the original checkout. Do not implement directly on `develop` or `main`.
 2. Implement the agreed behavior in focused units and commit coherent, reviewable changes. Add or update regression tests for new functionality and bug fixes as you work.
 3. Run the relevant tests and inspect produced data where applicable. Follow [Testing](docs/TESTING.md); report the exact checks, results and blocked checks. A syntax check alone does not verify expected behavior.
 4. Re-read the issue before finishing: check **every acceptance criterion** against the code and test evidence, including important error/empty cases. Record anything still incomplete; do not silently mark it done.
