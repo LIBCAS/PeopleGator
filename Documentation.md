@@ -1,5 +1,7 @@
 # PeopleGator documentation
 
+PeopleGator is output of the project Orbis Pictus – book revival for cultural and creative sectors (ID:DH23P03OVV033) funded by Ministry of Culture of the Czech Republic from research programme NAKI III. More info at [https://orbis.lib.cas.cz/](https://orbis.lib.cas.cz/).
+
 **[User documentation](#user-documentation)**
 
 1. [General information](#1-general-information)
