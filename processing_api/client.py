@@ -31,11 +31,54 @@ def parse_args():
     group2.add_argument("--alto-xmls", type=str, help="Path to directory with ALTO XMLs.", required=False, default=None)
     group2.add_argument("--page-xmls", type=str, help="Path to directory with PAGE XMLs.", required=False, default=None)
 
+    parser.add_argument("--output-alto", action="store_true", help="Include enriched ALTO XML in the job results.")
+    parser.add_argument("--output-page", action="store_true", help="Include enriched PAGE XML in the job results.")
+    parser.add_argument("--output-renders", action="store_true", help="Include annotated page images in the job results.")
+    parser.add_argument("--output-face-prompts", action="store_true", help="Include per-face prompt and response diagnostics.")
+    parser.add_argument("--output-embeddings", action="store_true", help="Include per-page face embeddings in the job results.")
+    parser.add_argument("--output-embeddings-jsonlines", action="store_true",
+                        help="Use JSON Lines for embeddings requested with --output-embeddings.")
+
     parser.add_argument("--polling-interval", help="Time in seconds to wait between result checks.", required=False, default=1.0, type=float)
     parser.add_argument("--logging-level", help="Logging level.", required=False, type=str, choices=["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"], default="INFO")
 
     args = parser.parse_args()
     return args
+
+
+def build_engine_settings(output_alto: bool = False,
+                          output_page: bool = False,
+                          output_renders: bool = False,
+                          output_face_prompts: bool = False,
+                          output_embeddings: bool = False,
+                          output_embeddings_jsonlines: bool = False) -> dict:
+    """Build DocAPI job settings from the requested outputs.
+
+    Args:
+        output_alto: Include enriched ALTO XML.
+        output_page: Include enriched PAGE XML.
+        output_renders: Include annotated page images.
+        output_face_prompts: Include per-face prompt and response diagnostics.
+        output_embeddings: Include per-page face embeddings.
+        output_embeddings_jsonlines: Use JSON Lines for embedding files.
+
+    Returns:
+        Job settings containing only enabled keys in the outputs dictionary.
+    """
+    outputs = {}
+    if output_alto:
+        outputs["alto"] = True
+    if output_page:
+        outputs["page"] = True
+    if output_renders:
+        outputs["renders"] = True
+    if output_face_prompts:
+        outputs["face_prompts"] = True
+    if output_embeddings:
+        outputs["embeddings"] = True
+    if output_embeddings_jsonlines:
+        outputs["embeddings_jsonlines"] = True
+    return {"outputs": outputs}
 
 
 class PeopleGatorClient(DocClientWrapper):
@@ -119,6 +162,14 @@ def main():
         client = PeopleGatorClient(api_url=args.api_url,
                                    connector=connector,
                                    polling_interval=args.polling_interval)
+        engine_settings = build_engine_settings(
+            output_alto=args.output_alto,
+            output_page=args.output_page,
+            output_renders=args.output_renders,
+            output_face_prompts=args.output_face_prompts,
+            output_embeddings=args.output_embeddings,
+            output_embeddings_jsonlines=args.output_embeddings_jsonlines,
+        )
 
         logger.info("Submitting document job and waiting for results")
         job = client.run_job_pipeline(
@@ -128,6 +179,7 @@ def main():
             page_xml_dir=args.page_xmls,
             meta_file=args.metadata,
             engine_name=args.engine_name,
+            engine_settings=engine_settings,
         )
         if job is None:
             return 1

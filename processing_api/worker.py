@@ -247,6 +247,15 @@ class PeopleGatorWorker(DocWorkerWrapper):
         if outputs_settings.get("renders", False):
             process_params += ["--output-render-path", os.path.join(result_dir, "renders")]
 
+        if outputs_settings.get("face_prompts", False):
+            process_params += ["--output-face-prompts-path", os.path.join(result_dir, "face_prompts")]
+
+        if outputs_settings.get("embeddings", False):
+            process_params += ["--output-embeddings-path", os.path.join(result_dir, "embeddings")]
+
+        if outputs_settings.get("embeddings_jsonlines", False):
+            process_params.append("--embeddings-jsonlines")
+
         # Inherit stderr so processing diagnostics reach the console in real time.
         process = subprocess.run(
             process_params,

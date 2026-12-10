@@ -31,6 +31,8 @@ Process one document at a time with the `peoplegator` command. Supply ALTO or PA
 
 The DocAPI-based REST server uses PostgreSQL. The client submits jobs and retrieves result archives, and the worker runs the local processing command with the registered engine configuration and resources. Workers stream processing diagnostics and write a separate `processing.log` in each job directory.
 
+The distributed client can request enriched ALTO and PAGE XML, annotated page images, per-face prompt diagnostics, and per-page face embeddings in JSON or JSON Lines. The requested files are included in the result archive.
+
 A configured PeopleGatorApp deployment supports document, page, face and eligible text-mention export, with resolved person UUIDs and face embeddings where available. PeopleGator can also use existing app face annotations as input.
 
 See the [PeopleGator documentation](https://github.com/LIBCAS/PeopleGator/blob/v0.1.0/Documentation.md) for deployment, configuration and format examples.
