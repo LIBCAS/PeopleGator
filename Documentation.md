@@ -230,6 +230,8 @@ peoplegator_worker --api-url "$DOCAPI_URL" --api-key "$DOCAPI_WORKER_KEY" --devi
 
 `--base-dir` defaults to `peoplegator_worker_data` and contains the job and engine directories. `--jobs-dir` and `--engines-dir` override their locations. `--polling-interval` defaults to one second. `--cleanup-job-dir` removes successful job directories and `--cleanup-old-engines` removes previous versions when downloading a replacement. The worker defaults to GPU and accepts `--device cpu` and `--gpu-id`. It accepts `--logging-level` (default `INFO`), `--logging-format`, `--logging-date-format` and `--log-file-path`.
 
+For each job, the processing command streams INFO and higher diagnostics to the worker’s stderr and writes DEBUG and higher diagnostics to `processing.log` in the job directory.
+
 #### Client
 
 Install `.[client]`. Use a user key to list available engine names or submit input directories and optional metadata. With no `--engine-name`, DocAPI selects its default. The polling interval defaults to one second and the client log level to `INFO`. It extracts completed results into `--output` (default `./`).
@@ -479,7 +481,7 @@ The following is a face embedding record with a short illustrative vector. The w
   "source": null,
   "embedding": [0.6, 0.8],
   "processing_info": {
-    "system": "PeopleGator", "version": "0.0.1",
+    "system": "PeopleGator", "version": "0.1.0",
     "datetime": "2026-10-19T12:00:00+00:00", "model": "example-model",
     "decimal_places": null, "precision": "torch.float32"
   }

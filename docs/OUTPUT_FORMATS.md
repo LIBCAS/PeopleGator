@@ -179,7 +179,7 @@ preserved. The app ID remains `type="peoplegator"` with the `uuid:` prefix.
     <LastChange>2026-10-19T12:00:00+00:00</LastChange>
     <MetadataItem type="processingStep"
                   name="Face detection and analysis and named entity recognition"
-                  value="PeopleGator v0.0.1"
+                  value="PeopleGator v0.1.0"
                   date="2026-10-19T12:00:00+00:00"/>
   </Metadata>
   <Page imageFilename="P0001" imageWidth="1500" imageHeight="2128">
