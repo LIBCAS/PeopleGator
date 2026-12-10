@@ -65,6 +65,28 @@ def test_installed_cli_help(name, options, tmp_path, runtime_mode):
         assert option in output
 
 
+def test_installed_processing_cli_hides_malformed_config_contents(tmp_path, runtime_mode):
+    if runtime_mode == "client":
+        pytest.skip("Processing is outside the client installation mode")
+    config = tmp_path / "config.ini"
+    secret = "private-test-password"
+    malformed_line = f"password {secret}"
+    config.write_text(f"[DB_API]\n{malformed_line}\n", encoding="utf-8")
+    log_path = tmp_path / "processing.log"
+    executable = Path(sys.executable).parent / ("peoplegator.exe" if os.name == "nt" else "peoplegator")
+    result = subprocess.run(
+        [str(executable), "--config", str(config), "--log-file-path", str(log_path)],
+        cwd=tmp_path, text=True, capture_output=True,
+    )
+    assert result.returncode == 1
+    assert secret not in result.stderr
+    assert malformed_line not in result.stderr
+    assert "Traceback" not in result.stderr
+    assert f"Cannot parse configuration file '{config}' (ParsingError)." in result.stderr
+    assert result.stdout == ""
+    assert not log_path.exists()
+
+
 @pytest.mark.parametrize(("listing", "exit_status", "message"), [
     ("populated", 0, "Name: 'engine'"),
     ("empty", 0, "No available engines."),

@@ -626,6 +626,9 @@ the command, job (when available), and numeric return code. The DocAPI
 `peoplegator` writes console logs to stderr when run directly or by the worker.
 It can also write a UTF-8 processing log file at an independent severity level.
 Each explicit CLI option overrides its corresponding `[PARSE_FOLDER]` key.
+If the INI cannot be parsed, the command exits with status 1 before logging
+starts. The stderr diagnostic includes only the configuration path and parser
+error type.
 
 | CLI option | INI key | Default |
 | --- | --- | --- |
