@@ -2,6 +2,8 @@
 
 **Only resume or inspect a checkpoint you trust. Loading a Python Pickle can execute code.** Keep the pair and any diagnostic exports in private storage. They can contain page images, OCR, names and raw LLM interactions.
 
+See the [checkpoint serialization overview](../Documentation.md#json-and-checkpoints) in the formal documentation.
+
 ## Save and resume
 
 Set `PROCESSING_CHECKPOINTS = ./processing-checkpoints` in `[PARSE_FOLDER]` or pass `--processing-checkpoints DIR`. The CLI overrides the INI. An absent or empty setting disables saving, and relative checkpoint paths resolve from the working directory.
@@ -33,15 +35,13 @@ layout order.
 
 Resume skips fresh XML/metadata loading and the initial app import. It runs the remaining engines with the current settings, device and credentials. Choose a checkpoint whose index fits the intended engine order. To save subsequent stages elsewhere, supply a new checkpoint output directory. A final-stage checkpoint goes straight to the requested app and file exports, including relocated face-prompt output.
 
-Use a successfully written pair for recovery. An interrupted save can leave an incomplete stage. Filesystem, JSON and Pickle errors surface directly, and a load failure stops processing. Cached images can make the Pickle large. Keep original files at their recorded paths when a later operation needs them, such as lazy JPEG loading or ALTO export using the source XML.
+Use a complete pair and keep original files at their recorded paths when later stages use lazy JPEG loading or enrich the source ALTO XML.
 
 ## Resume unfinished text detection
 
 On a terminal failure from the text detector, the parser stops before later
 engines and final exports. With saving enabled, it writes the usual Pickle/JSON
-pair after already-started parallel requests finish. It saves once at this
-boundary. Unexpected termination, operating-system crashes and programming
-errors have no unfinished-stage recovery guarantee.
+pair once after already-started parallel requests finish.
 
 The unfinished stage identifies the failed detection engine in `engine` and
 sets `unfinished` to `true`. Its `next_step` is the failed engine's zero-based
@@ -56,10 +56,8 @@ reuses the saved chunks and the latest accepted response per chunk that passes
 current response validation, including a valid empty result. It sends fresh
 requests for the remaining nonblank chunks using the current request settings,
 then applies current matching settings to all results in original order.
-**You are responsible for choosing the correct checkpoint and configuration.**
-There are no configuration comparisons or automatic chunk regeneration. If
-`next_step` no longer points at a text detection engine, processing logs a
-warning and continues from that index under the usual resume rules.
+Use the engine order corresponding to the stage index and the request settings intended
+for the retry. Resume uses the stored chunks and the index in `next_step`.
 
 A repeated failure saves the combined attempt histories to a new run directory
 when saving is enabled. Earlier checkpoints are left intact. With saving
@@ -80,18 +78,14 @@ In each page group, mention source spans contain the original OCR line ID and
 half-open transcription offsets. Cluster membership uses report-local references
 to mention entries. Inspection requires the model classes and their dependencies only.
 
-## App writes and legacy recovery
+## App writes and retained state
 
-A checkpoint records state **at its engine boundary and before final exports**. Resuming an older stage can repeat entity creation, append duplicate annotations or repeat a destructive app export. Check the app after an uncertain write, reconcile its state, and enable export only when intended. Receipts in the saved document reflect what the engine knew at that stage.
+A checkpoint records the document before final app and file exports.
+Resuming reruns the engines from `next_step` and performs the selected
+exports. An app-connected resume refreshes linked text identities and uses
+the linking journal as saved at the stage boundary, including in single-page
+documents. Each app export submits the eligible annotations from the loaded
+document. See the [app export contracts](OUTPUT_FORMATS.md#peoplegatorapp-face-export).
 
-Native Pickle requires compatible Python classes and pickleable fields.
-Use the producing PeopleGator version to recover checkpoints from before text
-detection began storing chunk histories.
-Checkpoints whose mentions were stored with `line`, `span`, `source_spans`
-and `text` require a PeopleGator version that supports those fields.
-Older payloads can contain custom external-image references or need legacy
-metadata handling. Keep the previous PeopleGator version and original history
-and assets for recovery of old checkpoints.
-
-Entity matching uses the journal stored on the document, including when a
-checkpoint contains a single-page document.
+Native Pickle requires compatible Python classes and pickleable fields. Use
+the producing PeopleGator version to load a saved document.

@@ -1,5 +1,7 @@
 # Processing
 
+See the [document processing overview](../Documentation.md#3-document-processing) in the formal documentation.
+
 PeopleGator runs configured engines over page images and OCR/layout information. `DocumentParser` constructs the engines from the `[ENGINE_*]` sections of an INI file, in section order.
 
 Invoke every engine through `process_document(document)` with a
@@ -32,7 +34,8 @@ The shared prompter renders the configured system and user roles with Jinja,
 appends any JPEG images in order to the user message, and sends the messages
 and the engine's structured response schema to the OpenAI-compatible Responses
 API. The shipped templates use a static system role and render task data in the
-user role. `LLMBasedEngine` in `people_gator/engines/llm.py` owns the shared
+user role. Set `API_URL` to the service base URL and supply `API_KEY` and
+`MODEL_NAME` for the request. `LLMBasedEngine` in `people_gator/engines/llm.py` owns the shared
 settings. Configure these options in each LLM engine section.
 
 | Option | Default | Meaning |
@@ -88,7 +91,7 @@ update them to accessible absolute paths. Copying the INI to another directory
 requires copying its resources or changing its paths. The resources are repository
 files, not automatically installed runtime package data: deployments using a wheel
 must provision them separately. Replace endpoint, credential and model placeholders
-locally and supply the face model separately. See the [CLI example](#example) and
+locally and supply the face model separately. See the [local processing examples](../Documentation.md#processing-configuration) and
 [worker deployment](#docapi-worker).
 
 ### Template/data diagnostics
@@ -412,10 +415,9 @@ unlinked create request omits both `entity_id` and `entity_link_state`.
 
 Unusable recorded names and malformed non-null IDs are skipped. An individual
 send failure still allows later occurrences and page/face exports to proceed.
-Reruns can create duplicates because this interface has no occurrence IDs and
-keeps existing text mentions.
+Each run appends the eligible occurrences to the stored text mentions.
 
-The authoritative [app payload, eligibility and retry limitations](OUTPUT_FORMATS.md#peoplegatorapp-text-mention-export) are documented with other output contracts.
+The [app payload and eligibility rules](OUTPUT_FORMATS.md#peoplegatorapp-text-mention-export) are documented with other output contracts.
 
 ### Linked text identities
 
@@ -426,9 +428,8 @@ retains its record metadata, with colliding person XML identifiers repaired
 locally. A person's occurrences on different pages keep separate page wrappers.
 
 PAGE document loading rebuilds linked clusters by app ID. When the member snapshots
-agree, they share an existing person object. When they disagree, the members
-keep their snapshots and the rebuilt cluster has no consolidated identity.
-The loader logs the inconsistency. See
+agree, they share an existing person object. Groups containing distinct snapshots keep the individual person records.
+Their rebuilt cluster has no consolidated identity. See
 [PAGE text mentions](OUTPUT_FORMATS.md#page-text-mentions) for the stored fields.
 
 With a configured app client, document processing fetches each distinct linked
@@ -441,7 +442,7 @@ fails.
 
 ## Processing script
 
-`user_scripts/parse_folder.py` loads the configuration and document, invokes `DocumentParser`, and saves requested outputs. Images are stored as `<page-id>.jpg` alongside matching source ALTO or PAGE XML files.
+`user_scripts/parse_folder.py` loads the configuration and document, invokes `DocumentParser`, and saves requested outputs. Supply source ALTO or PAGE XML layouts and the corresponding `<page-id>.jpg` files for operations that use page images.
 
 | CLI argument | Purpose |
 | --- | --- |
@@ -457,7 +458,8 @@ fails.
 | `--embeddings-jsonlines` | Write JSON Lines in either embedding destination mode. The default is a JSON array |
 | `--processing-checkpoints` | Optional directory for JSON metadata + Pickle document after successful engines and controlled text detection failures. Empty disables |
 | `--resume-from-checkpoint` | Load a trusted checkpoint pair, skipping completed engines and initial app import |
-| `--import-from-app` / `--export-to-app` | Import stored annotations before processing / export results after processing |
+| `--import-from-app` / `--export-to-app` | Import stored faces before processing / export results after processing. Both default to disabled |
+| `--drop-existing-annotations` | Remove the document's stored faces before app export. Defaults to disabled |
 | `--device`, `--gpu-id` | CPU or GPU choice and optional GPU index; CPU is the default |
 | `--console-logging-level` | Minimum level on stderr. Defaults to `WARNING` |
 | `--file-logging-level` | Minimum level in the processing log file. Defaults to `DEBUG` |
@@ -476,7 +478,7 @@ IMPORT_FROM_APP = no
 EXPORT_TO_APP = no
 ```
 
-Supported keys are `INPUT_IMAGE_PATH`, `INPUT_ALTO_PATH`, `INPUT_XML_PATH`, `INPUT_METADATA_PATH`, `OUTPUT_ALTO_PATH`, `OUTPUT_XML_PATH`, `OUTPUT_RENDER_PATH`, `OUTPUT_FACE_PROMPTS_PATH`, `OUTPUT_EMBEDDINGS_PATH`, `OUTPUT_EMBEDDINGS_FILE`, `IMPORT_FROM_APP`, and `EXPORT_TO_APP`. Choose one input XML format. CLI path options override the corresponding configured values; passing an import/export flag enables it. The [logging settings](#logging) are also available under `[PARSE_FOLDER]`. `--config`, `--device`, `--gpu-id`, and `--embeddings-jsonlines` are CLI-only options in the current script.
+Supported keys are `INPUT_IMAGE_PATH`, `INPUT_ALTO_PATH`, `INPUT_XML_PATH`, `INPUT_METADATA_PATH`, `OUTPUT_ALTO_PATH`, `OUTPUT_XML_PATH`, `OUTPUT_RENDER_PATH`, `OUTPUT_FACE_PROMPTS_PATH`, `OUTPUT_EMBEDDINGS_PATH`, `OUTPUT_EMBEDDINGS_FILE`, `IMPORT_FROM_APP`, `EXPORT_TO_APP`, and `DROP_EXISTING_ANNOTATIONS`. Choose one input XML format. CLI path options override the corresponding configured values; passing an app flag enables it. The [logging settings](#logging) are also available under `[PARSE_FOLDER]`. `--config`, `--device`, `--gpu-id`, and `--embeddings-jsonlines` are CLI-only options in the current script.
 
 The script can therefore run with just `--config ./config.ini` when the remaining processing paths and options are defined in that file.
 
@@ -486,40 +488,15 @@ Set one embedding destination in the INI or on the command line. Each CLI destin
 
 `PROCESSING_CHECKPOINTS = ./processing-checkpoints` is an optional `[PARSE_FOLDER]` setting; the CLI override takes precedence, including an empty string to disable snapshots. Like other document paths, the directory resolves from the working directory. Consult [Processing checkpoints](CHECKPOINTS.md) for the file layout, trusted loading and handling repeated app writes. Engine checkpoints precede final app and file exports.
 
-### Example
-
-Adapt [config.example.ini](../resources/config.example.ini): review the supplied
-prompts, remove unused engine sections, choose one face-assignment mode, and
-provide service settings and a compatible face/keypoint model. For face
-detection alone, a minimal configuration is:
-
-```ini
-[ENGINE_FACE_DETECTION]
-METHOD = FACE_DETECTION_YOLO
-MODEL_PATH = /path/to/face-model.pt
-```
-
-Process page images and ALTO XML:
-
-```bash
-python -m user_scripts.parse_folder \
-  --config ./resources/config.example.ini \
-  --input-image-path ./input/images \
-  --input-alto-path ./input/alto \
-  --output-alto-path ./output/alto \
-  --device cpu
-```
-
-Use `--input-xml-path` and `--output-xml-path` for PAGE XML.
-
-The DocAPI-based client and worker in `processing_api/` offer the job-based processing path. See [Architecture](ARCHITECTURE.md) and [Output formats](OUTPUT_FORMATS.md).
+See the [local processing examples](../Documentation.md#processing-configuration) for complete input, configuration and output commands.
 
 ### Document metadata and page order
 
 Supply a JSON object with `--input-metadata-path` or `INPUT_METADATA_PATH`
-in `[PARSE_FOLDER]`. The optional `document.id`, `document.name`, and
-`document.library` fields identify the document for PeopleGatorApp export.
-`pages_metadata` continues to associate metadata by existing page layout ID.
+in `[PARSE_FOLDER]`. App export requires `document.id`, `document.name` and `document.library`.
+App face import uses the document ID and library. Entries in `pages_metadata`
+are keyed by page layout ID and attached under `people_gator_metadata` in the
+in-memory page metadata.
 
 ```json
 {
@@ -571,18 +548,13 @@ peoplegator --config ./export.ini \
   --export-to-app
 ```
 
-This runs zero engines and performs no LLM or embedding inference. See the
-[face export contract and replay limits](OUTPUT_FORMATS.md#peoplegatorapp-face-export)
-for UUID handling, the required API route, and repeated exports.
+This runs zero engines and exports the annotations loaded from PAGE. See the
+[face export contract](OUTPUT_FORMATS.md#peoplegatorapp-face-export) for
+UUID handling, the API routes and repeated exports.
 
 ## DocAPI worker
 
-Install `.[worker,tool]` or `.[full]` to run processing jobs. For example:
-
-```bash
-peoplegator_worker --api-url https://docapi.example.org --api-key YOUR_WORKER_KEY \
-  --device gpu --gpu-id 0 --logging-level INFO
-```
+See the [API, worker and client setup](../Documentation.md#4-distributed-document-processing) for an end-to-end job example.
 
 Provision the worker engine's `config.ini` and all referenced prompt files on the
 worker host. Relative prompt paths resolve from that engine configuration's
@@ -622,6 +594,14 @@ Output arguments come from `job.engine_settings["outputs"]`:
 | `outputs.renders` | `--output-render-path` | `result_dir/renders` |
 
 For example, `{"outputs": {"alto": true, "page": true, "renders": false}}` requests both XML formats from either supported input format. Disabled or unspecified outputs add no command-line paths; missing or empty engine settings add none. The original configuration is passed through unchanged, so any `[PARSE_FOLDER]` paths in it retain the local CLI behavior described above. Engine configurations intended to select outputs solely through job settings should leave output paths unset in `[PARSE_FOLDER]`.
+
+The worker CLI defaults to `peoplegator_worker_data` for `--base-dir`. It uses
+`jobs/` and `engines/` under that directory unless `--jobs-dir` or
+`--engines-dir` overrides the corresponding path. `--polling-interval` defaults
+to one second. `--cleanup-job-dir` removes successful job directories, and
+`--cleanup-old-engines` removes previous versions when downloading a replacement.
+The worker has its own `--logging-format`, `--logging-date-format` and
+`--log-file-path`. The log file rotates at midnight UTC.
 
 The worker forwards `--device` and an explicitly supplied integer `--gpu-id` (including zero). Its CLI defaults to `gpu`; direct `PeopleGatorWorker` construction continues to default to `cpu`. The GPU ID defaults to `None` and is omitted unless configured. The worker's own `--logging-level` defaults to `INFO`. It forwards its effective level to the processing subprocess using `--console-logging-level` and captures the subprocess's stderr and stdout separately.
 
@@ -679,11 +659,8 @@ and rotating log file options.
 Project loggers use module names and parameterized messages. Diagnostics omit
 credentials, proposed person names, OCR/caption text, and private exception
 payloads, subject to the PeopleGatorApp failure-response exception below.
-Include the operation and
-safe document, page or annotation context available at the log site. Match each
-message to the existing outcome, such as a skipped face or a failed image upload
-followed by a layout upload. A completed processing command can include partial
-transfers. Text mention numbers are one-based positions on the page.
+App diagnostics include the operation and available document, page or
+annotation identifiers. Text mention numbers are one-based positions on the page.
 
 Failed PeopleGatorApp requests produce a warning or error, including unsuccessful
 statuses, transport errors and unusable responses. During export, HTTP 404 from
@@ -713,9 +690,6 @@ files follow their existing separate output contract.
 
 Worker logs report job IDs, subprocess exit status, and stdout/stderr
 character counts. Child output stays in the subprocess capture path.
-
-The worker retains the subprocess failure propagation introduced by
-[PR #31](https://github.com/LIBCAS/PeopleGator/pull/31).
 
 The entity-merging CLI reports its document page count and completion at `INFO`,
 with at most ten page-count progress updates per document. Page identifiers and

@@ -1,6 +1,6 @@
 # Architecture
 
-PeopleGator processes digitized pages to detect faces, associate them with person identities, and export enriched document annotations. Planned development work is tracked in [TODO.md](TODO.md).
+PeopleGator processes digitized pages and exports enriched document annotations. See the [formal documentation](../Documentation.md#1-system-architecture) for the component overview.
 
 ## Processing API
 
@@ -28,7 +28,7 @@ The database API is implemented in [PeopleGatorApp](https://github.com/DCGM/Peop
 | Search and match | Find person entities using names proposed by the processing engines. |
 | Export | Create document, page, face and linked text-mention records and upload page images and layout data. |
 
-The service owns individual API operations and interprets their responses; `Connector` owns HTTP transport and authentication. Import/export and processing decisions remain with the calling workflow. For example, in [#76](https://github.com/LIBCAS/PeopleGator/issues/76) / [PR #77](https://github.com/LIBCAS/PeopleGator/pull/77), a GET wrapper and a UUID-addressed PUT wrapper belong in `DatabaseApiService`, while GET → conditional PUT → face export belongs in `export_document()`. The service may interpret or expose HTTP outcomes (including distinguishing not-found from request failure); the caller decides whether to create an entity after a confirmed not-found result. This describes ownership, not a change to the existing decoded-response-or-`None` contract: #76 deliberately defers distinguishing lookup failures from not-found.
+The service owns individual API operations and interprets their responses. `Connector` owns HTTP transport and authenticates through `/token/login` and `/token/refresh`. The caller owns the workflow, including the entity lookup, conditional PUT and face creation in `export_document()`. See the [face export contract](OUTPUT_FORMATS.md#peoplegatorapp-face-export).
 
 Entity matching uses `DatabaseApiService.search_people()`, `get_person_info()`,
 `create_person()` and `update_person()`. The service sends life dates as supplied
@@ -54,22 +54,21 @@ the current configuration. See [Processing checkpoints and recovery](CHECKPOINTS
 flowchart TD
     CFG["INI configuration"] --> DP["DocumentParser"]
     IN["ALTO/PAGE XML + page images + metadata"] --> DOC["PeopleGatorDocument"]
-    DOC --> IMP{"Import from app?"}
-    IMP -->|Yes| LOAD["Import faces and identities"]
-    IMP -->|No| DP
-    LOAD --> DP
-    DP --> ENG["Run configured engines"]
-    ENG --> EXP{"Export to app?"}
-    EXP -->|Yes| SAVE["Export document, pages, faces and linked text mentions"]
-    EXP -->|No| XML["Write ALTO/PAGE XML"]
-    SAVE --> XML
+    CP["Trusted checkpoint pair"] -->|"Resume with saved document and next step"| DP
+    DOC --> DP
+    DP --> IMP["Optional app face import on a fresh run"]
+    IMP --> REF["Refresh linked text identities when app is configured"]
+    REF --> ENG["Run engines in INI order from the start or saved step"]
+    ENG -.-> STAGE["Optional stage checkpoints"]
+    ENG --> EXP["Optional app export"]
+    EXP --> OUT["Write requested XML, JPEG and JSON files"]
 ```
 
 The available engines perform text entity detection and clustering, face detection, face embedding computation, LLM-assisted naming, and entity matching. See the [engine specifications](PROCESSING.md#current-engines).
 
 ### Processing implementation principles
 
-The intended direction of processing responsibilities is:
+The processing layers use these dependencies.
 
 ```text
 DocumentParser
@@ -89,10 +88,8 @@ construction belong to that engine's module;
 shared LLM infrastructure handles common template, request and response
 operations, not specialized processing decisions.
 
-Use existing domain models for genuine data access, manipulation and common
-record serialization, and small stateless functions for reusable operations.
-Engines should not depend on another engine's internal processing or prompt
-construction. Avoid intermediary processing layers that only relocate complexity.
+Domain models provide data access, mutation and record serialization. Shared
+text and service modules provide operations used across engines.
 
 The independent `people_gator/text/` package owns reusable OCR chunking, source
 mappings and normalization. Its chunker supplies source-mapped OCR chunks to the
@@ -147,12 +144,9 @@ mention with its own wrapper for later independent assignment.
 
 ## Original object references
 
-Use original objects throughout processing. Store the references an operation
-needs and read their intrinsic attributes directly. At the output boundary,
-derive the identifiers required by the consumer. An exception for stored
-indices, copied IDs or other indirect references requires explicit requester
-approval and a documented purpose, consumer, concrete failure, alternatives and
-reason that direct references are insufficient.
+Processing uses references to the original document, page, region and occurrence
+objects. The serializers derive external identifiers from those objects at
+the output boundary.
 
 A text chunk holds its original page, and OCR mappings and mention spans hold
 the original line with half-open transcription offsets. These references
@@ -165,10 +159,10 @@ use request-local identifiers for correlation.
 | Component | Responsibility |
 | --- | --- |
 | `DocumentParser` and import/export functions (`people_gator/core/document_parser.py`) | Document import/export, the pre-engine refresh of existing linked text identities, configured engine orchestration and checkpoints. |
-| Data models (`people_gator/core/layout.py` and other existing model modules) | Data representation, operations on their own data, relevant serialization (including ALTO/PAGE I/O) and existing layout/rendering functionality; not external service orchestration. |
+| Data models (`people_gator/core/layout.py`) | Layouts, occurrences and identities, operations on those objects, ALTO/PAGE serialization and image rendering. |
 | `people_gator/core/checkpoints.py` | Native Pickle/JSON checkpoint save and load. |
 | `user_scripts/inspect_checkpoint.py` | Read-only CLI for selected JSON diagnostics from a checkpoint. |
-| Processing engines (`people_gator/engines/`) | Their own processing algorithms, evidence selection and domain decisions; not another engine's internal algorithms or unrelated workflows. |
+| Processing engines (`people_gator/engines/`) | Engine-specific algorithms, evidence selection and domain decisions. |
 | `people_gator/engines/base.py` | Common processing-engine interfaces. |
 | `people_gator/text/` | Reusable OCR chunking, canonical page mappings, offset-preserving normalization and text validation; independent of processing engines. |
 | `people_gator/engines/face_detection.py` | YOLO detection in selected image regions; boxes and five landmarks. |
