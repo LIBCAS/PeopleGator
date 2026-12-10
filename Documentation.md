@@ -281,64 +281,9 @@ Photograph from NASA's public-domain collection, distributed as [scikit-image's 
 This complete ALTO 4.4 example uses the page shown above, with an illustrative PeopleGatorApp identity. The face block references both its face `LayoutTag` and the person's `NamedEntityTag`. The two OCR `String` elements covered by the mention also reference that person tag. The face MODS record links to the photograph and the person MODS record, which contains the canonical name and app UUID.
 
 ```xml
-<?xml version='1.0' encoding='utf-8'?>
 <alto xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.loc.gov/standards/alto/ns-v4#">
-  <Description>
-    <MeasurementUnit>pixel</MeasurementUnit>
-    <sourceImageInformation>
-      <fileName>P0001</fileName>
-    </sourceImageInformation>
-    <Processing ID="IdOcr">
-      <processingDateTime>2026-12-10T10:04:37.305229+00:00</processingDateTime>
-      <processingSoftware>
-        <softwareCreator>Project PERO</softwareCreator>
-        <softwareName>PERO OCR</softwareName>
-        <softwareVersion>v0.1.0</softwareVersion>
-      </processingSoftware>
-    </Processing>
-    <Processing ID="AnnoPage">
-      <processingDateTime>2026-12-10T10:04:37.305258+00:00</processingDateTime>
-      <processingSoftware>
-        <softwareCreator>Orbis Pictus</softwareCreator>
-        <softwareName>AnnoPage</softwareName>
-        <softwareVersion>0.0.1</softwareVersion>
-      </processingSoftware>
-    </Processing>
-    <Processing ID="PeopleGator">
-      <processingDateTime>2026-12-10T10:04:37.306583+00:00</processingDateTime>
-      <processingSoftware>
-        <softwareCreator>Orbis Pictus</softwareCreator>
-        <softwareName>PeopleGator</softwareName>
-        <softwareVersion>0.0.1</softwareVersion>
-      </processingSoftware>
-    </Processing>
-  </Description>
+  ...
   <Tags>
-    <LayoutTag ID="photograph_001" TYPE="Structural" LABEL="Photograph">
-      <XmlData>
-        <mods:mods xmlns:mods="http://www.loc.gov/mods/v3" ID="MODS_PICT_0001">
-          <mods:typeOfResource>still image</mods:typeOfResource>
-          <mods:genre altRepGroup="genre-1" lang="eng">photograph</mods:genre>
-          <mods:genre altRepGroup="genre-1" lang="cze">fotografie</mods:genre>
-          <mods:physicalDescription>
-            <mods:extent unit="pixels">512x512</mods:extent>
-          </mods:physicalDescription>
-          <mods:identifier type="uuid">uuid:cbcfae15-05ae-415f-a340-28e1e71e2a5b</mods:identifier>
-          <mods:recordInfo>
-            <mods:recordCreationDate>2026-10-19T12:00:00+00:00</mods:recordCreationDate>
-            <mods:recordContentSource>AnnoPage v0.0.1</mods:recordContentSource>
-            <mods:descriptionStandard>StandardNDK</mods:descriptionStandard>
-            <mods:recordOrigin>machine-generated</mods:recordOrigin>
-            <mods:recordInfoNote type="confidence">0.990</mods:recordInfoNote>
-            <mods:recordIdentifier source="AnnoPage">uuid:94f33a4e-dc23-404b-b573-e2141454b513</mods:recordIdentifier>
-            <mods:languageOfCataloging>
-              <mods:languageTerm authority="iso639-2b">eng</mods:languageTerm>
-              <mods:languageTerm authority="iso639-2b">cze</mods:languageTerm>
-            </mods:languageOfCataloging>
-          </mods:recordInfo>
-        </mods:mods>
-      </XmlData>
-    </LayoutTag>
     <LayoutTag ID="face_001" TYPE="Structural" LABEL="face" DESCRIPTION="Eileen Collins">
       <XmlData>
         <mods:mods xmlns:mods="http://www.loc.gov/mods/v3" ID="MODS_FACE_0001">
@@ -403,17 +348,11 @@ This complete ALTO 4.4 example uses the page shown above, with an illustrative P
         </mods:mods>
       </XmlData>
     </NamedEntityTag>
+    ...
   </Tags>
   <Layout>
     <Page ID="id_P0001" PHYSICAL_IMG_NR="1" HEIGHT="620" WIDTH="576">
-      <TopMargin HEIGHT="48" WIDTH="576" VPOS="0" HPOS="0"/>
-      <LeftMargin HEIGHT="620" WIDTH="32" VPOS="0" HPOS="0"/>
-      <RightMargin HEIGHT="620" WIDTH="0" VPOS="0" HPOS="576"/>
-      <BottomMargin HEIGHT="0" WIDTH="576" VPOS="620" HPOS="0"/>
-      <PrintSpace HEIGHT="572" WIDTH="544" VPOS="48" HPOS="32">
-        <ComposedBlock ID="id_P0001_CB0001" TYPE="Photograph" HEIGHT="512" WIDTH="512" VPOS="48" HPOS="32" TAGREFS="photograph_001">
-          <GraphicalElement ID="id_P0001_GE0001" HEIGHT="512" WIDTH="512" VPOS="48" HPOS="32"/>
-        </ComposedBlock>
+        ...
         <TextBlock ID="block_caption_001" HEIGHT="40" WIDTH="512" VPOS="565" HPOS="32">
           <TextLine ID="line_001" BASELINE="32,589 440,589" VPOS="568" HPOS="32" HEIGHT="28" WIDTH="408">
             <String CONTENT="Eileen" HEIGHT="28" WIDTH="110" VPOS="568" HPOS="32" TAGREFS="person_001"/>
@@ -425,6 +364,7 @@ This complete ALTO 4.4 example uses the page shown above, with an illustrative P
         <ComposedBlock ID="id_P0001_CB0002" TYPE="Face" HEIGHT="115" WIDTH="99" VPOS="117" HPOS="206" TAGREFS="person_001 face_001">
           <GraphicalElement ID="id_P0001_GE0002" HEIGHT="115" WIDTH="99" VPOS="117" HPOS="206"/>
         </ComposedBlock>
+        ...
       </PrintSpace>
     </Page>
   </Layout>
@@ -438,40 +378,9 @@ This PAGE 2019 example represents the same page. The face's `ImageRegion` stores
 ```xml
 <?xml version='1.0' encoding='utf-8'?>
 <PcGts xmlns="http://schema.primaresearch.org/PAGE/gts/pagecontent/2019-07-15" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://schema.primaresearch.org/PAGE/gts/pagecontent/2019-07-15/pagecontent.xsd">
-  <Metadata>
-    <Creator>Pero OCR</Creator>
-    <Created>2026-12-10T10:04:37.307168+00:00</Created>
-    <LastChange>2026-12-10T10:04:37.307168+00:00</LastChange>
-    <MetadataItem type="processingStep" name="Layout and text recognition" value="Pero OCR" date="2026-12-10T10:04:37.307168+00:00"/>
-    <MetadataItem type="processingStep" name="Non-textual elements detection and analysis" value="AnnoPage v0.0.1" date="2026-12-10T10:04:37.307192+00:00"/>
-    <MetadataItem type="processingStep" name="Face detection and analysis and named entity recognition" value="PeopleGator v0.0.1" date="2026-12-10T10:04:37.307200+00:00"/>
-  </Metadata>
+  ...
   <Page imageFilename="P0001" imageWidth="576" imageHeight="620">
-    <ImageRegion id="photograph_001"
-      custom='{
-        "category": "Photograph",
-        "detection_confidence": 0.99,
-        "metadata": {
-          "tag_id": "photograph_001",
-          "mods_id": "MODS_PICT_0001",
-          "mods_uuid": "cbcfae15-05ae-415f-a340-28e1e71e2a5b",
-          "record_identifier": "94f33a4e-dc23-404b-b573-e2141454b513",
-          "used_ai_models": {},
-          "creation_date_time": "2026-10-19T12:00:00+00:00",
-          "confidence": 0.99,
-          "description": null,
-          "caption": null,
-          "topics": null,
-          "color": null,
-          "title": null,
-          "tag_description": null,
-          "continuing_line": null,
-          "caption_lines_metadata": null,
-          "reference_lines_metadata": null
-        }
-      }'>
-      <Coords points="32,48 32,560 544,560 544,48 32,48"/>
-    </ImageRegion>
+    ...
     <TextRegion id="caption_001">
       <Coords points="32,565 32,605 544,605 544,565 32,565"/>
       <TextLine id="line_001" index="0"
