@@ -278,7 +278,7 @@ Photograph from NASA's public-domain collection, distributed as [scikit-image's 
 
 #### ALTO XML
 
-This complete ALTO 4.4 example uses the page shown above, with an illustrative PeopleGatorApp identity. The face block references both its face `LayoutTag` and the person's `NamedEntityTag`. The two OCR `String` elements covered by the mention also reference that person tag. The face MODS record links to the photograph and the person MODS record, which contains the canonical name and app UUID.
+This ALTO 4.4 example uses the page shown above, with an illustrative PeopleGatorApp identity. The face block references both its face `LayoutTag` and the person's `NamedEntityTag`. The two OCR `String` elements covered by the mention also reference that person tag. The face MODS record links to the photograph and the person MODS record, which contains the canonical name and app UUID.
 
 ```xml
 <alto xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.loc.gov/standards/alto/ns-v4#">
