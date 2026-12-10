@@ -163,7 +163,7 @@ Reads face regions and page pixels and appends a normalized vector record to eac
 
 #### Text entity detection — `TEXT_ENTITY_DETECTION`
 
-Reads OCR in page order and sends source-mapped chunks to the LLM. It records exact OCR names and spans with proposed canonical names and person attributes. Use [the text entity detection prompt](resources/prompts/text_entity_detection.json) and the shared settings. `CHUNKING_METHOD` defaults to `LINES` (alias `LINE_AWARE`), `CHUNKING_MAX_CHARS` to `4096`, `CHUNKING_OVERLAP_CHARS` to `0` and `MENTION_MATCH_SCORE_CUTOFF` to `80` on a 0–100 scale. Use `sequential` or `document_parallel`. See [detected text mentions](#detected-text-mentions) for the standalone report.
+Reads OCR in page order and sends source-mapped chunks to the LLM. It records exact OCR names and spans with proposed canonical names and person attributes. Use [the text entity detection prompt](resources/prompts/text_entity_detection.json) and the shared settings. `CHUNKING_METHOD` defaults to `LINES` (alias `LINE_AWARE`), `CHUNKING_MAX_CHARS` to `4096`, `CHUNKING_OVERLAP_CHARS` to `0` and `MENTION_MATCH_SCORE_CUTOFF` to `80` on a 0–100 scale. Use `sequential` or `document_parallel`.
 
 #### Text entity clustering — `TEXT_ENTITY_CLUSTERING`
 
@@ -317,31 +317,6 @@ The following is a face embedding record with a short illustrative vector. The w
     "datetime": "2026-10-19T12:00:00+00:00", "model": "example-model",
     "decimal_places": null, "precision": "torch.float32"
   }
-}
-```
-
-#### Detected text mentions
-
-The text detection utility takes an INI containing one `TEXT_ENTITY_DETECTION` section and a single ALTO or PAGE directory. With `--output-path` it writes a page-grouped JSON snapshot. Without that option it prints the mentions and source locations.
-
-```bash
-python -m user_scripts.detect_text_entities --config detection.ini \
-  --input-xml-path input/page --output-path output/mentions.json
-```
-
-In this example, the original line is `Od Karla Čapka.`. Character offsets 3 through 13 cover `Karla Čapka`, with the end offset 14 excluded. The proposed name is reported separately from the OCR name.
-
-```json
-{
-  "document_id": "issue-42",
-  "pages": [{
-    "page_id": "P0001",
-    "mentions": [{
-      "name": "Karla Čapka", "proposed_name": "Karel Čapek",
-      "description": "Writer", "context": "Od Karla Čapka.",
-      "source_spans": [{"line_id": "line_001", "start": 3, "end": 14}]
-    }]
-  }]
 }
 ```
 
