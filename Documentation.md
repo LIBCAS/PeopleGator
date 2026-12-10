@@ -503,25 +503,20 @@ The local tool reads its software version from installed distribution metadata. 
 
 ### 2. Data model
 
-A document owns ordered page layouts and text clusters. A page owns source regions and their OCR lines, plus face regions and text mentions. This relationship diagram shows where annotations retain references to their source data.
+A document owns ordered page layouts and text clusters. A page owns source regions and their OCR lines, plus face regions and text mentions. The diagram shows how document, page, occurrence and identity objects relate to one another.
 
 ```mermaid
 flowchart TD
     D["PeopleGatorDocument"] --> P["PeopleGatorPageLayout"]
     D --> C["PeopleGatorTextEntityCluster"]
-    P --> R["Source region"]
     P --> F["PeopleGatorFaceRegionLayout"]
     P --> M["PeopleGatorTextEntityMention"]
-    F -->|source_region| R
     F --> H["PeopleGatorFaceMetadata"]
     H --> W["PeopleGatorPageIdentity"]
-    R -->|text region lines| L["Original OCR line"]
-    M -->|source spans| L
-    M -->|optional page identity| W
-    C -->|original members| M
-    C -->|consolidated person| I["PeopleGatorIdentity"]
-    W -->|person| I
-    I -.->|optional person UUID| A["PeopleGatorApp person"]
+    M --> W
+    C --> M
+    C --> I["PeopleGatorIdentity"]
+    W --> I
 ```
 
 A face stores a polygon, detection confidence, original source region, facial landmarks and provenance. Optional embedding records belong to the face region. A mention stores the verbatim OCR name and context and one ordered span for each participating line. A span is a reference to the original `TextLine` and two half-open offsets into its transcription. The cluster holds the original mentions and a consolidated person identity.
