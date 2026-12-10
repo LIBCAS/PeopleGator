@@ -544,25 +544,23 @@ The parser refreshes each distinct linked text person once when app access is co
 
 #### Face localization and embedding
 
-The YOLO stage batches the nonempty bounding-box crops of the selected regions on each page. It adds the crop origin to the resulting box and five keypoint coordinates, attaches the detected face to the original region and initializes an unnamed person identity.
+YOLO processes batches of region crops and converts each detected box and its five landmarks to page coordinates. Each face retains a reference to its source region.
 
-The embedding stage aligns faces to the five-point ArcFace reference. The default DCGM path derives scale from landmark distances and rotation by singular value decomposition. It applies the inverse affine transform to the crop and resizes it with antialiased bilinear interpolation. The OpenCV path estimates a partial affine transform and warps directly to the target size. For an unusable landmark alignment, the engine resizes the bounding-box crop with bicubic interpolation. Inference uses RGB values scaled to `[-1, 1]`, the configured device and dtype and an evaluation-mode timm model. The output is L2-normalized in float32 and optionally rounded before storage. The default ArcFace points, in output pixels, are `[[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]]`.
+The embedding engine aligns face crops to the five-point ArcFace reference using the DCGM or OpenCV method. It uses a resized bounding-box crop when landmark alignment is unavailable. A timm model produces a vector, which the engine L2-normalizes before storing it on the face.
 
 #### OCR extraction and grouping
 
-The line-aware chunker preserves reading order, treats line separators as synthetic characters and keeps a mapping from chunk intervals to the original lines. Chunks obey a character budget and can overlap within a page. The detector resolves each proposed name and context against original text using exact matching, offset-preserving normalization and bounded fuzzy matching, in that order. Normalization handles case, whitespace and line-break hyphenation. An accepted hit stores actual OCR substrings, and its span key consists of original line references and offsets. Existing occurrences take precedence and overlapping chunks resolving to the same span key contribute one occurrence. The engine publishes new mentions after the required chunk requests complete.
+Text detection divides OCR into line-aware chunks and locates model-proposed mentions using exact, normalized or fuzzy matching. It maps accepted spans back to the original OCR lines and deduplicates occurrences by line and offset.
 
-Clustering compares normalized canonical names and OCR aliases using RapidFuzz's `partial_token_sort_ratio`. It aggregates weighted name and alias scores and forms connected candidate groups above or at the configured threshold. The LLM partitions multi-mention groups using OCR context and other evidence. Singletons are represented locally. Existing clusters and linked mentions are protected. New cluster identities hold consolidated fields while member occurrences retain their original data.
+Clustering groups mentions by weighted RapidFuzz similarity of names and aliases. The LLM partitions candidate groups using context. New clusters carry a consolidated identity and retain their original mentions.
 
 #### Face evidence and name application
 
-Caption evidence is derived from the assigned caption and original OCR span references. In the fallback branch, mentions whose original line polygons intersect the context crop form the surrounding collection. Other mentions on the page form the page collection. A prompt mention record contains the exact OCR `name` and `context`, nullable `proposed_name` and `description`, and an optional `cluster` with its consolidated name and descriptions and `provisional: true`. Each original face stays associated with its request in sequential, page-parallel and document-parallel dispatch.
-
-A nonblank normalized name updates the target face. A null or blank proposal leaves the current assignment intact. A changed proposal on a shared identity gives the target face its own snapshot and, when needed, a new page-local wrapper. The snapshot retains existing app and authority IDs.
+Single and batch face assignment prioritize caption-associated mentions, using crop and page evidence when needed. A nonblank normalized name updates the target face. If its identity is shared, the engine isolates the change to that face.
 
 #### Person resolution
 
-Matching processes eligible clusters and independently named faces in stable document order. Explicitly shared person objects resolve as a unit. A named face can join one relevant caption cluster when original caption spans establish the association and the face name matches a cluster name or alias. It searches app people by observed names and descriptions and reads complete records for retrieved candidates. The chosen candidate is determined by the structured decision, rather than a search score. The engine applies confirmed app records to the associated wrappers. The document retains creation receipts used to resolve retries of a matching unit.
+Entity matching groups related occurrences through shared identities or a unique caption association supported by OCR spans and a matching name. It retrieves person candidates from PeopleGatorApp and uses an LLM decision to select a candidate, create a person or leave the identity unresolved. Confirmed records update the linked occurrences.
 
 ### 5. LLM integration
 
