@@ -2,6 +2,7 @@
 
 import importlib
 from importlib.metadata import version
+import itertools
 import os
 from pathlib import Path
 import subprocess
@@ -52,7 +53,9 @@ if mode == 'client':
 @pytest.mark.parametrize(("name", "options"), [
     ("peoplegator", ["--config", "--input-alto-path", "--input-xml-path", "--device",
                      "--console-logging-level", "--file-logging-level", "--log-file-path"]),
-    ("peoplegator_client", ["--api-url", "--alto-xmls", "--page-xmls"]),
+    ("peoplegator_client", ["--api-url", "--alto-xmls", "--page-xmls", "--output-alto",
+                           "--output-page", "--output-renders", "--output-face-prompts",
+                           "--output-embeddings", "--output-embeddings-jsonlines"]),
     ("peoplegator_worker", ["--api-url", "--engines-dir", "--device", "--gpu-id", "--logging-level"]),
 ])
 def test_installed_cli_help(name, options, tmp_path, runtime_mode):
@@ -129,8 +132,24 @@ raise SystemExit(exit_status)
         assert "No available engines." not in result.stderr
 
 
+@pytest.mark.parametrize("outputs", list(itertools.product([False, True], repeat=6)))
+def test_client_engine_settings(runtime_mode, outputs):
+    if runtime_mode == "tool":
+        pytest.skip("DocAPI is outside the tool installation mode")
+    from people_gator.api.client import build_engine_settings
+
+    keys = ("alto", "page", "renders", "face_prompts", "embeddings", "embeddings_jsonlines")
+    arguments = {f"output_{key}": enabled for key, enabled in zip(keys, outputs)}
+    assert build_engine_settings(**arguments) == {
+        "outputs": {key: True for key, enabled in zip(keys, outputs) if enabled}
+    }
+    assert build_engine_settings() == {"outputs": {}}
+
+
 @pytest.mark.parametrize("exit_status", [0, 1])
-def test_client_pipeline_exit_status(monkeypatch, runtime_mode, exit_status):
+@pytest.mark.parametrize("selected", [(), ("alto", "page", "renders", "face_prompts",
+                                          "embeddings", "embeddings_jsonlines")])
+def test_client_pipeline_exit_status(monkeypatch, runtime_mode, exit_status, selected):
     if runtime_mode == "tool":
         pytest.skip("DocAPI is outside the tool installation mode")
     from doc_api.api.schemas.base_objects import Job
@@ -140,6 +159,7 @@ def test_client_pipeline_exit_status(monkeypatch, runtime_mode, exit_status):
         "peoplegator_client", "--api-url", "https://example.invalid", "--api-key", "test",
         "--images", "input", "--page-xmls", "page", "--metadata", "meta.json",
         "--engine-name", "engine", "--output", "output",
+        *(f"--output-{key.replace('_', '-')}" for key in selected),
     ])
     pipeline = Mock(return_value=Job.model_construct() if exit_status == 0 else None)
     monkeypatch.setattr(client.PeopleGatorClient, "run_job_pipeline", pipeline)
@@ -147,7 +167,8 @@ def test_client_pipeline_exit_status(monkeypatch, runtime_mode, exit_status):
 
     assert client.main() == exit_status
     pipeline.assert_called_once_with(images_dir="input", result_dir="output", alto_dir=None,
-                                     page_xml_dir="page", meta_file="meta.json", engine_name="engine")
+                                     page_xml_dir="page", meta_file="meta.json", engine_name="engine",
+                                     engine_settings={"outputs": dict.fromkeys(selected, True)})
 
 
 def test_installed_client_invalid_arguments(tmp_path, runtime_mode):

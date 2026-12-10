@@ -592,8 +592,15 @@ Output arguments come from `job.engine_settings["outputs"]`:
 | `outputs.alto` | `--output-alto-path` | `result_dir/alto` |
 | `outputs.page` | `--output-xml-path` | `result_dir/page` |
 | `outputs.renders` | `--output-render-path` | `result_dir/renders` |
+| `outputs.face_prompts` | `--output-face-prompts-path` | `result_dir/face_prompts` |
+| `outputs.embeddings` | `--output-embeddings-path` | `result_dir/embeddings` |
+| `outputs.embeddings_jsonlines` | `--embeddings-jsonlines` | Applies to the selected embedding destination |
 
-For example, `{"outputs": {"alto": true, "page": true, "renders": false}}` requests both XML formats from either supported input format. Disabled or unspecified outputs add no command-line paths; missing or empty engine settings add none. The original configuration is passed through unchanged, so any `[PARSE_FOLDER]` paths in it retain the local CLI behavior described above. Engine configurations intended to select outputs solely through job settings should leave output paths unset in `[PARSE_FOLDER]`.
+For example, `{"outputs": {"alto": true, "page": true}}` requests both XML formats from either supported input format. The client lists only enabled keys and submits `{"outputs": {}}` when none are selected. Disabled or unspecified outputs add no command-line paths.
+
+The worker reuses the local [face diagnostic](OUTPUT_FORMATS.md#face-llm-diagnostics) and [embedding](OUTPUT_FORMATS.md#face-embeddings) file formats. It forwards the JSON Lines modifier independently. The modifier alone selects a format and adds no embedding destination.
+
+The original configuration retains the local CLI's path precedence and mutual exclusion rules. To select outputs solely through job settings, leave the local output destinations unset in `[PARSE_FOLDER]`, including `OUTPUT_EMBEDDINGS_FILE`.
 
 The worker CLI defaults to `peoplegator_worker_data` for `--base-dir`. It uses
 `jobs/` and `engines/` under that directory unless `--jobs-dir` or

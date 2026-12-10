@@ -218,7 +218,7 @@ Use a management key to create keys with roles `user` and `worker` at `POST /v1/
 {"name": "faces", "version": "1", "description": "YOLO face detection", "active": true, "public": true}
 ```
 
-Put the INI at the ZIP root as `config.ini` with any relative resources at their configured paths. Models may also be installed at absolute paths on the worker. Upload the ZIP with `PUT /v1/admin/engines/faces/1/files`. Job-level `engine_settings.outputs` selects `alto`, `page` and `renders` directories in the result archive. The engine registration supplies the configuration and files used by the worker.
+Put the INI at the ZIP root as `config.ini` with any relative resources at their configured paths. Models may also be installed at absolute paths on the worker. Upload the ZIP with `PUT /v1/admin/engines/faces/1/files`. The engine registration supplies the configuration and files used by the worker. Leave the local output destinations in `[PARSE_FOLDER]` unset, including `OUTPUT_EMBEDDINGS_FILE`, to select outputs through [job settings](docs/PROCESSING.md#docapi-worker).
 
 #### Worker
 
@@ -240,10 +240,21 @@ Install `.[client]`. Use a user key to list available engine names or submit inp
 peoplegator_client --api-url "$DOCAPI_URL" --api-key "$DOCAPI_USER_KEY" --list-engines
 peoplegator_client --api-url "$DOCAPI_URL" --api-key "$DOCAPI_USER_KEY" \
   --engine-name faces --images input/images --alto-xmls input/alto \
-  --metadata input/metadata.json --output output/job
+  --metadata input/metadata.json --output-alto --output-renders --output output/job
 ```
 
-Use `--page-xmls` for PAGE input. For explicit job output selection, use the Python client with `engine_settings`. This example requests enriched ALTO and annotated JPEGs.
+Use `--page-xmls` for PAGE input. The output flags can be combined with either input format.
+
+| Client flag | Contents of the result archive |
+| --- | --- |
+| `--output-alto` | Enriched ALTO XML in `alto/` |
+| `--output-page` | Enriched PAGE XML in `page/` |
+| `--output-renders` | Annotated page images in `renders/` |
+| `--output-face-prompts` | Per-face prompt and response diagnostics in `face_prompts/` |
+| `--output-embeddings` | Per-page face embeddings in `embeddings/`, as JSON arrays by default |
+| `--output-embeddings-jsonlines` | Write embeddings selected with `--output-embeddings` as JSON Lines |
+
+Omitting the output flags requests no result files. The Python client can request the same outputs with `engine_settings`. This example requests enriched ALTO and annotated JPEGs.
 
 ```python
 import os

@@ -1,8 +1,12 @@
 """Verify standalone face embedding files through the local processing CLI."""
 
+from datetime import datetime, timezone
 import json
+from pathlib import Path
 import sys
 from unittest.mock import Mock
+from uuid import UUID
+from zipfile import ZipFile
 
 import pytest
 
@@ -99,6 +103,101 @@ def test_cli_exports_all_face_embeddings(tmp_path, monkeypatch, document, destin
         assert len(embeddings) == len(records)
         assert all(record is original for record, original in zip(embeddings, records))
         assert [record.model_dump() for record in embeddings] == values
+
+
+@pytest.mark.parametrize("jsonlines", [False, True])
+def test_distributed_face_results_archive(tmp_path, monkeypatch, runtime_mode, document, jsonlines):
+    if runtime_mode != "full":
+        pytest.skip("Distributed processing requires the full installation")
+    from doc_api.adapter import Adapter, AdapterResponse
+    from doc_api.api.schemas.base_objects import Image, Job, JobDefinition
+    from doc_api.connector import Connector
+    from doc_worker.doc_worker_wrapper import WorkerResponseStatus
+    from people_gator.api import client, worker
+    from people_gator.user_scripts import parse_folder
+
+    api_url = "https://example.invalid"
+    images = tmp_path / "images"
+    images.mkdir()
+    (images / "page-1.jpg").touch()
+    (tmp_path / "config.ini").write_text("[PARSE_FOLDER]\n", encoding="utf-8")
+    downloaded = tmp_path / "downloaded"
+    diagnostics = [{"engine": "ENTITY_MATCHING", "prompt": "[user]\nČapek", "response": "raw response"}]
+    document.faces[0].face_metadata.prompts.extend(diagnostics)
+    expected_outputs = {"face_prompts": True, "embeddings": True}
+    argv = [
+        "peoplegator_client", "--api-url", api_url, "--api-key", "test",
+        "--images", str(images), "--output", str(downloaded),
+        "--output-face-prompts", "--output-embeddings",
+    ]
+    if jsonlines:
+        argv.append("--output-embeddings-jsonlines")
+        expected_outputs["embeddings_jsonlines"] = True
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(client, "setup_logging", Mock())
+    monkeypatch.setattr(parse_folder, "setup_logging", Mock())
+    monkeypatch.setattr(parse_folder, "load_document", Mock(return_value=document))
+
+    # Run the local CLI at the subprocess boundary with the populated fixture.
+    def run_processing(arguments, **kwargs):
+        assert arguments[0] == "peoplegator"
+        with monkeypatch.context() as processing:
+            processing.setattr(sys, "argv", arguments)
+            return worker.subprocess.CompletedProcess(arguments, parse_folder.main())
+
+    monkeypatch.setattr(worker.subprocess, "run", run_processing)
+    processor = worker.PeopleGatorWorker(api_url, Connector("test"), base_dir=str(tmp_path / "worker"))
+
+    def post_job(adapter, payload, *, set_if_successful):
+        assert set_if_successful
+        assert payload["engine_settings"] == {"outputs": expected_outputs}
+        definition = JobDefinition.model_validate(payload)
+        job = Job.model_construct(
+            **definition.model_dump(exclude={"images"}),
+            id=UUID("12345678-1234-1234-1234-123456789abc"),
+            state="done",
+            created_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            images=[Image.model_construct(name=image.name, order=image.order) for image in definition.images],
+        )
+        processor.current_job = job
+        return AdapterResponse(status=200, data=job)
+
+    def get_completed_job(adapter):
+        job = processor.current_job
+        job_dir = Path(processor.get_job_data_path())
+        job_dir.mkdir()
+        results = job_dir / "results"
+        response = processor.process_job(job, str(images), str(results), engine_dir=str(tmp_path))
+        assert response.status == WorkerResponseStatus.OK
+        assert {path.name for path in results.iterdir()} == {"face_prompts", "embeddings"}
+        assert processor._zip_results(str(results)).status == WorkerResponseStatus.OK
+        return AdapterResponse(status=200, data=job)
+
+    def get_result(adapter):
+        archive = Path(processor.get_job_data_path()) / "result.zip"
+        with ZipFile(archive) as result_zip:
+            assert result_zip.namelist()
+        return AdapterResponse(status=200, data=archive.read_bytes())
+
+    monkeypatch.setattr(Adapter, "post_job", post_job)
+    monkeypatch.setattr(Adapter, "put_image", Mock(return_value=AdapterResponse(status=204, no_data_response=True)))
+    monkeypatch.setattr(Adapter, "get_job", get_completed_job)
+    monkeypatch.setattr(Adapter, "get_result", get_result)
+    assert client.main() == 0
+
+    assert {path.name for path in downloaded.iterdir()} == {"face_prompts", "embeddings"}
+    prompt_files = list((downloaded / "face_prompts").iterdir())
+    assert len(prompt_files) == len(document.faces)
+    prompt_path = downloaded / "face_prompts" / "page-1_face-1.json"
+    assert json.loads(prompt_path.read_text(encoding="utf-8")) == diagnostics
+    suffix = "jsonl" if jsonlines else "json"
+    assert {path.name for path in (downloaded / "embeddings").iterdir()} == {
+        f"{page.id}.{suffix}" for page in document.page_layouts
+    }
+    for page in document.page_layouts:
+        raw = (downloaded / "embeddings" / f"{page.id}.{suffix}").read_text(encoding="utf-8")
+        records = [json.loads(line) for line in raw.splitlines()] if jsonlines else json.loads(raw)
+        assert records == [record.model_dump() for face in page.faces for record in face.embeddings]
 
 
 @pytest.mark.parametrize('destination', ['path', 'file'])

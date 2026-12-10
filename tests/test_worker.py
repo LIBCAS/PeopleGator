@@ -59,11 +59,16 @@ def invoke(worker_module, monkeypatch, tmp_path):
             run_process.assert_not_called()
             return response
         run_process.assert_called_once()
-        args = run_process.call_args.args[0]
-        assert args[0] == "peoplegator"
+        command, *args = run_process.call_args.args[0]
+        assert command == "peoplegator"
         assert all(isinstance(value, str) and value for value in args)
-        options = dict(zip(args[1::2], args[2::2]))
-        assert len(options) * 2 + 1 == len(args)
+        jsonlines = "--embeddings-jsonlines" in args
+        if jsonlines:
+            args.remove("--embeddings-jsonlines")
+        options = dict(zip(args[::2], args[1::2]))
+        assert len(options) * 2 == len(args)
+        if jsonlines:
+            options["--embeddings-jsonlines"] = True
         assert options["--config"] == str(tmp_path / "engine" / "config.ini")
         assert options["--input-image-path"] == "input images"
         assert config_path.read_text() == config
@@ -73,6 +78,7 @@ def invoke(worker_module, monkeypatch, tmp_path):
             "--input-metadata-path", "--output-alto-path", "--output-xml-path",
             "--output-render-path", "--device", "--gpu-id", "--console-logging-level",
             "--file-logging-level", "--log-file-path",
+            "--output-face-prompts-path", "--output-embeddings-path", "--embeddings-jsonlines",
         }
         return options
 
@@ -81,16 +87,21 @@ def invoke(worker_module, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("input_format", ["alto", "page"])
-@pytest.mark.parametrize("outputs", list(itertools.product([False, True], repeat=3)))
+@pytest.mark.parametrize("outputs", list(itertools.product([False, True], repeat=6)))
 def test_input_and_output_combinations(invoke, tmp_path, input_format, outputs):
-    settings = dict(zip(("alto", "page", "renders"), outputs))
+    settings = dict(zip(("alto", "page", "renders", "face_prompts", "embeddings", "embeddings_jsonlines"), outputs))
     options = invoke({"outputs": settings}, alto=input_format == "alto", page=input_format == "page")
     assert options.get("--input-alto-path") == ("input alto" if input_format == "alto" else None)
     assert options.get("--input-xml-path") == ("input page" if input_format == "page" else None)
-    for enabled, option, directory in zip(outputs,
-            ("--output-alto-path", "--output-xml-path", "--output-render-path"),
-            ("alto", "page", "renders")):
-        assert options.get(option) == (str(tmp_path / "results" / directory) if enabled else None)
+    for key, option in (
+        ("alto", "--output-alto-path"),
+        ("page", "--output-xml-path"),
+        ("renders", "--output-render-path"),
+        ("face_prompts", "--output-face-prompts-path"),
+        ("embeddings", "--output-embeddings-path"),
+    ):
+        assert options.get(option) == (str(tmp_path / "results" / key) if settings[key] else None)
+    assert ("--embeddings-jsonlines" in options) == settings["embeddings_jsonlines"]
 
 
 @pytest.mark.parametrize("settings", [None, {}, {"outputs": {}}, {"outputs": {"crops": True}},
@@ -99,7 +110,8 @@ def test_missing_and_partial_output_settings(invoke, settings):
     options = invoke(settings)
     outputs = (settings or {}).get("outputs", {})
     for key, option in (("alto", "--output-alto-path"), ("page", "--output-xml-path"),
-                        ("renders", "--output-render-path")):
+                        ("renders", "--output-render-path"), ("face_prompts", "--output-face-prompts-path"),
+                        ("embeddings", "--output-embeddings-path"), ("embeddings_jsonlines", "--embeddings-jsonlines")):
         assert (option in options) == bool(outputs.get(key))
 
 
