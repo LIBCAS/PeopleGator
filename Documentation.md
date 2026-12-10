@@ -564,57 +564,79 @@ Entity matching groups related occurrences through shared identities or a unique
 
 ### 5. LLM integration
 
-`LLMBasedEngine` reads each configured UTF-8 prompt as a JSON object with at least one usable string role. Jinja renders the system and user templates with engine-owned evidence. Text and any image inputs form the Responses API messages. The request includes the model, reasoning effort and output-token allowance and uses a strict JSON schema generated from the engine's Pydantic response class. The base engine can load an optional `JSON_SCHEMA_PATH` relative to the INI. A supplied response class takes precedence, as it does for the five registered LLM engines.
+Jinja renders the configured JSON prompt's system and user roles. PeopleGator sends the resulting messages and any images to the Responses API with a strict schema generated from the engine's Pydantic response class. The prompter validates completed responses, retries within the configured attempt limit, and increases the token budget after explicit output-token exhaustion. Parallel results retain request order.
 
-| Engine | Template inputs and images | Structured response |
-| --- | --- | --- |
-| Text detection | `text`, the exact source-mapped chunk including line breaks. | `entities` contains `name`, `type: "being"`, nullable `info` and structured person fields, and `mentions` with verbatim `name` and contiguous `context`. |
-| Text clustering | `entities`, a serialized JSON array of records with request-local one-based `index`, `name`, `aliases`, `description`, `context` and structured person fields. | `clusters` contains `name`, `short_description`, `long_description`, structured person fields and `entity_indices`. The indices partition the requested group. |
-| Single-face assignment | `face_coordinates`, `caption_text`, `context_text`, `caption_entities`, `surrounding_entities`, `page_entities`. Images are the target crop followed by the surrounding image with a box around the target. | Nullable `name_in_text` and `name_normalized`. |
-| Batch face assignment | Same caption and OCR evidence. `faces` replaces `face_coordinates` with descriptors `id`, `coordinates` and `color_name` in horizontal order. One image shows all marked targets. | `faces` entries echo the request ID and coordinate pair and return both nullable name fields. The engine correlates responses by ID and coordinates. |
-| Entity matching | `name` with the source name, `context` with aliases, captions, descriptions and original occurrence details, and `entities` with hydrated app candidates indexed by zero-based `item_id`. | `action` is `select`, `create` or `unresolved`. The schema also supplies `source_is_person`, `item_id`, `name`, `reason`, `short_description`, `description` and the structured person fields. |
+Shared person fields are `first_name`, `middle_names`, `surname`, `birth_date` and `death_date`. Unknown values are null. Dates retain year, month or day precision.
 
-The shared structured person fields are `first_name`, `middle_names`, `surname`, `birth_date` and `death_date`. Dates use the supported precision `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, and unavailable values are null. Matching verifies selected IDs, exact names and person type against the supplied candidates. Hydrated candidate evidence includes `entity_type`, `name`, `aliases`, short and long descriptions and the structured person fields. Creation uses the source name and evidence. The supplied matching prompt returns short and long Czech descriptions from the source and selected candidate facts. Face coordinates in LLM requests are integer percentages in the context image. The single and batch face templates use caption mentions when present and otherwise render the surrounding and remaining-page collections.
+#### Text entity detection
 
-The prompter decodes completed responses and validates the JSON against the response model. Each request can use up to the configured attempt count. An incomplete response with the explicit `max_output_tokens` reason increases the next attempt's token allowance by the configured multiplier, rounded up. Parallel dispatch returns results in request order. Detection stages mentions until the required responses are usable. Clustering retains affected mentions as singletons when a usable partition is absent. Face assignment preserves existing names for requests without an accepted name, and matching can leave individual units unresolved. The original face can retain the rendered roles and raw response for each associated attempt.
+| Direction | Contract |
+| --- | --- |
+| Request | `text`, the exact OCR chunk including line breaks. |
+| Response | `entities` with `name`, `type: "being"`, nullable `info`, person fields, and `mentions` with verbatim `name` and `context`. |
+
+#### Text entity clustering
+
+| Direction | Contract |
+| --- | --- |
+| Request | `entities`, a serialized JSON array of mentions with one-based `index`, names, aliases, descriptions, OCR context and person fields. |
+| Response | `clusters` with a name, short and long descriptions, person fields and `entity_indices`. Each input index belongs to exactly one cluster. |
+
+#### Single-face name assignment
+
+| Direction | Contract |
+| --- | --- |
+| Request | `face_coordinates` as integer percentages, `caption_text`, `context_text`, and the `caption_entities`, `surrounding_entities` and `page_entities` evidence. The target crop precedes the marked context image. |
+| Response | Nullable `name_in_text` and `name_normalized`. |
+
+#### Batch face name assignment
+
+| Direction | Contract |
+| --- | --- |
+| Request | The same caption and OCR evidence as single-face assignment, with `faces` descriptors (`id`, `coordinates`, `color_name`) in horizontal order and one image showing all marked faces. |
+| Response | `faces` entries echo the ID and coordinates for correlation and supply the two nullable name fields. |
+
+#### Entity matching
+
+| Direction | Contract |
+| --- | --- |
+| Request | Source `name` and `context`, plus `entities` with hydrated app candidates indexed by zero-based `item_id`. |
+| Response | `action` (`select`, `create` or `unresolved`), `source_is_person`, `item_id`, `name`, `reason`, `short_description`, `description` and person fields. Selection checks the returned ID, exact name and person type against the supplied candidates. |
+
+[Detailed engine request specifications](docs/PROCESSING.md#current-engines)
 
 ### 6. Data serialization
 
 #### Layout input and XML output
 
-Layout loading retains the resolved order and original OCR line references. The page ID used to locate images is separate from the filename stem used in `page_order`. PAGE reload reconstructs face regions from `ImageRegion` annotations, restores text occurrences from PAGE 2019 line metadata, and rebuilds linked text clusters across pages by app UUID.
+Layout loading retains the resolved page order and references to original OCR lines. The layout page ID identifies the JPEG. The source filename stem identifies the file in `page_order`.
 
-The default ALTO writer uses version 4.4. When enriching original ALTO it keeps OCR, layout IDs and references from the source. It appends a structural `LayoutTag` for each face block and a page-local `NamedEntityTag` for each linked person. The face's MODS record links to the source photograph when available and to the linked person's MODS record. Landmark coordinates are stored as PeopleGator extension elements. A linked mention adds the person tag to all existing `String` elements covered by its source spans. The tag and MODS IDs are allocated with existing source IDs reserved.
+- **ALTO 4.4.** Enrichment preserves existing OCR and IDs. Face blocks and OCR `String` elements linked to the same person reference one `NamedEntityTag`. The face and person MODS records store their link and identifiers. Landmarks use PeopleGator extension elements.
+- **PAGE 2019.** Face regions store landmarks and identity in JSON `custom` metadata. Line `custom` metadata stores `text_entities` with occurrence IDs, OCR names, half-open offsets and page identities. Multipart mentions share an ID and carry their part number and count. Reload restores faces and spans and rebuilds linked clusters by app UUID.
 
-The PAGE writer uses PAGE 2019 by default. A face's JSON `custom` value carries its category, confidence, source-region ID and nested face metadata, including landmarks and page identity. A text occurrence is stored in the `text_entities` array of each participating `TextLine/@custom`. Each fragment contains `mention_id`, `type`, `name`, half-open `start` and `end` offsets, and `page_identity` or null. A multipart occurrence also stores zero-based `part` and `part_count`. Parts share an occurrence ID and repeat the same full OCR name and identity. The reader reassembles ordered spans and a page identity from the fragments.
-
-The XML identifiers address page records. The app UUID identifies the person across pages and formats. ALTO MODS stores the canonical name, given/middle/family parts, dates and authority IDs in its person record. In MODS, the app ID uses identifier type `peoplegator` and the `uuid:` prefix, while Wikidata and NLCR IDs use `wikidata` and `nacr`. PAGE stores name parts, dates and identifiers in the nested person record. Life dates retain their stored precision. [Complete XML examples and field definitions](docs/OUTPUT_FORMATS.md)
+XML IDs address page records. The app UUID identifies a person across pages and formats. [XML field definitions and examples](docs/OUTPUT_FORMATS.md)
 
 #### JSON and checkpoints
 
-The embedding writer emits the full AnnoPage `ObjectEmbedding` record with its software, model, precision and rounding metadata. Output order is page, face and embedding order. The face interaction writer emits an ordered list of `engine`, `prompt` and `response` records for each face, including an empty list for a face with no interactions. These vectors and interaction lists have separate JSON outputs and are retained in native checkpoints. The standalone text detection report groups source spans and names by original page.
+Embedding output contains AnnoPage `ObjectEmbedding` records in page, face and embedding order. Face diagnostics store rendered prompts and raw responses per attempt. The standalone text detection report groups mentions and spans by page.
 
-When checkpointing is enabled, each stage directory includes `document.pkl` and `checkpoint.json`. The Pickle retains document objects, including source references, shared identities, cluster membership, linking receipts and any cached images. It must come from a trusted source and compatible PeopleGator installation. The JSON contains `document_id`, `engine`, zero-based `last_completed` and `next_step`; the latter controls resume. With checkpointing enabled, a controlled terminal text detection failure saves an unfinished stage with `unfinished: true` and `next_step` pointing to detection. Detection reuses accepted saved chunk responses that pass current validation and requests the remaining chunks before publishing mentions. [Stage layout and inspection options](docs/CHECKPOINTS.md)
+A checkpoint pairs `document.pkl` with `checkpoint.json`. The Pickle retains the document, including shared identities and source references. The JSON's zero-based `next_step` selects the engine at resume. Unfinished text detection checkpoints also retain chunks and accepted responses for reuse. Load Pickles only from trusted sources. [Checkpoint format and recovery](docs/CHECKPOINTS.md)
 
 ### 7. External integrations
 
 #### PeopleGatorApp communication
 
-PeopleGator uses `/token/login` and `/token/refresh` for the authenticated app session. App face import looks up the document by its ID and library, then looks up each page by layout ID. It uses the returned source UUID to list faces and reads the linked entity for each face with a recorded entity ID. The layout model reconstructs geometry, landmarks and person snapshots. The parser appends the faces to their corresponding pages.
+PeopleGator authenticates via `/token/login` and `/token/refresh`. Face import looks up the document and its pages, then reads faces and their linked person records.
 
-| Operation | Request and identity contract |
+| Operation | Contract |
 | --- | --- |
-| Search and link a person | `GET /api/v1/search-people` retrieves candidates, and `GET /api/v1/people/{entity_id}` returns complete person data. Matching uses `POST /api/v1/people` to create and `PATCH /api/v1/people/{entity_id}` for changed person fields. |
-| Register document and pages | Export looks up external document and page IDs within a library and creates missing records. The one-based document position becomes the page number on creation. Later requests address the returned page `source_id`. |
-| Export faces | `POST /api/v1/faces` sends the page source ID, face identifier, pixel bounding box, five typed keypoints and export confidence `1`. Linked faces send the app person UUID and `entity_link_state: automatic`. Export checks the recorded person UUID with `GET /api/v1/entities/{entity_id}` and can use PUT at that UUID to create or replace the person record. |
-| Export text mentions | `POST /api/v1/text-mentions` sends the page source ID, exact OCR name and context for each eligible occurrence. A linked occurrence includes the app person UUID and automatic link state. |
-| Upload page artifacts | `PUT /api/v1/pages/{source_id}/image` uploads the JPEG, and `PUT /api/v1/pages/{source_id}/page-layout` sends the app layout payload. |
-| Select embeddings for export | `GET /api/v1/face-models` supplies destination model identifiers and vector dimensions. Face export includes the first eligible nonzero vector per exact registered model identifier and matching dimension. |
+| Person resolution | `GET /api/v1/search-people` retrieves candidates. The `/api/v1/people` endpoints provide person reads, creates and updates. |
+| Document and page export | Look up or create records by library and external IDs. Use the returned page `source_id` for annotation and artifact uploads. |
+| Annotation export | `POST /api/v1/faces` sends face geometry and landmarks, plus any person link and registered embeddings. `POST /api/v1/text-mentions` sends the OCR name, context and any person link. |
+| Page artifacts | PUT uploads the JPEG and layout via the page's `image` and `page-layout` endpoints. |
 
-The app person endpoints retain supported life-date precision. Matching applies confirmed fields and authority data to linked occurrences. The separate `peoplegator_merge_document_entities` command reads already stored entities by page, uses a structured LLM response to group entity positions, then sends the associated UUIDs and consolidated descriptions to `POST /api/v1/entities/{target_entity_id}:merge-batch`.
+The `peoplegator_merge_document_entities` utility groups existing entities page by page and calls the app's batch merge endpoint. [App API and transfer details](docs/PROCESSING.md#database-api)
 
 #### DocAPI communication
 
-The API entry point sets PeopleGator environment defaults and delegates to DocAPI. The client creates a job, uploads the supplied images, selected XML format and metadata, polls job state and retrieves the result ZIP. The CLI returns status `0` for success, `1` for a failed listing or job pipeline and `2` for invalid command-line arguments. The worker wrapper handles leases and prepares the input and engine directories. PeopleGator's worker reads the engine's `config.ini` and passes paths and the device setting to the installed `peoplegator` command.
-
-When a delivered metadata file contains `page_order`, the worker passes it through. Otherwise it adds an array of image filename stems in ascending DocAPI image order to a separate metadata file. DocAPI delivers metadata for jobs with `meta_json_required`. The worker passes ALTO or PAGE XML according to the job input flags and adds the selected `alto`, `page` and `renders` result paths from job settings. A zero subprocess exit status reports success. A nonzero status is recorded as a failed worker result with the command and exit status. DocAPI handles archiving, upload and job state changes.
+DocAPI owns job state, worker leases, input storage and result archives. The client submits inputs and downloads results. PeopleGator's worker runs the installed `peoplegator` command with the registered `config.ini` and translates job output settings into ALTO, PAGE and render paths. It passes through a supplied `page_order` or derives it from DocAPI image order. The subprocess exit status determines the reported outcome. [Worker interface and settings](docs/PROCESSING.md#docapi-worker)
