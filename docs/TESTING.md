@@ -42,9 +42,9 @@ tests for components outside each mode. The client-only mode checks that process
 mode checks that DocAPI is absent. When changing DocAPI or the dependency extras,
 also check each supported installation's OpenCV distribution and exercise `cv2`.
 `pip check` alone cannot detect two distributions that provide the same module.
-See the [installation combinations](USER_MANUAL.md#installation).
+See the [installation combinations](../Documentation.md#availability-and-installation).
 
-`tests/test_packaging.py` checks dependency declarations and entry points, builds an sdist and wheel, and verifies packaged imports and commands without runtime dependencies. `tests/test_runtime.py` exercises installed imports, CLI behavior and synthetic PAGE-to-ALTO/PAGE processing (with DocAPI mocked where appropriate). `tests/test_worker.py` covers DocAPI job options, subprocess forwarding and success/failure propagation; run it with `.[full,test]` and `--runtime-mode=full`. The full suite also exercises a real worker subprocess on synthetic data. See the [technical manual](TECHNICAL_MANUAL.md#testing-and-extension) for the engine extension workflow.
+`tests/test_packaging.py` checks dependency declarations and entry points, builds an sdist and wheel, and verifies packaged imports and commands without runtime dependencies. `tests/test_runtime.py` exercises installed imports, CLI behavior and synthetic PAGE-to-ALTO/PAGE processing (with DocAPI mocked where appropriate). `tests/test_worker.py` covers DocAPI job options, subprocess forwarding and success/failure propagation; run it with `.[full,test]` and `--runtime-mode=full`. The full suite also exercises a real worker subprocess on synthetic data.
 
 Run checks on Python 3.12 to verify the minimum supported version. Windows may require independent verification. Confirm that pytest actually **collected and executed tests**; record exact commands, outcomes and blockers in the PR. If essential validation is blocked, leave the PR in draft rather than claim success.
 

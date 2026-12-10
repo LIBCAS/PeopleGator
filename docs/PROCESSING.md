@@ -1,6 +1,6 @@
 # Processing
 
-For the chapter order, see the [technical manual](TECHNICAL_MANUAL.md).
+See the [document processing overview](../Documentation.md#3-document-processing) in the formal documentation.
 
 PeopleGator runs configured engines over page images and OCR/layout information. `DocumentParser` constructs the engines from the `[ENGINE_*]` sections of an INI file, in section order.
 
@@ -91,7 +91,7 @@ update them to accessible absolute paths. Copying the INI to another directory
 requires copying its resources or changing its paths. The resources are repository
 files, not automatically installed runtime package data: deployments using a wheel
 must provision them separately. Replace endpoint, credential and model placeholders
-locally and supply the face model separately. See the [local processing examples](USER_MANUAL.md#configure-and-run-local-processing) and
+locally and supply the face model separately. See the [local processing examples](../Documentation.md#processing-configuration) and
 [worker deployment](#docapi-worker).
 
 ### Template/data diagnostics
@@ -488,7 +488,7 @@ Set one embedding destination in the INI or on the command line. Each CLI destin
 
 `PROCESSING_CHECKPOINTS = ./processing-checkpoints` is an optional `[PARSE_FOLDER]` setting; the CLI override takes precedence, including an empty string to disable snapshots. Like other document paths, the directory resolves from the working directory. Consult [Processing checkpoints](CHECKPOINTS.md) for the file layout, trusted loading and handling repeated app writes. Engine checkpoints precede final app and file exports.
 
-See the [local processing examples](USER_MANUAL.md#configure-and-run-local-processing) for complete input, configuration and output commands.
+See the [local processing examples](../Documentation.md#processing-configuration) for complete input, configuration and output commands.
 
 ### Document metadata and page order
 
@@ -554,7 +554,7 @@ UUID handling, the API routes and repeated exports.
 
 ## DocAPI worker
 
-See the [API, worker and client setup](USER_MANUAL.md#submit-a-docapi-job) for an end-to-end job example.
+See the [API, worker and client setup](../Documentation.md#4-distributed-document-processing) for an end-to-end job example.
 
 Provision the worker engine's `config.ini` and all referenced prompt files on the
 worker host. Relative prompt paths resolve from that engine configuration's

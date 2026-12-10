@@ -170,8 +170,7 @@ PeopleGator writes and reloads linked and unlinked
 [PAGE XML text mentions](../OUTPUT_FORMATS.md#page-text-mentions), including their
 source spans and any page identity. Detected occurrences can also be sent
 through [app export](../PROCESSING.md#text-mention-export) with or without a resolved app
-identity. ALTO XML text-mention support is tracked in
-[#94](https://github.com/LIBCAS/PeopleGator/issues/94).
+identity. [ALTO output](../OUTPUT_FORMATS.md#alto-xml) connects linked occurrences to person tags on the covered OCR words.
 
 ## Standalone text-detection inspection CLI
 

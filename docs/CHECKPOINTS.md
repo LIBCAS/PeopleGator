@@ -2,7 +2,7 @@
 
 **Only resume or inspect a checkpoint you trust. Loading a Python Pickle can execute code.** Keep the pair and any diagnostic exports in private storage. They can contain page images, OCR, names and raw LLM interactions.
 
-See the [user manual](USER_MANUAL.md#inspect-processing-and-resume) for other diagnostics and the [technical manual](TECHNICAL_MANUAL.md) for the chapter order.
+See the [checkpoint serialization overview](../Documentation.md#json-and-checkpoints) in the formal documentation.
 
 ## Save and resume
 

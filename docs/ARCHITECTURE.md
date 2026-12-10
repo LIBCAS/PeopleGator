@@ -1,6 +1,6 @@
 # Architecture
 
-PeopleGator processes digitized pages and exports enriched document annotations. See the [technical manual](TECHNICAL_MANUAL.md) for the chapter order.
+PeopleGator processes digitized pages and exports enriched document annotations. See the [formal documentation](../Documentation.md#1-system-architecture) for the component overview.
 
 ## Processing API
 

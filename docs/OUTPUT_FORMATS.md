@@ -2,7 +2,7 @@
 
 PeopleGator enriches document layouts with face regions, person identities, facial landmarks, and processing metadata. ALTO XML and PAGE XML are the primary formats. The examples below use one photograph with a detected face associated with Karel Čapek; identifiers and dates are illustrative.
 
-See the [technical manual](TECHNICAL_MANUAL.md) for the chapter order and the [user manual](USER_MANUAL.md#read-the-results) for choosing an output.
+See the [output examples](../Documentation.md#5-example-outputs) and [serialization overview](../Documentation.md#6-data-serialization) in the formal documentation.
 
 ## ALTO XML
 
@@ -414,8 +414,8 @@ For each face with a valid recorded person UUID, export calls the existing
 `GET /api/v1/entities/{entity_id}` lookup, including for faces sharing the
 same UUID. A lookup that returns a record reuses that entity. When the lookup
 returns `None`, export sends `PUT /api/v1/entities/{entity_id}` with
-`entity_type: person`, the recorded name (an empty string when missing), and a
-recorded Wikidata or NLCR authority IDs when available. A successful PUT allows the face to export
+`entity_type: person`, the recorded name (an empty string when missing), and
+recorded Wikidata and NLCR authority IDs when available. A successful PUT allows the face to export
 with its original UUID. An unsuccessful PUT response is logged and the affected
 face is skipped. Export leaves the in-memory identity and input XML untouched.
 
