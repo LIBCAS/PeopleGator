@@ -266,7 +266,14 @@ def main():
     config_path = args.config
 
     config_exists = os.path.isfile(config_path)
-    config = load_config(config_path) if config_exists else configparser.ConfigParser()
+    try:
+        config = load_config(config_path) if config_exists else configparser.ConfigParser()
+    except configparser.Error as exc:
+        raise SystemExit(
+            f"Cannot parse configuration file '{config_path}' "
+            f"({type(exc).__name__})."
+        ) from None
+
     console_level = args.console_logging_level or config.get('PARSE_FOLDER', 'CONSOLE_LOGGING_LEVEL', fallback='WARNING')
     file_level = args.file_logging_level or config.get('PARSE_FOLDER', 'FILE_LOGGING_LEVEL', fallback='DEBUG')
     log_file_path = args.log_file_path

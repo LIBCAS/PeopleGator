@@ -71,7 +71,7 @@ See [Output formats](OUTPUT_FORMATS.md) for ALTO/PAGE examples and the [engine s
 
 ## Logging and inline documentation
 
-`tests/test_documentation.py` checks class/callable docstring coverage and Google-style parameter names using the Python AST. `tests/test_logging.py` covers independent stderr and file thresholds, CLI/INI precedence, file creation and append, initialization failures, third-party filtering, repeated setup, and safe diagnostics. `tests/test_worker.py` checks level forwarding and stream capture. The installed-CLI and worker smoke tests in `tests/test_runtime.py` check stderr and file output using a synthetic document and real subprocesses. These checks run without live services.
+`tests/test_documentation.py` checks class/callable docstring coverage and Google-style parameter names using the Python AST. `tests/test_logging.py` covers independent stderr and file thresholds, CLI/INI precedence, file creation and append, initialization failures, third-party filtering, repeated setup, and safe diagnostics. `tests/test_worker.py` checks fixed logging arguments and verifies that stderr arrives before the child exits, including when the child writes heavily to stdout. The installed-CLI and worker smoke tests in `tests/test_runtime.py` check stderr and file output using a synthetic document and real subprocesses. These checks run without live services.
 
 ```bash
 python -m pytest -q tests/test_documentation.py tests/test_logging.py tests/test_worker.py tests/test_runtime.py

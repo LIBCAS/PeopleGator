@@ -1,12 +1,15 @@
 """Worker command regression checks, without a DocAPI server or GPU."""
 
+from concurrent.futures import ThreadPoolExecutor
 import importlib
 import itertools
 import json
 import logging
 import os
 from pathlib import Path
+import subprocess
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -25,19 +28,22 @@ def invoke(worker_module, monkeypatch, tmp_path):
     monkeypatch.setattr(worker_module.DocWorkerWrapper, "__init__", Mock(return_value=None))
     from doc_worker.doc_worker_wrapper import WorkerResponseStatus
 
-    popen = Mock()
-    popen.return_value.returncode = 0
-    popen.return_value.communicate.return_value = ("", "")
-    monkeypatch.setattr(worker_module.subprocess, "Popen", popen)
+    run_process = Mock()
+    run_process.return_value.returncode = 0
+    monkeypatch.setattr(worker_module.subprocess, "run", run_process)
     engine_dir = tmp_path / "engine"
     engine_dir.mkdir()
     config_path = engine_dir / "config.ini"
     config = "[DB_API]\napi_url = https://example.invalid\nusername = test\npassword = test\n"
+    config += (
+        "[PARSE_FOLDER]\nCONSOLE_LOGGING_LEVEL = CRITICAL\n"
+        "FILE_LOGGING_LEVEL = CRITICAL\nLOG_FILE_PATH = elsewhere.log\n"
+    )
     config_path.write_text(config)
 
     def run(settings=None, alto=False, page=False, metadata=False, device="cpu", gpu_id=None,
             alto_dir="input alto", page_xml_dir="input page", meta_file=None, images=(), expect_success=True):
-        popen.reset_mock()
+        run_process.reset_mock()
         worker = worker_module.PeopleGatorWorker(
             "https://example.invalid", Mock(), device=device, gpu_id=gpu_id,
         )
@@ -50,10 +56,10 @@ def invoke(worker_module, monkeypatch, tmp_path):
         )
         assert response.status == (WorkerResponseStatus.OK if expect_success else WorkerResponseStatus.FAIL)
         if not expect_success:
-            popen.assert_not_called()
+            run_process.assert_not_called()
             return response
-        popen.return_value.communicate.assert_called_once_with()
-        args = popen.call_args.args[0]
+        run_process.assert_called_once()
+        args = run_process.call_args.args[0]
         assert args[0] == "peoplegator"
         assert all(isinstance(value, str) and value for value in args)
         options = dict(zip(args[1::2], args[2::2]))
@@ -66,10 +72,11 @@ def invoke(worker_module, monkeypatch, tmp_path):
             "--config", "--input-image-path", "--input-alto-path", "--input-xml-path",
             "--input-metadata-path", "--output-alto-path", "--output-xml-path",
             "--output-render-path", "--device", "--gpu-id", "--console-logging-level",
+            "--file-logging-level", "--log-file-path",
         }
         return options
 
-    run.popen = popen
+    run.run_process = run_process
     return run
 
 
@@ -173,7 +180,7 @@ def test_missing_optional_xml_path(invoke, input_format, path):
 def test_mutually_exclusive_xml_inputs(invoke):
     with pytest.raises(ValueError, match="ALTO.*PAGE"):
         invoke(alto=True, page=True)
-    invoke.popen.assert_not_called()
+    invoke.run_process.assert_not_called()
 
 
 @pytest.mark.parametrize(("device", "gpu_id"), [("cpu", None), ("gpu", None), ("gpu", 0), ("gpu", 2)])
@@ -183,16 +190,13 @@ def test_device_and_gpu_id(invoke, device, gpu_id):
     assert options.get("--gpu-id") == (str(gpu_id) if gpu_id is not None else None)
 
 
-@pytest.mark.parametrize(("root_level", "worker_level", "expected"), [
-    (logging.INFO, logging.NOTSET, "INFO"),
-    (logging.DEBUG, logging.NOTSET, "DEBUG"),
-    (logging.WARNING, logging.NOTSET, "WARNING"),
-    (logging.INFO, logging.ERROR, "ERROR"),
-])
-def test_effective_logging_level(invoke, worker_module, monkeypatch, root_level, worker_level, expected):
-    monkeypatch.setattr(logging.getLogger(), "level", root_level)
+@pytest.mark.parametrize("worker_level", [logging.DEBUG, logging.INFO, logging.ERROR])
+def test_processing_logging_arguments(invoke, worker_module, monkeypatch, tmp_path, worker_level):
     monkeypatch.setattr(worker_module.logger, "level", worker_level)
-    assert invoke()["--console-logging-level"] == expected
+    options = invoke()
+    assert options["--console-logging-level"] == "INFO"
+    assert options["--file-logging-level"] == "DEBUG"
+    assert options["--log-file-path"] == str(tmp_path / "processing.log")
 
 
 @pytest.mark.parametrize("gpu_id", [None, 0, 3])
@@ -233,16 +237,14 @@ def invoke_completion(worker_module, monkeypatch, tmp_path):
     instance.device = "cpu"
     instance.gpu_id = 0
     process = Mock(returncode=0)
-    process.communicate.return_value = ("", "")
-    popen = Mock(return_value=process)
-    monkeypatch.setattr(worker_module.subprocess, "Popen", popen)
+    run_process = Mock(return_value=process)
+    monkeypatch.setattr(worker_module.subprocess, "run", run_process)
 
     meta_file = tmp_path / "meta.json"
     meta_file.write_text('{"page_order": ["page"]}')
 
-    def run(returncode=0, output=("", ""), job_id="job-29", input_format="alto"):
+    def run(returncode=0, job_id="job-29", input_format="alto"):
         process.returncode = returncode
-        process.communicate.return_value = output
         job = SimpleNamespace(id=job_id, alto_required=input_format == "alto",
                               page_required=input_format == "page",
                               meta_json_required=True,
@@ -252,45 +254,102 @@ def invoke_completion(worker_module, monkeypatch, tmp_path):
                                     meta_file=str(meta_file), engine_dir="engine")
 
     run.meta_file = str(meta_file)
-    run.process = process
-    run.popen = popen
+    run.run_process = run_process
     return run
 
 
-@pytest.mark.parametrize("output", [("", ""), ("processing complete", "diagnostic")])
-def test_success_response(invoke_completion, output, caplog, worker_module):
+def test_success_response(invoke_completion, caplog, worker_module):
     with caplog.at_level(logging.DEBUG, logger=worker_module.__name__):
-        response = invoke_completion(output=output)
+        response = invoke_completion()
     assert response == worker_module.WorkerResponse.ok()
     assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
-    invoke_completion.process.communicate.assert_called_once_with()
 
 
 @pytest.mark.parametrize("returncode", [1, 2, -15])
-@pytest.mark.parametrize("output", [("processing started", "invalid configuration"), ("", "")])
 @pytest.mark.parametrize("job_id", ["job-29", None])
-def test_failure_response_and_diagnostics(invoke_completion, worker_module, caplog, returncode, output, job_id):
+def test_failure_response_and_diagnostics(invoke_completion, worker_module, caplog, returncode, job_id):
     with caplog.at_level(logging.ERROR, logger=worker_module.__name__):
-        response = invoke_completion(returncode, output, job_id)
+        response = invoke_completion(returncode, job_id)
     job_label = job_id or "unknown"
     message = f"peoplegator processing for job {job_label} failed with return code {returncode}"
     assert response == worker_module.WorkerResponse.fail(final_log=message, final_log_user=message)
     messages = [record.getMessage() for record in caplog.records
                 if record.name == worker_module.__name__ and record.levelno == logging.ERROR]
     assert response.final_log_user in messages
-    assert f"Job {job_label} subprocess output: stdout={len(output[0])} chars, stderr={len(output[1])} chars" in messages
-    invoke_completion.process.communicate.assert_called_once_with()
 
 
-def test_failure_message_omits_output_and_credentials(invoke_completion, worker_module, monkeypatch, caplog):
-    monkeypatch.setenv("DOCAPI_KEY", "worker-secret")
-    output = ("password=child-secret", "sensitive diagnostic")
-    with caplog.at_level(logging.ERROR, logger=worker_module.__name__):
-        response = invoke_completion(2, output)
-    for value in ("worker-secret", "child-secret", "sensitive diagnostic"):
-        assert value not in caplog.text
-    for value in ("worker-secret", "child-secret", "sensitive diagnostic", "--config"):
-        assert value not in response.final_log + response.final_log_user
+@pytest.mark.parametrize("returncode", [0, 2])
+def test_processing_console_is_live(worker_module, monkeypatch, tmp_path, capfd, returncode):
+    release = tmp_path / "finish"
+    original_run = subprocess.run
+    script = """
+import logging
+from pathlib import Path
+import sys
+import time
+
+from people_gator.user_scripts.parse_folder import parse_arguments, setup_logging
+
+release, returncode = Path(sys.argv.pop(1)), int(sys.argv.pop(1))
+args = parse_arguments()
+setup_logging(args.console_logging_level, args.file_logging_level, args.log_file_path)
+logger = logging.getLogger("people_gator.test")
+logger.debug("processing debug record")
+logger.info("processing info record")
+sys.stdout.write("private stdout " * 100_000)
+sys.stdout.flush()
+logger.warning("processing warning record")
+logger.error("processing error record")
+deadline = time.monotonic() + 15
+while not release.exists() and time.monotonic() < deadline:
+    time.sleep(0.01)
+sys.exit(returncode if release.exists() else 99)
+"""
+
+    def run_child(command, **kwargs):
+        return original_run(
+            [sys.executable, "-c", script, str(release), str(returncode), *command[1:]],
+            timeout=30, **kwargs,
+        )
+
+    worker = object.__new__(worker_module.PeopleGatorWorker)
+    worker.device = "cpu"
+    worker.gpu_id = None
+    job = SimpleNamespace(id="job-29", alto_required=False, page_required=False,
+                          engine_settings={}, images=[])
+    monkeypatch.setattr(subprocess, "run", run_child)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        completed = executor.submit(
+            worker.process_job, job, "images", str(tmp_path / "result"), engine_dir="engine",
+        )
+        console = ""
+        deadline = time.monotonic() + 25
+        try:
+            while "processing error record" not in console and time.monotonic() < deadline:
+                captured = capfd.readouterr()
+                assert captured.out == ""
+                console += captured.err
+                if completed.done():
+                    break
+                time.sleep(0.01)
+            for record in ("info", "warning", "error"):
+                assert console.count(f"processing {record} record") == 1
+            assert "processing debug record" not in console
+            assert "private stdout" not in console
+            assert not completed.done()
+        finally:
+            release.touch()
+        response = completed.result()
+
+    assert "processing error record" not in capfd.readouterr().err
+    log = (tmp_path / "processing.log").read_text(encoding="utf-8")
+    for level in ("debug", "info", "warning", "error"):
+        assert log.count(f"processing {level} record") == 1
+    if returncode:
+        message = "peoplegator processing for job job-29 failed with return code 2"
+        assert response.final_log == response.final_log_user == message
+    else:
+        assert response.final_log is response.final_log_user is None
 
 
 @pytest.mark.parametrize("input_format", ["alto", "page"])
@@ -301,14 +360,14 @@ def test_command_unchanged(invoke_completion, worker_module, monkeypatch, caplog
         invoke_completion(returncode=returncode, input_format=input_format)
     option = "--input-alto-path" if input_format == "alto" else "--input-xml-path"
     path = "input alto" if input_format == "alto" else "input page"
-    invoke_completion.popen.assert_called_once_with(
+    invoke_completion.run_process.assert_called_once_with(
         ["peoplegator", "--config", os.path.join("engine", "config.ini"),
          "--input-image-path", "input images",
-         "--console-logging-level", "INFO", "--device", "cpu", "--gpu-id", "0",
+         "--console-logging-level", "INFO", "--file-logging-level", "DEBUG",
+         "--log-file-path", "processing.log", "--device", "cpu", "--gpu-id", "0",
          option, path, "--input-metadata-path", invoke_completion.meta_file,
          "--output-alto-path", os.path.join("results", "alto"),
          "--output-xml-path", os.path.join("results", "page"),
          "--output-render-path", os.path.join("results", "renders")],
-        stdout=worker_module.subprocess.PIPE, stderr=worker_module.subprocess.PIPE,
-        env=os.environ.copy(), text=True,
+        stdout=subprocess.DEVNULL, env=os.environ.copy(),
     )

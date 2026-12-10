@@ -221,7 +221,9 @@ class PeopleGatorWorker(DocWorkerWrapper):
             "peoplegator",
             "--config", config_path,
             "--input-image-path", images_dir,
-            "--console-logging-level", logging.getLevelName(logger.getEffectiveLevel()),
+            "--console-logging-level", "INFO",
+            "--file-logging-level", "DEBUG",
+            "--log-file-path", str(Path(result_dir).parent / "processing.log"),
             "--device", self.device
         ]
 
@@ -245,29 +247,21 @@ class PeopleGatorWorker(DocWorkerWrapper):
         if outputs_settings.get("renders", False):
             process_params += ["--output-render-path", os.path.join(result_dir, "renders")]
 
-        process = subprocess.Popen(
+        # Inherit stderr so processing diagnostics reach the console in real time.
+        process = subprocess.run(
             process_params,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
             env=process_env,
-            text=True
         )
 
-        stdout, stderr = process.communicate()
-        # Child output can contain document text, credentials or service payloads.
-        # Report its presence without forwarding arbitrary subprocess text.
         if process.returncode != 0:
             message = (
                 f"peoplegator processing for job {job_id} failed "
                 f"with return code {process.returncode}"
             )
             logger.error("%s", message)
-            logger.error("Job %s subprocess output: stdout=%d chars, stderr=%d chars",
-                         job_id, len(stdout or ""), len(stderr or ""))
             return WorkerResponse.fail(final_log=message, final_log_user=message)
 
-        logger.debug("Job %s subprocess output: stdout=%d chars, stderr=%d chars",
-                     job_id, len(stdout or ""), len(stderr or ""))
         logger.info("Job %s subprocess completed with exit status %s", job_id, process.returncode)
 
         return WorkerResponse.ok()

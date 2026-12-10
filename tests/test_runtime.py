@@ -65,6 +65,28 @@ def test_installed_cli_help(name, options, tmp_path, runtime_mode):
         assert option in output
 
 
+def test_installed_processing_cli_hides_malformed_config_contents(tmp_path, runtime_mode):
+    if runtime_mode == "client":
+        pytest.skip("Processing is outside the client installation mode")
+    config = tmp_path / "config.ini"
+    secret = "private-test-password"
+    malformed_line = f"password {secret}"
+    config.write_text(f"[DB_API]\n{malformed_line}\n", encoding="utf-8")
+    log_path = tmp_path / "processing.log"
+    executable = Path(sys.executable).parent / ("peoplegator.exe" if os.name == "nt" else "peoplegator")
+    result = subprocess.run(
+        [str(executable), "--config", str(config), "--log-file-path", str(log_path)],
+        cwd=tmp_path, text=True, capture_output=True,
+    )
+    assert result.returncode == 1
+    assert secret not in result.stderr
+    assert malformed_line not in result.stderr
+    assert "Traceback" not in result.stderr
+    assert f"Cannot parse configuration file '{config}' (ParsingError)." in result.stderr
+    assert result.stdout == ""
+    assert not log_path.exists()
+
+
 @pytest.mark.parametrize(("listing", "exit_status", "message"), [
     ("populated", 0, "Name: 'engine'"),
     ("empty", 0, "No available engines."),
@@ -184,9 +206,11 @@ def test_installed_model_free_processing(tmp_path, runtime_mode, runner):
   </Page>
 </PcGts>''')
     config = tmp_path / "config.ini"
-    log_path = tmp_path / "processing.log"
+    configured_log = tmp_path / "configured.log"
+    log_path = configured_log if runner == "cli" else tmp_path / "processing.log"
     config.write_text(
-        f"[PARSE_FOLDER]\nCONSOLE_LOGGING_LEVEL = CRITICAL\nLOG_FILE_PATH = {log_path}\n",
+        f"[PARSE_FOLDER]\nCONSOLE_LOGGING_LEVEL = CRITICAL\nLOG_FILE_PATH = {configured_log}\n"
+        + ("FILE_LOGGING_LEVEL = CRITICAL\n" if runner == "worker" else ""),
         encoding="utf-8",
     )
     output_page = tmp_path / "output-page"
@@ -208,8 +232,6 @@ def test_installed_model_free_processing(tmp_path, runtime_mode, runner):
         result = subprocess.run([sys.executable, "-I", "-c", """
 import logging
 from pathlib import Path
-import subprocess
-from unittest.mock import patch
 from uuid import UUID
 from doc_api.api.schemas.base_objects import Image, Job
 from doc_api.connector import Connector
@@ -224,21 +246,16 @@ job = Job.model_construct(
     engine_settings={'outputs': {'alto': True, 'page': True, 'renders': True}},
     images=[Image.model_construct(name='P0001.jpg', order=10)],
 )
-class CapturedProcess(subprocess.Popen):
-    def communicate(self):
-        stdout, stderr = super().communicate()
-        assert 'Processing completed.' in stderr
-        assert 'Processing CLI initialized' not in stderr
-        assert stdout == ''
-        return stdout, stderr
-
-with patch('people_gator.api.worker.subprocess.Popen', CapturedProcess):
-    response = worker.process_job(job=job, images_dir=str(root / 'images'), result_dir=str(root / 'results'),
-                                  page_xml_dir=str(root / 'pages'), engine_dir=str(root))
+response = worker.process_job(job=job, images_dir=str(root / 'images'), result_dir=str(root / 'results'),
+                              page_xml_dir=str(root / 'pages'), engine_dir=str(root))
 assert response.status == WorkerResponseStatus.OK
 """], cwd=tmp_path, text=True, capture_output=True,
             env={**os.environ, "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", "")})
         assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stderr.count("Processing completed.") == 1
+        assert "Processing CLI initialized" not in result.stderr
+        assert result.stdout == ""
+        assert not configured_log.exists()
         output_page = tmp_path / "results" / "page"
         output_alto = tmp_path / "results" / "alto"
         rendered = cv2.imread(str(tmp_path / "results" / "renders" / "P0001.jpg"))
