@@ -525,7 +525,7 @@ The page identity holds page-local XML tag and MODS IDs and a reference to a per
 
 ### 3. Document processing
 
-The local CLI constructs a `PeopleGatorDocument` from layouts and optional metadata or loads a saved document. The parser builds engines from supported `METHOD` values in INI order and passes the original document to each engine through `process_document(document: PeopleGatorDocument) -> PeopleGatorDocument`. A single page uses the same interface with a single-page document. Page-granular algorithms run inside their engine.
+The local CLI constructs a `PeopleGatorDocument` from layouts and optional metadata or loads a saved document. The parser builds engines from supported `METHOD` values in INI order and passes the original document to each engine through `process_document(document: PeopleGatorDocument) -> PeopleGatorDocument`.
 
 ```mermaid
 flowchart LR
@@ -538,7 +538,7 @@ flowchart LR
     X --> F["Requested file outputs"]
 ```
 
-The parser refreshes each distinct linked text person once when app access is configured. A completed engine returns the document for the next stage and the parser records its elapsed time. Checkpoints capture stage boundaries before final export. On resume, the saved index selects the next engine in the current configuration. The parser skips the initial app import on a resumed run and still performs linked-person refresh. At the end, app export uses the returned document, and the CLI writes XML, images and JSON according to the requested destinations.
+The parser refreshes each distinct linked text person once when app access is configured. A completed engine returns the document for the next stage. Checkpoints capture stage boundaries before final export. On resume, the saved index selects the next engine in the current configuration. The parser skips the initial app import on a resumed run and still performs linked-person refresh. At the end, app export uses the returned document, and the CLI writes XML, images and JSON according to the requested destinations.
 
 ### 4. Processing engines
 
