@@ -278,7 +278,7 @@ Photograph from NASA's public-domain collection, distributed as [scikit-image's 
 
 #### ALTO XML
 
-This ALTO 4.4 example uses the page shown above, with an illustrative PeopleGatorApp identity. The face block references both its face `LayoutTag` and the person's `NamedEntityTag`. The two OCR `String` elements covered by the mention also reference that person tag. The face MODS record links to the photograph and the person MODS record, which contains the canonical name and app UUID.
+The following example shows the relevant parts of the ALTO 4.4 output for the page shown above, with an illustrative PeopleGatorApp identity. The face block references both its face `LayoutTag` and the person's `NamedEntityTag`. The two OCR `String` elements covered by the mention also reference that person tag. The face MODS record links to the photograph and the person MODS record, which contains the canonical name and app UUID.
 
 ```xml
 <alto xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.loc.gov/standards/alto/ns-v4#">
@@ -373,7 +373,7 @@ This ALTO 4.4 example uses the page shown above, with an illustrative PeopleGato
 
 #### PAGE XML
 
-This PAGE 2019 example represents the same page. The face's `ImageRegion` stores its polygon in `Coords` and its landmarks and page identity in `custom`. The OCR line's `TextLine/@custom` stores the mention with the same page identity. Its half-open span `[0, 14)` covers `Eileen Collins` in the transcription. The JSON attributes are formatted for readability.
+The following example shows the relevant parts of the PAGE 2019 output for the same page. The face's `ImageRegion` stores its polygon in `Coords` and its landmarks and page identity in `custom`. The OCR line's `TextLine/@custom` stores the mention with the same page identity. Its half-open span `[0, 14)` covers `Eileen Collins` in the transcription. The JSON attributes are formatted for readability.
 
 ```xml
 <?xml version='1.0' encoding='utf-8'?>
