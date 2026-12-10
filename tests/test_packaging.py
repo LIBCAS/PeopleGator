@@ -52,7 +52,7 @@ def test_metadata_and_direct_dependencies():
               for extra, dependencies in extras.items()}
     assert groups["client"] == groups["api"] == groups["worker"] == {"doc-api"}
     assert "doc-api" not in groups["tool"]
-    doc_api_pin = "git+https://github.com/DCGM/DocAPI.git@f4e54148a4fd9728f63b64f867c77efa7e3b44de"
+    doc_api_pin = "git+https://github.com/DCGM/DocAPI.git@826fcaebd3a4ec36a341dc7aed1cfecc314309bb"
     for extra, components in (
         ("api", {"server"}), ("client", {"client"}), ("worker", {"worker"}),
         ("full", {"client", "worker"}),
@@ -119,9 +119,14 @@ def wheel(tmp_path_factory):
 def test_wheel_contents_and_metadata(wheel):
     with zipfile.ZipFile(wheel) as archive:
         files = set(archive.namelist())
-        for directory in SOURCE_DIRS:
-            for path in (ROOT / directory).rglob("*.py"):
-                assert path.relative_to(ROOT).as_posix() in files
+        for directory, package_path in (
+            ("people_gator", "people_gator"),
+            ("processing_api", "people_gator/api"),
+            ("user_scripts", "people_gator/user_scripts"),
+        ):
+            source = ROOT / directory
+            for path in source.rglob("*.py"):
+                assert (Path(package_path) / path.relative_to(source)).as_posix() in files
         assert not any(name.startswith(("tests/", "docs/")) for name in files)
         metadata_path, = (name for name in files if name.endswith(".dist-info/METADATA"))
         metadata = BytesParser().parsebytes(archive.read(metadata_path))

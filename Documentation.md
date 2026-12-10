@@ -208,7 +208,7 @@ Install `.[api]` for a standalone server. Set `DATABASE_URL` to a `postgresql+as
 | `APP_HOST`, `APP_PORT` | `0.0.0.0`, `8000` |
 | `PRODUCTION`, `KEY_PREFIX`, `BASE_DIR` | `False`, `peoplegator`, `./peoplegator_api_data` |
 
-Interactive API documentation is served at `/docs`. DocAPI manages keys, engine records, jobs and storage. [Pinned deployment settings](https://github.com/DCGM/DocAPI/blob/f4e54148a4fd9728f63b64f867c77efa7e3b44de/doc_api/README.md)
+Interactive API documentation is served at `/docs`. DocAPI manages keys, engine records, jobs and storage. [Pinned deployment settings](https://github.com/DCGM/DocAPI/blob/826fcaebd3a4ec36a341dc7aed1cfecc314309bb/doc_api/README.md)
 
 #### Engine registration and configuration
 
@@ -247,7 +247,7 @@ Use `--page-xmls` for PAGE input. For explicit job output selection, use the Pyt
 import os
 
 from doc_api.connector import Connector
-from processing_api.client import PeopleGatorClient
+from people_gator.api.client import PeopleGatorClient
 
 client = PeopleGatorClient(
     api_url=os.environ["DOCAPI_URL"],

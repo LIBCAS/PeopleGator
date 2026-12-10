@@ -121,7 +121,7 @@ def test_ultralytics_logs_follow_processing_destinations(runtime_mode, tmp_path,
         [sys.executable, "-c", """
 import logging
 import sys
-from user_scripts.parse_folder import setup_logging
+from people_gator.user_scripts.parse_folder import setup_logging
 
 setup_logging(console_logging_level="ERROR", log_file_path=sys.argv[1])
 from ultralytics.utils import LOGGER

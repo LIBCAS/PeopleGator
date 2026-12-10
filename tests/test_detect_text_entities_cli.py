@@ -297,11 +297,11 @@ def test_required_arguments(arguments):
 
 
 def test_module_help_and_nonzero_process(tmp_path):
-    result = subprocess.run([sys.executable, '-m', 'user_scripts.detect_text_entities', '--help'],
+    result = subprocess.run([sys.executable, '-m', 'people_gator.user_scripts.detect_text_entities', '--help'],
                             text=True, capture_output=True, cwd=tmp_path)
     assert result.returncode == 0
     assert all(option in result.stdout for option in ('--config', '--input-alto-path', '--input-xml-path', '--output-path', '--logging-level'))
-    result = subprocess.run([sys.executable, '-m', 'user_scripts.detect_text_entities', '--config', str(tmp_path / 'missing'),
+    result = subprocess.run([sys.executable, '-m', 'people_gator.user_scripts.detect_text_entities', '--config', str(tmp_path / 'missing'),
                              '--input-xml-path', str(tmp_path)], text=True, capture_output=True, cwd=tmp_path)
     assert result.returncode != 0 and not result.stdout and 'Configuration failed' in result.stderr
 
@@ -375,7 +375,7 @@ def test_logging_uses_stderr_with_json_output(level, has_logs, tmp_path, cli_inp
     process = subprocess.run([sys.executable, '-c', '''
 import sys
 from people_gator.engines.llm import LLMPrompter
-from user_scripts.detect_text_entities import main
+from people_gator.user_scripts.detect_text_entities import main
 LLMPrompter.__call__ = lambda self, *args, **kwargs: {'entities': []}
 sys.exit(main(sys.argv[1:]))
 ''', '--config', str(config), '--input-xml-path', str(directory),

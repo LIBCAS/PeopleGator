@@ -14,10 +14,10 @@ dependencies = []
 
 [project.optional-dependencies]
 api = [
-    "doc-api[server] @ git+https://github.com/DCGM/DocAPI.git@f4e54148a4fd9728f63b64f867c77efa7e3b44de",
+    "doc-api[server] @ git+https://github.com/DCGM/DocAPI.git@826fcaebd3a4ec36a341dc7aed1cfecc314309bb",
 ]
 client = [
-    "doc-api[client] @ git+https://github.com/DCGM/DocAPI.git@f4e54148a4fd9728f63b64f867c77efa7e3b44de",
+    "doc-api[client] @ git+https://github.com/DCGM/DocAPI.git@826fcaebd3a4ec36a341dc7aed1cfecc314309bb",
 ]
 tool = [
     "anno-page @ git+https://github.com/LIBCAS/AnnoPage.git@1fa885d55d516f782ed5ac2fcabe8801e5fb8838",
@@ -35,6 +35,7 @@ tool = [
     "rapidfuzz>=3",
     "requests",
     "safe-gpu>=1.5.1",
+    "scikit-learn",
     "shapely",
     "timm",
     "torch>=2.0.1",
@@ -42,7 +43,7 @@ tool = [
     "ultralytics>=8",
 ]
 worker = [
-    "doc-api[worker] @ git+https://github.com/DCGM/DocAPI.git@f4e54148a4fd9728f63b64f867c77efa7e3b44de",
+    "doc-api[worker] @ git+https://github.com/DCGM/DocAPI.git@826fcaebd3a4ec36a341dc7aed1cfecc314309bb",
 ]
 full = [
     "anno-page @ git+https://github.com/LIBCAS/AnnoPage.git@1fa885d55d516f782ed5ac2fcabe8801e5fb8838",
@@ -60,12 +61,13 @@ full = [
     "rapidfuzz>=3",
     "requests",
     "safe-gpu>=1.5.1",
+    "scikit-learn",
     "shapely",
     "timm",
     "torch>=2.0.1",
     "torchvision",
     "ultralytics>=8",
-    "doc-api[client,worker] @ git+https://github.com/DCGM/DocAPI.git@f4e54148a4fd9728f63b64f867c77efa7e3b44de",
+    "doc-api[client,worker] @ git+https://github.com/DCGM/DocAPI.git@826fcaebd3a4ec36a341dc7aed1cfecc314309bb",
     # DocAPI server requirements not covered by its client/worker extras.
     "aiofiles",
     "alembic",
@@ -77,6 +79,7 @@ full = [
 ]
 test = [
     "pytest>=8",
+    "httpx",
     "build",
     "packaging",
     "setuptools>=61",
@@ -87,17 +90,16 @@ homepage = "https://orbis.lib.cas.cz/"
 repository = "https://github.com/LIBCAS/PeopleGator"
 issues = "https://github.com/LIBCAS/PeopleGator/issues"
 
-[project.scripts]
-peoplegator = "user_scripts.parse_folder:main"
-peoplegator_api = "processing_api.api:main"
-peoplegator_client = "processing_api.client:main"
-peoplegator_worker = "processing_api.worker:main"
-peoplegator_merge_document_entities = "user_scripts.merge_document_entities:main"
+[tool.setuptools.package-dir]
+"people_gator" = "people_gator"
+"people_gator.api" = "processing_api"
+"people_gator.user_scripts" = "user_scripts"
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["people_gator*", "processing_api*", "user_scripts*"]
-namespaces = true
+[project.scripts]
+peoplegator = "people_gator.user_scripts.parse_folder:main"
+peoplegator_api = "people_gator.api.api:main"
+peoplegator_client = "people_gator.api.client:main"
+peoplegator_worker = "people_gator.api.worker:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
