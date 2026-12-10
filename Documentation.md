@@ -183,7 +183,7 @@ Resolves named faces and consolidated text clusters against PeopleGatorApp. Set 
 
 ### 4. Distributed document processing
 
-The client sends a document job to the REST API. A worker obtains the job, downloads the inputs and configuration, invokes the installed local processing command and returns the resulting archive through the API.
+PeopleGator can run as a document-processing service with a DocAPI-based REST API, a worker, and a client. The client submits documents and retrieves result archives through the API. The worker takes jobs from the API, runs the same [local `peoplegator` command](#2-peoplegator-processing-tool) with each job's inputs and engine configuration, and uploads the results.
 
 ```mermaid
 sequenceDiagram
