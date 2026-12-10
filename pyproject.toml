@@ -79,6 +79,7 @@ full = [
 ]
 test = [
     "pytest>=8",
+    "httpx",
     "build",
     "packaging",
     "setuptools>=61",

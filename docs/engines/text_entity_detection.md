@@ -179,11 +179,11 @@ other stages configured in an existing INI file:
 
 ```bash
 # Read ALTO pages and print mentions with their source locations.
-python -m user_scripts.detect_text_entities \
+python -m people_gator.user_scripts.detect_text_entities \
   --config ./config.ini --input-alto-path ./input/alto
 
 # Read PAGE pages and write a structured diagnostic snapshot.
-python -m user_scripts.detect_text_entities \
+python -m people_gator.user_scripts.detect_text_entities \
   --config ./config.ini --input-xml-path ./input/page \
   --input-metadata-path ./metadata.json --output-path ./output/entities.json
 ```

@@ -68,8 +68,8 @@ pairs in private storage if you need to inspect their raw interactions.
 ## Inspect a stage
 
 ```bash
-python -m user_scripts.inspect_checkpoint ./stage
-python -m user_scripts.inspect_checkpoint ./stage/checkpoint.json \
+python -m people_gator.user_scripts.inspect_checkpoint ./stage
+python -m people_gator.user_scripts.inspect_checkpoint ./stage/checkpoint.json \
   --details ocr entities --output-path diagnostics/stage.json
 ```
 

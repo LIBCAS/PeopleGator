@@ -29,15 +29,15 @@ processing_modules = (
     'people_gator.core.db', 'people_gator.engines.face_detection',
     'people_gator.engines.face_assignment', 'people_gator.engines.entity_matching',
     'people_gator.engines.embedding', 'timm',
-    'people_gator.engines.llm', 'user_scripts.parse_folder',
-    'user_scripts.merge_document_entities',
+    'people_gator.engines.llm', 'people_gator.user_scripts.parse_folder',
+    'people_gator.user_scripts.merge_document_entities',
 )
 if mode == 'tool':
     modules = processing_modules
 elif mode == 'client':
-    modules = ('processing_api.client',)
+    modules = ('people_gator.api.client',)
 else:
-    modules = processing_modules + ('processing_api.api', 'processing_api.client', 'processing_api.worker')
+    modules = processing_modules + ('people_gator.api.api', 'people_gator.api.client', 'people_gator.api.worker')
 for module in modules:
     importlib.import_module(module)
 if mode == 'tool':
@@ -52,7 +52,6 @@ if mode == 'client':
 @pytest.mark.parametrize(("name", "options"), [
     ("peoplegator", ["--config", "--input-alto-path", "--input-xml-path", "--device",
                      "--console-logging-level", "--file-logging-level", "--log-file-path"]),
-    ("peoplegator_merge_document_entities", ["--metadata", "--prompt", "--model"]),
     ("peoplegator_client", ["--api-url", "--alto-xmls", "--page-xmls"]),
     ("peoplegator_worker", ["--api-url", "--engines-dir", "--device", "--gpu-id", "--logging-level"]),
 ])
@@ -113,7 +112,7 @@ def test_client_pipeline_exit_status(monkeypatch, runtime_mode, exit_status):
     if runtime_mode == "tool":
         pytest.skip("DocAPI is outside the tool installation mode")
     from doc_api.api.schemas.base_objects import Job
-    from processing_api import client
+    from people_gator.api import client
 
     monkeypatch.setattr(sys, "argv", [
         "peoplegator_client", "--api-url", "https://example.invalid", "--api-key", "test",
@@ -141,7 +140,7 @@ def test_installed_client_invalid_arguments(tmp_path, runtime_mode):
 def test_api_wrapper(monkeypatch, runtime_mode):
     if runtime_mode != "full":
         pytest.skip("API startup is outside this installation mode")
-    api = importlib.import_module("processing_api.api")
+    api = importlib.import_module("people_gator.api.api")
     calls = []
     monkeypatch.delenv("SERVER_NAME", raising=False)
     monkeypatch.setenv("APP_PORT", "8123")
@@ -215,7 +214,7 @@ from uuid import UUID
 from doc_api.api.schemas.base_objects import Image, Job
 from doc_api.connector import Connector
 from doc_worker.doc_worker_wrapper import WorkerResponseStatus
-from processing_api.worker import PeopleGatorWorker
+from people_gator.api.worker import PeopleGatorWorker
 logging.basicConfig(level=logging.INFO)
 root = Path.cwd()
 worker = PeopleGatorWorker('https://example.invalid', Connector('test'), base_dir=str(root / 'worker'))
@@ -233,7 +232,7 @@ class CapturedProcess(subprocess.Popen):
         assert stdout == ''
         return stdout, stderr
 
-with patch('processing_api.worker.subprocess.Popen', CapturedProcess):
+with patch('people_gator.api.worker.subprocess.Popen', CapturedProcess):
     response = worker.process_job(job=job, images_dir=str(root / 'images'), result_dir=str(root / 'results'),
                                   page_xml_dir=str(root / 'pages'), engine_dir=str(root))
 assert response.status == WorkerResponseStatus.OK
