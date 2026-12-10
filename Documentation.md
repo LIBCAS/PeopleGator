@@ -278,26 +278,283 @@ Photograph from NASA's public-domain collection, distributed as [scikit-image's 
 
 #### ALTO XML
 
-The following excerpts show a face block and an OCR word linked to the same page-local person tag. The face also refers to its own layout tag. In the complete output the person tag contains a MODS record, and the face block contains the detected region's graphical element.
+This complete ALTO 4.4 example uses the page shown above, with an illustrative PeopleGatorApp identity. The face block references both its face `LayoutTag` and the person's `NamedEntityTag`. The two OCR `String` elements covered by the mention also reference that person tag. The face MODS record links to the photograph and the person MODS record, which contains the canonical name and app UUID.
 
 ```xml
-<NamedEntityTag ID="person_001" LABEL="person" DESCRIPTION="Karel Čapek"/>
-<ComposedBlock ID="P0001_CB0002" TYPE="Face" HPOS="500" VPOS="600"
-               WIDTH="80" HEIGHT="80" TAGREFS="person_001 face_001">
-  <GraphicalElement ID="P0001_GE0002" HPOS="500" VPOS="600" WIDTH="80" HEIGHT="80"/>
-</ComposedBlock>
-<String CONTENT="Čapka." TAGREFS="person_001"/>
+<?xml version='1.0' encoding='utf-8'?>
+<alto xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://www.loc.gov/standards/alto/ns-v4#">
+  <Description>
+    <MeasurementUnit>pixel</MeasurementUnit>
+    <sourceImageInformation>
+      <fileName>P0001</fileName>
+    </sourceImageInformation>
+    <Processing ID="IdOcr">
+      <processingDateTime>2026-12-10T10:04:37.305229+00:00</processingDateTime>
+      <processingSoftware>
+        <softwareCreator>Project PERO</softwareCreator>
+        <softwareName>PERO OCR</softwareName>
+        <softwareVersion>v0.1.0</softwareVersion>
+      </processingSoftware>
+    </Processing>
+    <Processing ID="AnnoPage">
+      <processingDateTime>2026-12-10T10:04:37.305258+00:00</processingDateTime>
+      <processingSoftware>
+        <softwareCreator>Orbis Pictus</softwareCreator>
+        <softwareName>AnnoPage</softwareName>
+        <softwareVersion>0.0.1</softwareVersion>
+      </processingSoftware>
+    </Processing>
+    <Processing ID="PeopleGator">
+      <processingDateTime>2026-12-10T10:04:37.306583+00:00</processingDateTime>
+      <processingSoftware>
+        <softwareCreator>Orbis Pictus</softwareCreator>
+        <softwareName>PeopleGator</softwareName>
+        <softwareVersion>0.0.1</softwareVersion>
+      </processingSoftware>
+    </Processing>
+  </Description>
+  <Tags>
+    <LayoutTag ID="photograph_001" TYPE="Structural" LABEL="Photograph">
+      <XmlData>
+        <mods:mods xmlns:mods="http://www.loc.gov/mods/v3" ID="MODS_PICT_0001">
+          <mods:typeOfResource>still image</mods:typeOfResource>
+          <mods:genre altRepGroup="genre-1" lang="eng">photograph</mods:genre>
+          <mods:genre altRepGroup="genre-1" lang="cze">fotografie</mods:genre>
+          <mods:physicalDescription>
+            <mods:extent unit="pixels">512x512</mods:extent>
+          </mods:physicalDescription>
+          <mods:identifier type="uuid">uuid:cbcfae15-05ae-415f-a340-28e1e71e2a5b</mods:identifier>
+          <mods:recordInfo>
+            <mods:recordCreationDate>2026-10-19T12:00:00+00:00</mods:recordCreationDate>
+            <mods:recordContentSource>AnnoPage v0.0.1</mods:recordContentSource>
+            <mods:descriptionStandard>StandardNDK</mods:descriptionStandard>
+            <mods:recordOrigin>machine-generated</mods:recordOrigin>
+            <mods:recordInfoNote type="confidence">0.990</mods:recordInfoNote>
+            <mods:recordIdentifier source="AnnoPage">uuid:94f33a4e-dc23-404b-b573-e2141454b513</mods:recordIdentifier>
+            <mods:languageOfCataloging>
+              <mods:languageTerm authority="iso639-2b">eng</mods:languageTerm>
+              <mods:languageTerm authority="iso639-2b">cze</mods:languageTerm>
+            </mods:languageOfCataloging>
+          </mods:recordInfo>
+        </mods:mods>
+      </XmlData>
+    </LayoutTag>
+    <LayoutTag ID="face_001" TYPE="Structural" LABEL="face" DESCRIPTION="Eileen Collins">
+      <XmlData>
+        <mods:mods xmlns:mods="http://www.loc.gov/mods/v3" ID="MODS_FACE_0001">
+          <mods:physicalDescription>
+            <mods:extent unit="pixels">99x115</mods:extent>
+          </mods:physicalDescription>
+          <mods:typeOfResource>person faces</mods:typeOfResource>
+          <mods:genre altRepGroup="genre-1">face</mods:genre>
+          <mods:genre altRepGroup="genre-1" lang="eng">face</mods:genre>
+          <mods:genre altRepGroup="genre-1" lang="cze">obličej</mods:genre>
+          <mods:titleInfo supplied="yes">
+            <mods:title>Eileen Collins</mods:title>
+          </mods:titleInfo>
+          <mods:relatedItem IDREF="MODS_PERSON_0001" otherType="info"/>
+          <mods:relatedItem IDREF="MODS_PICT_0001" type="host"/>
+          <mods:identifier type="uuid">uuid:4812610d-85c3-4400-af58-dce19d9e8a5f</mods:identifier>
+          <mods:recordInfo>
+            <mods:recordCreationDate>2026-10-19T12:00:00+00:00</mods:recordCreationDate>
+            <mods:recordContentSource>PeopleGator</mods:recordContentSource>
+            <mods:descriptionStandard>StandardNDK</mods:descriptionStandard>
+            <mods:recordOrigin>machine-generated</mods:recordOrigin>
+            <mods:recordInfoNote type="confidence">0.879</mods:recordInfoNote>
+            <mods:recordInfoNote type="model.face-detection">yolo</mods:recordInfoNote>
+            <mods:recordIdentifier source="AnnoPage">uuid:859199af-7f62-468b-a087-e3357cc63f0d</mods:recordIdentifier>
+            <mods:languageOfCataloging>
+              <mods:languageTerm authority="iso639-2b">eng</mods:languageTerm>
+              <mods:languageTerm authority="iso639-2b">cze</mods:languageTerm>
+            </mods:languageOfCataloging>
+          </mods:recordInfo>
+        </mods:mods>
+        <pg:people-gator xmlns:pg="https://orbis.lib.cas.cz/ns/people-gator">
+          <pg:key-points>
+            <pg:points key="left-eye" x="233.00" y="151.00" unit="pixels"/>
+            <pg:points key="right-eye" x="278.00" y="152.00" unit="pixels"/>
+            <pg:points key="nose" x="258.00" y="176.00" unit="pixels"/>
+            <pg:points key="left-mouth-corner" x="239.00" y="192.00" unit="pixels"/>
+            <pg:points key="right-mouth-corner" x="273.00" y="193.00" unit="pixels"/>
+          </pg:key-points>
+        </pg:people-gator>
+      </XmlData>
+    </LayoutTag>
+    <NamedEntityTag ID="person_001" LABEL="person" DESCRIPTION="Eileen Collins">
+      <XmlData>
+        <mods:mods xmlns:mods="http://www.loc.gov/mods/v3" ID="MODS_PERSON_0001">
+          <mods:name type="personal" authority="peoplegator">
+            <mods:namePart>Eileen Collins</mods:namePart>
+            <mods:namePart type="given">Eileen</mods:namePart>
+            <mods:namePart type="family">Collins</mods:namePart>
+            <mods:nameIdentifier type="peoplegator">uuid:c5b07a71-cddf-4f4f-91ec-9dd365bac92c</mods:nameIdentifier>
+          </mods:name>
+          <mods:recordInfo>
+            <mods:recordCreationDate>2026-10-19T12:00:00+00:00</mods:recordCreationDate>
+            <mods:recordContentSource>PeopleGator</mods:recordContentSource>
+            <mods:descriptionStandard>StandardNDK</mods:descriptionStandard>
+            <mods:recordOrigin>machine-generated</mods:recordOrigin>
+            <mods:recordIdentifier source="AnnoPage">uuid:4fa3717a-0c1f-494b-8bd9-5fbdd5c3fe5b</mods:recordIdentifier>
+            <mods:languageOfCataloging>
+              <mods:languageTerm authority="iso639-2b">eng</mods:languageTerm>
+              <mods:languageTerm authority="iso639-2b">cze</mods:languageTerm>
+            </mods:languageOfCataloging>
+          </mods:recordInfo>
+        </mods:mods>
+      </XmlData>
+    </NamedEntityTag>
+  </Tags>
+  <Layout>
+    <Page ID="id_P0001" PHYSICAL_IMG_NR="1" HEIGHT="620" WIDTH="576">
+      <TopMargin HEIGHT="48" WIDTH="576" VPOS="0" HPOS="0"/>
+      <LeftMargin HEIGHT="620" WIDTH="32" VPOS="0" HPOS="0"/>
+      <RightMargin HEIGHT="620" WIDTH="0" VPOS="0" HPOS="576"/>
+      <BottomMargin HEIGHT="0" WIDTH="576" VPOS="620" HPOS="0"/>
+      <PrintSpace HEIGHT="572" WIDTH="544" VPOS="48" HPOS="32">
+        <ComposedBlock ID="id_P0001_CB0001" TYPE="Photograph" HEIGHT="512" WIDTH="512" VPOS="48" HPOS="32" TAGREFS="photograph_001">
+          <GraphicalElement ID="id_P0001_GE0001" HEIGHT="512" WIDTH="512" VPOS="48" HPOS="32"/>
+        </ComposedBlock>
+        <TextBlock ID="block_caption_001" HEIGHT="40" WIDTH="512" VPOS="565" HPOS="32">
+          <TextLine ID="line_001" BASELINE="32,589 440,589" VPOS="568" HPOS="32" HEIGHT="28" WIDTH="408">
+            <String CONTENT="Eileen" HEIGHT="28" WIDTH="110" VPOS="568" HPOS="32" TAGREFS="person_001"/>
+            <String CONTENT="Collins," HEIGHT="28" WIDTH="110" VPOS="568" HPOS="142" TAGREFS="person_001"/>
+            <String CONTENT="NASA" HEIGHT="28" WIDTH="110" VPOS="568" HPOS="252"/>
+            <String CONTENT="astronaut" HEIGHT="28" WIDTH="110" VPOS="568" HPOS="362"/>
+          </TextLine>
+        </TextBlock>
+        <ComposedBlock ID="id_P0001_CB0002" TYPE="Face" HEIGHT="115" WIDTH="99" VPOS="117" HPOS="206" TAGREFS="person_001 face_001">
+          <GraphicalElement ID="id_P0001_GE0002" HEIGHT="115" WIDTH="99" VPOS="117" HPOS="206"/>
+        </ComposedBlock>
+      </PrintSpace>
+    </Page>
+  </Layout>
+</alto>
 ```
 
 #### PAGE XML
 
-A face uses an `ImageRegion` with a polygon and JSON in `custom`. This excerpt shows the region category, score and source-region reference. The full record also contains its face metadata and identity.
+This PAGE 2019 example represents the same page. The face's `ImageRegion` stores its polygon in `Coords` and its landmarks and page identity in `custom`. The OCR line's `TextLine/@custom` stores the mention with the same page identity. Its half-open span `[0, 14)` covers `Eileen Collins` in the transcription. The JSON attributes are formatted for readability.
 
 ```xml
-<ImageRegion id="face_001"
-  custom='{"category":"face","detection_confidence":0.879,"source_region":"photograph_001"}'>
-  <Coords points="500,600 500,680 580,680 580,600 500,600"/>
-</ImageRegion>
+<?xml version='1.0' encoding='utf-8'?>
+<PcGts xmlns="http://schema.primaresearch.org/PAGE/gts/pagecontent/2019-07-15" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://schema.primaresearch.org/PAGE/gts/pagecontent/2019-07-15/pagecontent.xsd">
+  <Metadata>
+    <Creator>Pero OCR</Creator>
+    <Created>2026-12-10T10:04:37.307168+00:00</Created>
+    <LastChange>2026-12-10T10:04:37.307168+00:00</LastChange>
+    <MetadataItem type="processingStep" name="Layout and text recognition" value="Pero OCR" date="2026-12-10T10:04:37.307168+00:00"/>
+    <MetadataItem type="processingStep" name="Non-textual elements detection and analysis" value="AnnoPage v0.0.1" date="2026-12-10T10:04:37.307192+00:00"/>
+    <MetadataItem type="processingStep" name="Face detection and analysis and named entity recognition" value="PeopleGator v0.0.1" date="2026-12-10T10:04:37.307200+00:00"/>
+  </Metadata>
+  <Page imageFilename="P0001" imageWidth="576" imageHeight="620">
+    <ImageRegion id="photograph_001"
+      custom='{
+        "category": "Photograph",
+        "detection_confidence": 0.99,
+        "metadata": {
+          "tag_id": "photograph_001",
+          "mods_id": "MODS_PICT_0001",
+          "mods_uuid": "cbcfae15-05ae-415f-a340-28e1e71e2a5b",
+          "record_identifier": "94f33a4e-dc23-404b-b573-e2141454b513",
+          "used_ai_models": {},
+          "creation_date_time": "2026-10-19T12:00:00+00:00",
+          "confidence": 0.99,
+          "description": null,
+          "caption": null,
+          "topics": null,
+          "color": null,
+          "title": null,
+          "tag_description": null,
+          "continuing_line": null,
+          "caption_lines_metadata": null,
+          "reference_lines_metadata": null
+        }
+      }'>
+      <Coords points="32,48 32,560 544,560 544,48 32,48"/>
+    </ImageRegion>
+    <TextRegion id="caption_001">
+      <Coords points="32,565 32,605 544,605 544,565 32,565"/>
+      <TextLine id="line_001" index="0"
+        custom='{
+          "heights": [
+            20.0,
+            6.0
+          ],
+          "text_entities": [
+            {
+              "mention_id": "text_mention_001",
+              "type": "person",
+              "name": "Eileen Collins",
+              "start": 0,
+              "end": 14,
+              "page_identity": {
+                "tag_id": "person_001",
+                "mods_id": "MODS_PERSON_0001",
+                "mods_uuid": "e41b380b-e1f9-457b-a4c8-50db3a06328b",
+                "record_identifier": "4fa3717a-0c1f-494b-8bd9-5fbdd5c3fe5b",
+                "used_ai_models": {},
+                "creation_date_time": "2026-10-19T12:00:00+00:00",
+                "confidence": null,
+                "identity": {
+                  "name": "Eileen Collins",
+                  "peoplegator_id": "c5b07a71-cddf-4f4f-91ec-9dd365bac92c",
+                  "other_ids": null,
+                  "first_name": "Eileen",
+                  "surname": "Collins"
+                }
+              }
+            }
+          ]
+        }'>
+        <Coords points="32,568 32,596 440,596 440,568 32,568"/>
+        <Baseline points="32,589 440,589"/>
+        <TextEquiv>
+          <Unicode>Eileen Collins, NASA astronaut</Unicode>
+        </TextEquiv>
+      </TextLine>
+    </TextRegion>
+    <ImageRegion id="face_001"
+      custom='{
+        "category": "face",
+        "detection_confidence": 0.879,
+        "metadata": {
+          "tag_id": "face_001",
+          "mods_id": "MODS_FACE_0001",
+          "mods_uuid": "4812610d-85c3-4400-af58-dce19d9e8a5f",
+          "record_identifier": "859199af-7f62-468b-a087-e3357cc63f0d",
+          "used_ai_models": {
+            "model.face-detection": "yolo"
+          },
+          "creation_date_time": "2026-10-19T12:00:00+00:00",
+          "confidence": 0.879,
+          "left_eye_position": {"x": 233, "y": 151},
+          "right_eye_position": {"x": 278, "y": 152},
+          "nose_position": {"x": 258, "y": 176},
+          "left_mouth_corner_position": {"x": 239, "y": 192},
+          "right_mouth_corner_position": {"x": 273, "y": 193},
+          "page_identity": {
+            "tag_id": "person_001",
+            "mods_id": "MODS_PERSON_0001",
+            "mods_uuid": "e41b380b-e1f9-457b-a4c8-50db3a06328b",
+            "record_identifier": "4fa3717a-0c1f-494b-8bd9-5fbdd5c3fe5b",
+            "used_ai_models": {},
+            "creation_date_time": "2026-10-19T12:00:00+00:00",
+            "confidence": null,
+            "identity": {
+              "name": "Eileen Collins",
+              "peoplegator_id": "c5b07a71-cddf-4f4f-91ec-9dd365bac92c",
+              "other_ids": null,
+              "first_name": "Eileen",
+              "surname": "Collins"
+            }
+          }
+        },
+        "source_region": "photograph_001"
+      }'>
+      <Coords points="206,117 206,232 305,232 305,117 206,117"/>
+    </ImageRegion>
+  </Page>
+</PcGts>
 ```
 
 #### Face embeddings
