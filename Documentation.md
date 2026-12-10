@@ -1,6 +1,6 @@
 # PeopleGator documentation
 
-**[Part I — User documentation](#part-i--user-documentation)**
+**[User documentation](#user-documentation)**
 
 1. [General information](#1-general-information)
 2. [PeopleGator processing tool](#2-peoplegator-processing-tool)
@@ -8,7 +8,7 @@
 4. [Distributed document processing](#4-distributed-document-processing)
 5. [Example outputs](#5-example-outputs)
 
-**[Part II — Technical documentation](#part-ii--technical-documentation)**
+**[Technical documentation](#technical-documentation)**
 
 1. [System architecture](#1-system-architecture)
 2. [Data model](#2-data-model)
@@ -18,7 +18,7 @@
 6. [Data serialization](#6-data-serialization)
 7. [External integrations](#7-external-integrations)
 
-## Part I — User documentation
+## User documentation
 
 ### 1. General information
 
@@ -486,7 +486,7 @@ The following is a face embedding record with a short illustrative vector. The w
 }
 ```
 
-## Part II — Technical documentation
+## Technical documentation
 
 ### 1. System architecture
 
@@ -521,11 +521,11 @@ flowchart TD
 
 A face stores a polygon, detection confidence, original source region, facial landmarks and provenance. Optional embedding records belong to the face region. A mention stores the verbatim OCR name and context and one ordered span for each participating line. A span is a reference to the original `TextLine` and two half-open offsets into its transcription. The cluster holds the original mentions and a consolidated person identity.
 
-The page identity holds page-local XML tag and MODS IDs and a reference to a person identity. The person holds the canonical name, optional name parts, life dates, descriptions, an app person UUID and authority IDs. Linking can share a person object across clusters and pages. On each page, agreeing occurrences with the same linked UUID share the first page identity in face-then-mention order after matching or PAGE loading. Individual faces, mentions and source spans keep their separate occurrence data. Distinct pages retain their own wrappers.
+The page identity holds page-local XML tag and MODS IDs and a reference to a person identity. The person holds the canonical name, optional name parts, life dates, descriptions, a PeopleGatorApp person UUID and authority IDs. Linking can share a person object across clusters and pages. On each page, agreeing occurrences with the same linked UUID share the same page identity in face-then-mention order after matching or PAGE loading. Individual faces, mentions and source spans keep their separate occurrence data. Distinct pages retain their own wrappers.
 
 ### 3. Document processing
 
-The local CLI constructs a `PeopleGatorDocument` from layouts and optional metadata or loads a saved document. The parser builds engines from supported `METHOD` values in INI order and passes the original document to each engine through `process_document(document: PeopleGatorDocument) -> PeopleGatorDocument`.
+The local CLI constructs a `PeopleGatorDocument` from layouts and optional metadata or loads a saved document from a checkpoint. The parser builds engines from supported `METHOD` values in INI order and passes the original document to each engine through `process_document(document: PeopleGatorDocument) -> PeopleGatorDocument`.
 
 ```mermaid
 flowchart LR
@@ -603,8 +603,6 @@ Shared person fields are `first_name`, `middle_names`, `surname`, `birth_date` a
 | Request | Source `name` and `context`, plus `entities` with hydrated app candidates indexed by zero-based `item_id`. |
 | Response | `action` (`select`, `create` or `unresolved`), `source_is_person`, `item_id`, `name`, `reason`, `short_description`, `description` and person fields. Selection checks the returned ID, exact name and person type against the supplied candidates. |
 
-[Detailed engine request specifications](docs/PROCESSING.md#current-engines)
-
 ### 6. Data serialization
 
 #### Layout input and XML output
@@ -614,13 +612,13 @@ Layout loading retains the resolved page order and references to original OCR li
 - **ALTO 4.4.** Enrichment preserves existing OCR and IDs. Face blocks and OCR `String` elements linked to the same person reference one `NamedEntityTag`. The face and person MODS records store their link and identifiers. Landmarks use PeopleGator extension elements.
 - **PAGE 2019.** Face regions store landmarks and identity in JSON `custom` metadata. Line `custom` metadata stores `text_entities` with occurrence IDs, OCR names, half-open offsets and page identities. Multipart mentions share an ID and carry their part number and count. Reload restores faces and spans and rebuilds linked clusters by app UUID.
 
-XML IDs address page records. The app UUID identifies a person across pages and formats. [XML field definitions and examples](docs/OUTPUT_FORMATS.md)
+XML IDs address page records. The app UUID identifies a person across pages and formats.
 
 #### JSON and checkpoints
 
 Embedding output contains AnnoPage `ObjectEmbedding` records in page, face and embedding order. Face diagnostics store rendered prompts and raw responses per attempt. The standalone text detection report groups mentions and spans by page.
 
-A checkpoint pairs `document.pkl` with `checkpoint.json`. The Pickle retains the document, including shared identities and source references. The JSON's zero-based `next_step` selects the engine at resume. Unfinished text detection checkpoints also retain chunks and accepted responses for reuse. Load Pickles only from trusted sources. [Checkpoint format and recovery](docs/CHECKPOINTS.md)
+A checkpoint pairs `document.pkl` with `checkpoint.json`. The Pickle retains the document, including shared identities and source references. The JSON's zero-based `next_step` selects the engine at resume. Unfinished text detection checkpoints also retain chunks and accepted responses for reuse.
 
 ### 7. External integrations
 
@@ -635,8 +633,6 @@ PeopleGator authenticates via `/token/login` and `/token/refresh`. Face import l
 | Annotation export | `POST /api/v1/faces` sends face geometry and landmarks, plus any person link and registered embeddings. `POST /api/v1/text-mentions` sends the OCR name, context and any person link. |
 | Page artifacts | PUT uploads the JPEG and layout via the page's `image` and `page-layout` endpoints. |
 
-The `peoplegator_merge_document_entities` utility groups existing entities page by page and calls the app's batch merge endpoint. [App API and transfer details](docs/PROCESSING.md#database-api)
-
 #### DocAPI communication
 
-DocAPI owns job state, worker leases, input storage and result archives. The client submits inputs and downloads results. PeopleGator's worker runs the installed `peoplegator` command with the registered `config.ini` and translates job output settings into ALTO, PAGE and render paths. It passes through a supplied `page_order` or derives it from DocAPI image order. The subprocess exit status determines the reported outcome. [Worker interface and settings](docs/PROCESSING.md#docapi-worker)
+DocAPI owns job state, worker leases, input storage and result archives. The client submits inputs and downloads results. PeopleGator's worker runs the installed `peoplegator` command with the registered `config.ini` and translates job output settings into ALTO, PAGE and render paths. It passes through a supplied `page_order` or derives it from DocAPI image order.
