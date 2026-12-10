@@ -453,9 +453,9 @@ def test_worker_completion_keeps_response_contract(exit_status, monkeypatch, cap
         pytest.skip("DocAPI worker is outside this installation mode")
     from processing_api import worker
 
+    monkeypatch.setenv("DOCAPI_KEY", "secret-token")
     process = Mock(returncode=exit_status)
-    process.communicate.return_value = ("private-stdout", "secret-token")
-    monkeypatch.setattr(worker.subprocess, "Popen", Mock(return_value=process))
+    monkeypatch.setattr(worker.subprocess, "run", Mock(return_value=process))
     instance = object.__new__(worker.PeopleGatorWorker)
     instance.device = "cpu"
     instance.gpu_id = None
@@ -469,7 +469,7 @@ def test_worker_completion_keeps_response_contract(exit_status, monkeypatch, cap
     assert result == expected
     assert "job1" in caplog.text
     assert (f"exit status {exit_status}" if exit_status == 0 else f"return code {exit_status}") in caplog.text
-    assert "private-stdout" not in caplog.text and "secret-token" not in caplog.text
+    assert "secret-token" not in caplog.text
     assert any(r.levelno == (logging.INFO if exit_status == 0 else logging.ERROR) and ("exit status" in r.message or "return code" in r.message) for r in caplog.records)
 
 

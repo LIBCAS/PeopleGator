@@ -603,16 +603,23 @@ to one second. `--cleanup-job-dir` removes successful job directories, and
 The worker has its own `--logging-format`, `--logging-date-format` and
 `--log-file-path`. The log file rotates at midnight UTC.
 
-The worker forwards `--device` and an explicitly supplied integer `--gpu-id` (including zero). Its CLI defaults to `gpu`; direct `PeopleGatorWorker` construction continues to default to `cpu`. The GPU ID defaults to `None` and is omitted unless configured. The worker's own `--logging-level` defaults to `INFO`. It forwards its effective level to the processing subprocess using `--console-logging-level` and captures the subprocess's stderr and stdout separately.
+The worker forwards `--device` and an explicitly supplied integer `--gpu-id` (including zero). Its CLI defaults to `gpu`; direct `PeopleGatorWorker` construction continues to default to `cpu`. The GPU ID defaults to `None` and is omitted unless configured. The worker's own `--logging-level` defaults to `INFO`.
+
+The worker launches `peoplegator` with `--console-logging-level INFO`,
+`--file-logging-level DEBUG` and `--log-file-path` set to `processing.log`
+in the job root. These options override the engine's logging settings.
+The processing CLI writes INFO and higher to the worker's stderr as they occur,
+using the original processing log format. The worker discards subprocess stdout.
+The processing CLI writes DEBUG and higher to the job log. This file sits
+outside the result directory and is removed with a successful job directory
+when `--cleanup-job-dir` applies.
 
 PeopleGatorApp credentials remain in the engine's `[DB_API]` section. The worker's `--api-url` and `--api-key` authenticate with DocAPI and are separate from that database connection.
 
 The worker reports success to DocAPI only when the `peoplegator` subprocess exits
 with code `0`. A non-zero exit code produces a failed worker response identifying
-the command, job (when available), and numeric return code. Failure diagnostics
-report stdout/stderr character counts at `ERROR`, including empty streams. Raw
-child output, command arguments, configuration contents, and worker credentials
-are omitted from these diagnostics and the concise failure response.
+the command, job (when available), and numeric return code. The DocAPI
+`final_log` and `final_log_user` failure fields carry this concise summary.
 
 ## Logging
 
@@ -688,8 +695,9 @@ warning omits field paths and raw validation details. Malformed JSON and
 incomplete responses have their own diagnostics. The opt-in face interaction
 files follow their existing separate output contract.
 
-Worker logs report job IDs, subprocess exit status, and stdout/stderr
-character counts. Child output stays in the subprocess capture path.
+Worker logs report job IDs and subprocess exit status. Processing diagnostics
+appear on the shared stderr stream and in the job-local processing log at the
+thresholds documented above.
 
 The entity-merging CLI reports its document page count and completion at `INFO`,
 with at most ten page-count progress updates per document. Page identifiers and
