@@ -6,7 +6,13 @@ The [PeopleGator documentation](Documentation.md) covers installation, processin
 
 ## Installation
 
-Install the local tool with Python 3.12 or newer and Git using `python -m pip install '.[tool]'` from the repository root in an activated virtual environment. See the [installation guide and component extras](Documentation.md#availability-and-installation).
+Install all components from GitHub with Python 3.12 or newer and Git in an activated virtual environment.
+
+```bash
+pip install "people-gator[full] @ git+https://github.com/LIBCAS/PeopleGator.git"
+```
+
+See the [installation guide and component extras](Documentation.md#availability-and-installation).
 
 ## Development
 

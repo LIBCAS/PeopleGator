@@ -26,13 +26,13 @@ PeopleGator annotates digitized documents supplied with page layouts and OCR. It
 
 #### Availability and installation
 
-The [PeopleGator repository](https://github.com/LIBCAS/PeopleGator) contains the implementation, an example pipeline INI and prompt templates. From its root, create a Python 3.12 or newer environment and install the extra for the components you will use. Git retrieves the pinned source dependencies.
+The [PeopleGator repository](https://github.com/LIBCAS/PeopleGator) contains the implementation, an example pipeline INI and prompt templates. To install all components directly from GitHub, run the following in a Python virtual environment.
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install '.[tool]'
+pip install "people-gator[full] @ git+https://github.com/LIBCAS/PeopleGator.git"
 ```
+
+This command installs the repository's default branch, `main`. To install selected components, replace `full` with the corresponding extra.
 
 | Installation extra | Component |
 | --- | --- |
@@ -44,7 +44,15 @@ python -m pip install '.[tool]'
 
 The base package installs entry points with no runtime dependencies. Use a separate environment for the standalone `api` extra, which uses headless OpenCV. Use `full` when running the API with the processing runtime or other components in one environment.
 
-Supply a compatible YOLO face/keypoint model for detection and timm pretrained weights for embeddings. The LLM engines use a configured OpenAI-compatible Responses service, API key, model and prompt file. Face assignment needs a model that accepts images. The server uses PostgreSQL, and PeopleGatorApp supplies the person database and annotation storage. Deploy the INI and referenced prompt files with the processing environment, including on worker hosts. [Example INI and prompt resources](resources/README.md)
+#### License
+
+PeopleGator is distributed under the GNU General Public License, version 3. [License text](LICENSE)
+
+#### Software and hardware requirements
+
+Use Python 3.12 or newer, pip and Git. Local processing and workers can run on a CPU. GPU processing requires a CUDA-capable GPU and a PyTorch build with CUDA support. Memory requirements depend on the selected models and page sizes.
+
+Supply a compatible YOLO face/keypoint model for detection and timm pretrained weights for embeddings. LLM engines need an OpenAI-compatible Responses service, an API key, a model and a prompt file. Face assignment needs a model that accepts images. The distributed server uses PostgreSQL. App export requires access to a PeopleGatorApp deployment. Deploy the INI and referenced prompt files with the processing environment, including on worker hosts. [Example INI and prompt resources](resources/README.md)
 
 ### 2. PeopleGator processing tool
 
