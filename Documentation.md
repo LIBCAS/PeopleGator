@@ -2,7 +2,7 @@
 
 PeopleGator is output of the project Orbis Pictus – book revival for cultural and creative sectors (ID:DH23P03OVV033) funded by Ministry of Culture of the Czech Republic from research programme NAKI III. More info at [https://orbis.lib.cas.cz/](https://orbis.lib.cas.cz/).
 
-PeopleGator and PeopleGatorApp are two complementary tools designed to identify people in digitized documents. PeopleGator automatically processes documents, detects faces and mentions of people, and identifies individuals based on the visual and textual context. PeopleGatorApp provides a central database of people and their occurrences in documents, together with a web interface for browsing, searching, verifying and correcting the results. PeopleGator uses the information stored in PeopleGatorApp during processing and can enrich the database with newly identified people and their occurrences, making this information available for subsequent document processing.
+PeopleGator and [PeopleGatorApp](https://github.com/DCGM/PeopleGatorApp) are two complementary tools designed to identify people in digitized documents. PeopleGator automatically processes documents, detects faces and mentions of people, and identifies individuals based on the visual and textual context. PeopleGatorApp provides a central database of people and their occurrences in documents, together with a web interface for browsing, searching, verifying and correcting the results. PeopleGator uses the information stored in PeopleGatorApp during processing and can enrich the database with newly identified people and their occurrences, making this information available for subsequent document processing.
 
 **[User documentation](#user-documentation)**
 
