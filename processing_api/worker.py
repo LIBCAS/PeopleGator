@@ -1,10 +1,12 @@
 import os
 import logging
+import json
 import argparse
 import subprocess
 
 from typing import Optional
 from logging.handlers import TimedRotatingFileHandler
+from pathlib import Path
 
 from doc_api.api.schemas.base_objects import Job
 from doc_api.connector import Connector
@@ -91,7 +93,6 @@ class PeopleGatorWorker(DocWorkerWrapper):
                  polling_interval: float = 5.0,
                  cleanup_job_dir: bool = False,
                  cleanup_old_engines: bool = False,
-                 download_engine_using_stream: bool = False,
                  device="cpu",
                  gpu_id: Optional[int] = None):
         """Initialize PeopleGatorWorker from the supplied settings and data.
@@ -105,7 +106,6 @@ class PeopleGatorWorker(DocWorkerWrapper):
             polling_interval: Seconds between DocAPI polling attempts.
             cleanup_job_dir: Whether successful job data is removed; defaults to False.
             cleanup_old_engines: Whether old engine versions are removed; defaults to False.
-            download_engine_using_stream: Whether engine downloads are streamed; defaults to False.
             device: Processing device (torch device or cpu/gpu selection).
             gpu_id: Optional CUDA index forwarded to processing; defaults to None.
         """
@@ -118,15 +118,60 @@ class PeopleGatorWorker(DocWorkerWrapper):
             polling_interval=polling_interval,
             cleanup_job_dir=cleanup_job_dir,
             cleanup_old_engines=cleanup_old_engines,
-            download_engine_using_stream=download_engine_using_stream
         )
 
         self.device = device
         self.gpu_id = gpu_id
 
+    def _effective_metadata_path(self, job: Job, meta_file: str | None, result_dir: str) -> str:
+        """Resolve the metadata input for the processing subprocess.
+
+        Args:
+            job: DocAPI job supplying image filenames and order values.
+            meta_file: Original metadata JSON delivered by DocAPI, if any.
+            result_dir: Job output directory; generated metadata goes beside it.
+
+        Raises:
+            ValueError: If delivered metadata is invalid or image order is ambiguous.
+            OSError: If metadata cannot be read or written.
+        """
+        metadata = {}
+        if meta_file:
+            try:
+                with open(meta_file, encoding="utf-8") as stream:
+                    metadata = json.load(stream)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                logger.error("Job %s: delivered metadata is not valid UTF-8 JSON", job.id)
+                raise ValueError("Delivered metadata must contain valid UTF-8 JSON.") from None
+            if not isinstance(metadata, dict):
+                logger.error("Job %s: delivered metadata is not a JSON object", job.id)
+                raise ValueError("Delivered metadata JSON must be an object.")
+            if "page_order" in metadata:
+                return meta_file
+
+        order_values = set()
+        stems = set()
+        page_order = []
+        for image in sorted(job.images, key=lambda image: image.order):
+            if image.order in order_values:
+                logger.error("Job %s: duplicate DocAPI image order", job.id)
+                raise ValueError(f"DocAPI images have duplicate order value {image.order}.")
+            stem = os.path.splitext(image.name)[0]
+            if stem in stems:
+                logger.error("Job %s: duplicate DocAPI image filename stems", job.id)
+                raise ValueError("DocAPI images have duplicate filename stems; use distinct image names.")
+            order_values.add(image.order)
+            stems.add(stem)
+            page_order.append(stem)
+
+        metadata["page_order"] = page_order
+        effective_path = Path(result_dir).parent / "peoplegator-effective-metadata.json"
+        with effective_path.open("w", encoding="utf-8") as stream:
+            json.dump(metadata, stream, ensure_ascii=False)
+        return str(effective_path)
+
     def process_job(self,
                     job: Job,
-                    job_log_file_handler: logging.FileHandler,
                     images_dir: str,
                     result_dir: str,
                     alto_dir: Optional[str] = None,
@@ -137,24 +182,36 @@ class PeopleGatorWorker(DocWorkerWrapper):
 
         Args:
             job: DocAPI job with input requirements.
-            job_log_file_handler: Job log handler supplied by DocAPI; retained for interface compatibility.
             images_dir: Downloaded page-image directory.
             result_dir: Directory for job results.
             alto_dir: Input ALTO XML directory.
             page_xml_dir: Optional downloaded PAGE XML directory.
-            meta_file: Optional metadata path forwarded when required by the job.
+            meta_file: Optional original metadata path delivered by DocAPI.
             engine_dir: Directory containing the engine config.ini.
 
         Raises:
             OSError: If the processing executable cannot be started.
             ValueError: If both ALTO and PAGE inputs are required.
         """
-        job_id = getattr(job, "id", None) or "unknown"
+        job_id = job.id or "unknown"
         logger.info("Starting processing subprocess for job %s", job_id)
         config_path = os.path.join(engine_dir, "config.ini")
 
         if job.alto_required and job.page_required:
+            logger.error("Job %s: subprocess launch skipped; ALTO and PAGE inputs are mutually exclusive", job_id)
             raise ValueError("ALTO and PAGE XML inputs are mutually exclusive")
+
+        try:
+            metadata_path = self._effective_metadata_path(job, meta_file, result_dir)
+        except (ValueError, OSError) as exc:
+            if isinstance(exc, OSError):
+                detail = f"Cannot read or write job metadata ({type(exc).__name__})."
+            else:
+                detail = str(exc)
+            message = f"Cannot prepare metadata for job {job_id}. {detail}"
+            logger.error("Cannot prepare metadata for job %s (%s); subprocess launch skipped",
+                         job_id, type(exc).__name__)
+            return WorkerResponse.fail(final_log=message, final_log_user=message)
 
         engine_settings = job.engine_settings if job.engine_settings else {}
         outputs_settings = engine_settings.get("outputs", {})
@@ -164,7 +221,9 @@ class PeopleGatorWorker(DocWorkerWrapper):
             "peoplegator",
             "--config", config_path,
             "--input-image-path", images_dir,
-            "--logging-level", logging.getLevelName(logger.getEffectiveLevel()),
+            "--console-logging-level", "INFO",
+            "--file-logging-level", "DEBUG",
+            "--log-file-path", str(Path(result_dir).parent / "processing.log"),
             "--device", self.device
         ]
 
@@ -177,8 +236,7 @@ class PeopleGatorWorker(DocWorkerWrapper):
         if job.page_required and page_xml_dir:
             process_params += ["--input-xml-path", page_xml_dir]
 
-        if job.meta_json_required and meta_file:
-            process_params += ["--input-metadata-path", meta_file]
+        process_params += ["--input-metadata-path", metadata_path]
 
         if outputs_settings.get("alto", False):
             process_params += ["--output-alto-path", os.path.join(result_dir, "alto")]
@@ -189,29 +247,30 @@ class PeopleGatorWorker(DocWorkerWrapper):
         if outputs_settings.get("renders", False):
             process_params += ["--output-render-path", os.path.join(result_dir, "renders")]
 
-        process = subprocess.Popen(
+        if outputs_settings.get("face_prompts", False):
+            process_params += ["--output-face-prompts-path", os.path.join(result_dir, "face_prompts")]
+
+        if outputs_settings.get("embeddings", False):
+            process_params += ["--output-embeddings-path", os.path.join(result_dir, "embeddings")]
+
+        if outputs_settings.get("embeddings_jsonlines", False):
+            process_params.append("--embeddings-jsonlines")
+
+        # Inherit stderr so processing diagnostics reach the console in real time.
+        process = subprocess.run(
             process_params,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
             env=process_env,
-            text=True
         )
 
-        stdout, stderr = process.communicate()
-        # Child output can contain document text, credentials or service payloads.
-        # Report its presence without forwarding arbitrary subprocess text.
         if process.returncode != 0:
             message = (
                 f"peoplegator processing for job {job_id} failed "
                 f"with return code {process.returncode}"
             )
             logger.error("%s", message)
-            logger.error("Job %s subprocess output: stdout=%d chars, stderr=%d chars",
-                         job_id, len(stdout or ""), len(stderr or ""))
-            return WorkerResponse.fail(message)
+            return WorkerResponse.fail(final_log=message, final_log_user=message)
 
-        logger.debug("Job %s subprocess output: stdout=%d chars, stderr=%d chars",
-                     job_id, len(stdout or ""), len(stderr or ""))
         logger.info("Job %s subprocess completed with exit status %s", job_id, process.returncode)
 
         return WorkerResponse.ok()
@@ -254,7 +313,6 @@ def main():
         polling_interval=args.polling_interval,
         cleanup_job_dir=args.cleanup_job_dir,
         cleanup_old_engines=args.cleanup_old_engines,
-        download_engine_using_stream=True,
         device=args.device,
         gpu_id=args.gpu_id
     )

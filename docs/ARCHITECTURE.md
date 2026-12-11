@@ -1,6 +1,6 @@
 # Architecture
 
-PeopleGator processes digitized pages to detect faces, associate them with person identities, and export enriched document annotations. Planned development work is tracked in [TODO.md](TODO.md).
+PeopleGator processes digitized pages and exports enriched document annotations. See the [formal documentation](../Documentation.md#1-system-architecture) for the component overview.
 
 ## Processing API
 
@@ -26,7 +26,15 @@ The database API is implemented in [PeopleGatorApp](https://github.com/DCGM/Peop
 | --- | --- |
 | Import | Load previously stored face occurrences and assigned identities before processing. |
 | Search and match | Find person entities using names proposed by the processing engines. |
-| Export | Create document, page, and face records and upload page images and layout data. |
+| Export | Create document, page, face and linked text-mention records and upload page images and layout data. |
+
+The service owns individual API operations and interprets their responses. `Connector` owns HTTP transport and authenticates through `/token/login` and `/token/refresh`. The caller owns the workflow, including the entity lookup, conditional PUT and face creation in `export_document()`. See the [face export contract](OUTPUT_FORMATS.md#peoplegatorapp-face-export).
+
+Entity matching uses `DatabaseApiService.search_people()`, `get_person_info()`,
+`create_person()` and `update_person()`. The service sends life dates as supplied
+at year, month or day precision. The app returns complete person records on
+successful person reads and writes. The matching engine decides which fields to
+send and the document model applies confirmed records to shared identities.
 
 The `[DB_API]` configuration defines the connection. The CLI switches `--import-from-app` and `--export-to-app` enable the corresponding stages. See [Database API](PROCESSING.md#database-api) for the connection settings.
 
@@ -34,22 +42,63 @@ The `[DB_API]` configuration defines the connection. The CLI switches `--import-
 
 The local script loads the INI configuration and constructs a `PeopleGatorDocument` from page images, source ALTO/PAGE XML, and optional JSON metadata. `DocumentParser` creates and runs the configured engines in INI section order.
 
+When `[PARSE_FOLDER] PROCESSING_CHECKPOINTS` or `--processing-checkpoints` names
+a directory, the parser saves the returned document and the next engine index after each
+successful engine. For a controlled text detection failure, it also saves the
+unfinished document with the failed engine as the next step.
+`--resume-from-checkpoint` loads a trusted Pickle/JSON pair,
+skips initial XML loading and app import, and runs the remaining engines using
+the current configuration. See [Processing checkpoints and recovery](CHECKPOINTS.md).
+
 ```mermaid
 flowchart TD
     CFG["INI configuration"] --> DP["DocumentParser"]
     IN["ALTO/PAGE XML + page images + metadata"] --> DOC["PeopleGatorDocument"]
-    DOC --> IMP{"Import from app?"}
-    IMP -->|Yes| LOAD["Import faces and identities"]
-    IMP -->|No| DP
-    LOAD --> DP
-    DP --> ENG["Run configured engines"]
-    ENG --> EXP{"Export to app?"}
-    EXP -->|Yes| SAVE["Export document, pages and faces"]
-    EXP -->|No| XML["Write ALTO/PAGE XML"]
-    SAVE --> XML
+    CP["Trusted checkpoint pair"] -->|"Resume with saved document and next step"| DP
+    DOC --> DP
+    DP --> IMP["Optional app face import on a fresh run"]
+    IMP --> REF["Refresh linked text identities when app is configured"]
+    REF --> ENG["Run engines in INI order from the start or saved step"]
+    ENG -.-> STAGE["Optional stage checkpoints"]
+    ENG --> EXP["Optional app export"]
+    EXP --> OUT["Write requested XML, JPEG and JSON files"]
 ```
 
-The available engines perform face detection, LLM-assisted naming, and entity matching. See [Processing](PROCESSING.md).
+The available engines perform text entity detection and clustering, face detection, face embedding computation, LLM-assisted naming, and entity matching. See the [engine specifications](PROCESSING.md#current-engines).
+
+### Processing implementation principles
+
+The processing layers use these dependencies.
+
+```text
+DocumentParser
+    -> configured document-processing engines
+        -> existing document/page/mention/cluster/identity models
+        -> small shared utilities and existing service infrastructure
+```
+
+The parser orchestrates import, ordered engine execution, checkpoint boundaries
+and export. Every document-processing engine has one external processing
+entry point, `process_document(self, document: PeopleGatorDocument) -> PeopleGatorDocument`.
+The engine receives the original document, which may contain a single page,
+and returns the document for the next stage. Engines may process pages
+internally and pass the original document to operations that use cross-page
+context. Engine-specific decisions, evidence selection and final prompt
+construction belong to that engine's module;
+shared LLM infrastructure handles common template, request and response
+operations, not specialized processing decisions.
+
+Domain models provide data access, mutation and record serialization. Shared
+text and service modules provide operations used across engines.
+
+The independent `people_gator/text/` package owns reusable OCR chunking, source
+mappings and normalization. Its chunker supplies source-mapped OCR chunks to the
+text detection engine without mutating the document. The detector owns
+`PeopleGatorDocument.text_chunks`, response reuse and mention publication. Each
+chunk keeps its own history of shared prompter attempts and references to its
+original page and OCR lines. The detector releases the chunks after successful
+publication. See [chunker inputs, outputs and configuration](PROCESSING.md#reusable-text-chunking)
+and [implementation rules](../AGENTS.md#implementation-style-and-scope).
 
 ## Data model
 
@@ -63,7 +112,12 @@ flowchart TD
     F -->|"source_region"| S
     F -->|"face_metadata"| M["PeopleGatorFaceMetadata"]
     M -->|"page_identity"| I["PeopleGatorPageIdentity"]
-    I -->|"identity"| N["PeopleGatorIdentity"]
+    P -->|"OCR occurrences"| T["PeopleGatorTextEntityMention"]
+    D -->|"clusters"| C["PeopleGatorTextEntityCluster"]
+    C -->|"original members"| T
+    T -->|"page_identity"| I
+    C -->|"consolidated identity"| N["PeopleGatorIdentity"]
+    I -->|"identity"| N
     N -.->|"optional peoplegator_id"| E["Person entity (PeopleGatorApp)"]
 ```
 
@@ -71,25 +125,53 @@ flowchart TD
 | --- | --- |
 | Document | `id`, `name`, `library`, page layouts, text-entity clusters |
 | Page layout | Page ID, image size, regions, text-entity mentions |
-| Face region | Polygon, confidence, source-region reference |
+| Face region | Polygon, confidence, source-region reference, optional embedding records |
 | Face metadata | Five landmarks, MODS/tag identifiers, provenance, page identity |
-| Person identity | Proposed name, optional app entity ID, other identifiers |
+| Text mention | Verbatim OCR name and context, ordered original line spans, optional page identity |
+| Text cluster | Original mention references and consolidated identity |
+| Page identity | Page-local XML identifiers, provenance and a person identity reference shared by linked occurrences on the page |
+| Person identity | Canonical name, optional parsed names, life dates and descriptions, optional app entity ID and external authority identifiers |
 
-The broader system design also includes occurrences of person names in OCR text. `PeopleGatorTextEntityMention` and `PeopleGatorTextEntityCluster` represent related information in the current document model.
 
+At the end of entity matching and after PAGE loading, each page shares the
+first existing wrapper for each linked app ID whose person snapshots agree.
+The page model owns this operation and local identifier allocation. The
+document keeps existing person-level sharing across clusters and pages.
+Face regions and OCR mentions retain their individual data and source references.
+The document isolates a changed name proposal to the target face when person
+information is shared. Explicit mention detachment leaves each detached
+mention with its own wrapper for later independent assignment.
+
+## Original object references
+
+Processing uses references to the original document, page, region and occurrence
+objects. The serializers derive external identifiers from those objects at
+the output boundary.
+
+A text chunk holds its original page, and OCR mappings and mention spans hold
+the original line with half-open transcription offsets. These references
+preserve occurrence identity when XML IDs repeat or are missing. Engines use
+the references to select OCR and semantic context for requests. Model responses
+use request-local identifiers for correlation.
 
 ## Repository responsibilities
 
 | Component | Responsibility |
 | --- | --- |
-| `people_gator/core/document_parser.py` | Configured engine orchestration and application import/export. |
-| `people_gator/core/layout.py` | Page/document objects, face-region metadata, ALTO/PAGE I/O and rendering. |
+| `DocumentParser` and import/export functions (`people_gator/core/document_parser.py`) | Document import/export, the pre-engine refresh of existing linked text identities, configured engine orchestration and checkpoints. |
+| Data models (`people_gator/core/layout.py`) | Layouts, occurrences and identities, operations on those objects, ALTO/PAGE serialization and image rendering. |
+| `people_gator/core/checkpoints.py` | Native Pickle/JSON checkpoint save and load. |
+| `user_scripts/inspect_checkpoint.py` | Read-only CLI for selected JSON diagnostics from a checkpoint. |
+| Processing engines (`people_gator/engines/`) | Engine-specific algorithms, evidence selection and domain decisions. |
 | `people_gator/engines/base.py` | Common processing-engine interfaces. |
+| `people_gator/text/` | Reusable OCR chunking, canonical page mappings, offset-preserving normalization and text validation; independent of processing engines. |
 | `people_gator/engines/face_detection.py` | YOLO detection in selected image regions; boxes and five landmarks. |
+| `people_gator/engines/embedding.py` | Face alignment, local timm inference and structured embedding records on original face regions. |
 | `people_gator/engines/face_assignment.py` | LLM-supported single/batch naming using images, captions and OCR text. |
-| `people_gator/engines/entity_matching.py` | Candidate-entity lookup, LLM disambiguation and creation through the app API. |
-| `people_gator/engines/llm.py` | Prompt assembly and structured responses from a configured LLM service. |
-| `people_gator/core/db.py`, `connector.py` | Authenticated client for documents, pages, faces and person records. |
+| `people_gator/engines/entity_matching.py` | Candidate lookup, LLM identity decisions and consolidation of Czech descriptions, parsed names and life dates. Decides when to create or update an app person and which fields to send. |
+| `people_gator/engines/llm.py` | Shared required-prompt validation, template/data key diagnostics, prompt assembly and structured LLM responses. |
+| `Connector` (`people_gator/core/connector.py`) | HTTP transport, authenticated session and token refresh; not domain-specific entity, processing or export decisions. |
+| Database API (`people_gator/core/db.py`) | Individual PeopleGatorApp operations, endpoint URLs, request payloads and response interpretation, including the fields returned by person operations. |
 | `user_scripts/parse_folder.py` | Local processing entry point. |
 | `processing_api/api.py`, `client.py`, `worker.py` | Processing job API, CLI client and worker based on DocAPI. |
 
@@ -101,4 +183,4 @@ The broader system design also includes occurrences of person names in OCR text.
 - [PeopleGatorApp](https://github.com/DCGM/PeopleGatorApp) provides the person/face database API and the interface for reviewing and correcting assigned identities.
 - The configured YOLO and LLM engines supply detection and contextual identification.
 
-The broader data model includes **Entity** (a person), **Face** (a detected face occurrence), **Source** (document/page reference), and planned person mentions in text at page/document level. An occurrence is linked to source material and may refer to an entity. The [Processing](PROCESSING.md) guide describes the matching stages.
+The pipeline links source-mapped text mentions and document-level clusters with faces and person identities. See the [processing overview](PROCESSING.md) for orchestration, the [engine specifications](PROCESSING.md#current-engines) for engine options and contracts, and [Output formats](OUTPUT_FORMATS.md) for ALTO/PAGE, in-memory and app persistence boundaries. Optional [checkpoints](CHECKPOINTS.md) preserve document state at an engine boundary. PAGE persists text occurrences and their page identities. Checkpoints also preserve cluster membership.

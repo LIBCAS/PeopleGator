@@ -5,15 +5,18 @@ This roadmap lists processing-related development work identified from the curre
 ## Development infrastructure
 
 - [x] Add `pyproject.toml`, declared dependencies and CLI entry points (issue #25).
-- [ ] Introduce synthetic fixtures, automated tests, and GitHub Actions CI.
+- [x] Introduce synthetic fixtures and automated tests (see [Testing](TESTING.md)).
+- [ ] Add GitHub Actions CI.
 
 ## Processing and annotation
 
 - [ ] Implement ALTO face-annotation import and align PAGE face reader/writer formats.
 - [ ] Make repeated ALTO enrichment replace existing PeopleGator annotations consistently.
 - [ ] Test unknown, ambiguous and verified person-identity assignments.
-- [ ] Calculate face embeddings and integrate similarity-based entity matching.
-- [ ] Expand person mentions in OCR text and link them to page/document entities.
+- [x] Calculate [face embeddings](engines/face_embedding.md) in an optional stage.
+- [ ] Integrate similarity-based entity matching.
+- [x] Detect and cluster OCR person mentions and link them to document/app identities (tracked under [#33](https://github.com/LIBCAS/PeopleGator/issues/33)).
+- [ ] Complete text-mention ALTO/PAGE import/export and cluster persistence ([#33](https://github.com/LIBCAS/PeopleGator/issues/33)).
 
 ## API and re-export
 
@@ -22,4 +25,4 @@ This roadmap lists processing-related development work identified from the curre
 - [ ] Validate PeopleGatorApp import/export contracts and repeated processing.
 - [ ] Implement the corrected-identity re-export flow described in [Architecture](ARCHITECTURE.md).
 
-See [Processing](PROCESSING.md), [Output formats](OUTPUT_FORMATS.md), and [Testing](TESTING.md) for context.
+See the [processing overview and engine specifications](PROCESSING.md#current-engines), [Output formats](OUTPUT_FORMATS.md), and [Testing](TESTING.md) for context.

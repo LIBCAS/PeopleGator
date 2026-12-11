@@ -9,17 +9,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tarfile
+import tomllib
 import venv
 import zipfile
 
 import pytest
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10
-    import tomli as tomllib
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,9 +31,7 @@ def run(*args, cwd):
 
 def test_metadata_and_direct_dependencies():
     project = CONFIG["project"]
-    metadata = {}
-    exec((ROOT / "people_gator/globals.py").read_text(), metadata)
-    assert project["version"] == metadata["software_version"]
+    assert project["requires-python"] == ">=3.12"
     assert project["readme"] == "README.md"
     assert (ROOT / project["license"]["file"]).is_file()
 
@@ -45,9 +39,10 @@ def test_metadata_and_direct_dependencies():
     imports_to_distributions = {
         "anno_page": "anno-page", "pero_ocr": "pero-ocr", "cv2": "opencv-python",
         "numpy": "numpy", "lxml": "lxml", "shapely": "shapely",
-        "torch": "torch", "ultralytics": "ultralytics", "pydantic": "pydantic",
+        "torch": "torch", "timm": "timm", "ultralytics": "ultralytics", "pydantic": "pydantic",
+        "PIL": "pillow", "torchvision": "torchvision",
         "openai": "openai", "jinja2": "jinja2", "jsonschema": "jsonschema",
-        "requests": "requests", "safe_gpu": "safe-gpu",
+        "requests": "requests", "safe_gpu": "safe-gpu", "rapidfuzz": "rapidfuzz",
         "doc_api": "doc-api", "doc_worker": "doc-api", "doc_client": "doc-api",
     }
     base = {canonicalize_name(Requirement(d).name) for d in project["dependencies"]}
@@ -57,7 +52,19 @@ def test_metadata_and_direct_dependencies():
               for extra, dependencies in extras.items()}
     assert groups["client"] == groups["api"] == groups["worker"] == {"doc-api"}
     assert "doc-api" not in groups["tool"]
-    assert set(extras["full"]) == set(extras["tool"]) | set(extras["client"])
+    doc_api_pin = "git+https://github.com/DCGM/DocAPI.git@826fcaebd3a4ec36a341dc7aed1cfecc314309bb"
+    for extra, components in (
+        ("api", {"server"}), ("client", {"client"}), ("worker", {"worker"}),
+        ("full", {"client", "worker"}),
+    ):
+        requirement, = (Requirement(d) for d in extras[extra] if Requirement(d).name == "doc-api")
+        assert requirement.extras == components
+        assert requirement.url == doc_api_pin
+    assert set(extras["full"]) == set(extras["tool"]) | {
+        f"doc-api[client,worker] @ {doc_api_pin}",
+        "aiofiles", "alembic", "defusedxml", "python-multipart",
+        "SQLAlchemy[postgresql_asyncpg]", "starlette", "uvicorn",
+    }
     for directory in SOURCE_DIRS:
         declared = groups["worker"] if directory == "processing_api" else groups["tool"]
         for path in (ROOT / directory).rglob("*.py"):
@@ -83,6 +90,19 @@ def test_metadata_and_direct_dependencies():
                 assert len(revision) == 40 and all(c in "0123456789abcdef" for c in revision)
 
 
+def test_installed_runtime_version(tmp_path):
+    run(sys.executable, "-I", "-c", """
+from importlib.metadata import version
+import sys
+
+from people_gator.globals import software_fullname, software_version
+
+expected_version = sys.argv[1]
+assert version("people-gator") == software_version == expected_version
+assert software_fullname == f"PeopleGator v{expected_version}"
+""", CONFIG["project"]["version"], cwd=tmp_path)
+
+
 @pytest.fixture(scope="module")
 def wheel(tmp_path_factory):
     dist = tmp_path_factory.mktemp("dist")
@@ -99,13 +119,19 @@ def wheel(tmp_path_factory):
 def test_wheel_contents_and_metadata(wheel):
     with zipfile.ZipFile(wheel) as archive:
         files = set(archive.namelist())
-        for directory in SOURCE_DIRS:
-            for path in (ROOT / directory).rglob("*.py"):
-                assert path.relative_to(ROOT).as_posix() in files
+        for directory, package_path in (
+            ("people_gator", "people_gator"),
+            ("processing_api", "people_gator/api"),
+            ("user_scripts", "people_gator/user_scripts"),
+        ):
+            source = ROOT / directory
+            for path in source.rglob("*.py"):
+                assert (Path(package_path) / path.relative_to(source)).as_posix() in files
         assert not any(name.startswith(("tests/", "docs/")) for name in files)
         metadata_path, = (name for name in files if name.endswith(".dist-info/METADATA"))
         metadata = BytesParser().parsebytes(archive.read(metadata_path))
         assert metadata["Name"] == CONFIG["project"]["name"]
+        assert metadata["Version"] == CONFIG["project"]["version"]
         assert metadata["Requires-Python"] == CONFIG["project"]["requires-python"]
         assert set(metadata.get_all("Provides-Extra")) == set(CONFIG["project"]["optional-dependencies"])
         for dependency in metadata.get_all("Requires-Dist"):
@@ -131,14 +157,19 @@ def test_clean_wheel_install(wheel, tmp_path):
     # Run away from the checkout so namespace-package discovery errors surface.
     output = run(str(python), "-I", "-c", """
 import importlib.metadata as metadata
-from people_gator.globals import software_version
+import json
+import sys
+
+from people_gator.globals import software_fullname, software_version
 from people_gator.core.services import UuidService
 from people_gator.enums import ProcessingMode
-import json
+
 distribution = metadata.distribution('people-gator')
-assert distribution.version == software_version
+expected_version = sys.argv[1]
+assert distribution.version == software_version == expected_version
+assert software_fullname == f"PeopleGator v{expected_version}"
 print(json.dumps({entry.name: entry.value for entry in distribution.entry_points}))
-""", cwd=tmp_path)
+""", CONFIG["project"]["version"], cwd=tmp_path)
     assert json.loads(output) == CONFIG["project"]["scripts"]
     for command in CONFIG["project"]["scripts"]:
         assert (scripts / (command + (".exe" if os.name == "nt" else ""))).is_file()

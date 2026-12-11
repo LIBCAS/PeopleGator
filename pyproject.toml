@@ -4,20 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "people-gator"
-version = "0.0.1"
+version = "0.1.0"
 description = "Face detection and person identification in digitized documents"
 authors = [{name = "Martin Kišš", email = "ikiss@fit.vutbr.cz"}]
 license = {file = "LICENSE"}
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 dependencies = []
 
 [project.optional-dependencies]
 api = [
-    "doc-api @ git+https://github.com/DCGM/DocAPI.git@f1e19e4bf9699736ed999bad6b7abf9205d25d42",
+    "doc-api[server] @ git+https://github.com/DCGM/DocAPI.git@826fcaebd3a4ec36a341dc7aed1cfecc314309bb",
 ]
 client = [
-    "doc-api @ git+https://github.com/DCGM/DocAPI.git@f1e19e4bf9699736ed999bad6b7abf9205d25d42",
+    "doc-api[client] @ git+https://github.com/DCGM/DocAPI.git@826fcaebd3a4ec36a341dc7aed1cfecc314309bb",
 ]
 tool = [
     "anno-page @ git+https://github.com/LIBCAS/AnnoPage.git@1fa885d55d516f782ed5ac2fcabe8801e5fb8838",
@@ -29,16 +29,21 @@ tool = [
     # Responses API support used by LLMPrompter.
     "openai>=1.66.0",
     "opencv-python",
+    "Pillow",
     # ConfigDict and model_validator require Pydantic v2.
     "pydantic>=2",
+    "rapidfuzz>=3",
     "requests",
     "safe-gpu>=1.5.1",
+    "scikit-learn",
     "shapely",
+    "timm",
     "torch>=2.0.1",
+    "torchvision",
     "ultralytics>=8",
 ]
 worker = [
-    "doc-api @ git+https://github.com/DCGM/DocAPI.git@f1e19e4bf9699736ed999bad6b7abf9205d25d42",
+    "doc-api[worker] @ git+https://github.com/DCGM/DocAPI.git@826fcaebd3a4ec36a341dc7aed1cfecc314309bb",
 ]
 full = [
     "anno-page @ git+https://github.com/LIBCAS/AnnoPage.git@1fa885d55d516f782ed5ac2fcabe8801e5fb8838",
@@ -50,21 +55,34 @@ full = [
     # Responses API support used by LLMPrompter.
     "openai>=1.66.0",
     "opencv-python",
+    "Pillow",
     # ConfigDict and model_validator require Pydantic v2.
     "pydantic>=2",
+    "rapidfuzz>=3",
     "requests",
     "safe-gpu>=1.5.1",
+    "scikit-learn",
     "shapely",
+    "timm",
     "torch>=2.0.1",
+    "torchvision",
     "ultralytics>=8",
-    "doc-api @ git+https://github.com/DCGM/DocAPI.git@f1e19e4bf9699736ed999bad6b7abf9205d25d42",
+    "doc-api[client,worker] @ git+https://github.com/DCGM/DocAPI.git@826fcaebd3a4ec36a341dc7aed1cfecc314309bb",
+    # DocAPI server requirements not covered by its client/worker extras.
+    "aiofiles",
+    "alembic",
+    "defusedxml",
+    "python-multipart",
+    "SQLAlchemy[postgresql_asyncpg]",
+    "starlette",
+    "uvicorn",
 ]
 test = [
     "pytest>=8",
+    "httpx",
     "build",
     "packaging",
     "setuptools>=61",
-    "tomli; python_version < '3.11'",
 ]
 
 [project.urls]
@@ -72,17 +90,16 @@ homepage = "https://orbis.lib.cas.cz/"
 repository = "https://github.com/LIBCAS/PeopleGator"
 issues = "https://github.com/LIBCAS/PeopleGator/issues"
 
-[project.scripts]
-peoplegator = "user_scripts.parse_folder:main"
-peoplegator_api = "processing_api.api:main"
-peoplegator_client = "processing_api.client:main"
-peoplegator_worker = "processing_api.worker:main"
-peoplegator_merge_document_entities = "user_scripts.merge_document_entities:main"
+[tool.setuptools.package-dir]
+"people_gator" = "people_gator"
+"people_gator.api" = "processing_api"
+"people_gator.user_scripts" = "user_scripts"
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["people_gator*", "processing_api*", "user_scripts*"]
-namespaces = true
+[project.scripts]
+peoplegator = "people_gator.user_scripts.parse_folder:main"
+peoplegator_api = "people_gator.api.api:main"
+peoplegator_client = "people_gator.api.client:main"
+peoplegator_worker = "people_gator.api.worker:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
