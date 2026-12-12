@@ -140,11 +140,15 @@ description and five structured values as returned by the model, with a null app
 ID. Imported occurrences can lack a page identity.
 `identity_name` reports the canonical name when present, including before app linking.
 
-Occurrences deduplicate by their ordered line references and offsets. Distinct
-positions remain distinct, including on lines with the same XML ID. The first
-candidate in document/chunk/response order wins conflicting metadata
-deterministically. Existing annotations, including manual annotations at the same
-location, take precedence. Reruns preserve existing mention objects and metadata.
+Occurrences deduplicate by their line references and offsets: a page never receives
+two mentions that share characters of the same original line. Distinct positions
+remain distinct, including on lines with the same XML ID. When candidates overlap,
+typically a name cut by a chunk boundary (`Polaschik`) and its complete reading in
+the next chunk (`Polaschik\nGyörgy`), the candidate covering more characters wins
+and keeps the position of the first overlapping one; for equal coverage, including
+identical positions, the first candidate in document/chunk/response order wins
+conflicting metadata deterministically. Existing annotations, including manual
+annotations at the same or an overlapping location, take precedence. Reruns preserve existing mention objects and metadata.
 The engine creates no document clusters or database IDs.
 
 Empty source and whitespace-only chunks trigger no request. Valid empty arrays
