@@ -109,6 +109,15 @@ normally renders as an empty string; expressions retain normal Jinja2 semantics)
 Both sequential and parallel requests use this shared preparation path. Variable
 values, OCR, rendered prompts and credentials are excluded from these warnings.
 
+### Prompt JSON serialization
+
+Templates are rendered with plain-text Jinja2 settings (no autoescaping). The
+`tojson` filter serializes a value as JSON with sorted keys and writes every
+character literally: non-ASCII letters, `<`, `>`, `&` and `'` are not replaced by
+`\uXXXX` escapes. OCR text therefore reaches the model in its source spelling,
+which the model copies back as verbatim names and evidence. (Jinja2's built-in
+`tojson` is meant for HTML and escapes these characters.)
+
 ### LLM response and failure handling
 
 `LLMPrompter.process()` and `__call__()` return decoded JSON or a response
