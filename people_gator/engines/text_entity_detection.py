@@ -173,6 +173,17 @@ def _locate(text, evidence, cutoff):
     return list(winners) if len(winners) == 1 else []
 
 
+def spans_overlap(spans, other):
+    """Test whether two mention span lists share characters of the same original line.
+
+    Args:
+        spans: Ordered ``(TextLine, start, end)`` tuples with half-open offsets.
+        other: Spans of another mention, in the same form.
+    """
+    return any(line is other_line and start < other_end and other_start < end
+               for line, start, end in spans for other_line, other_start, other_end in other)
+
+
 def match_mention(text, name, context, cutoff=80):
     """Resolve a unique name occurrence inside uniquely supported context.
 
@@ -279,17 +290,10 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
             raise TextEntityDetectionError(f'Text detection failed at page {chunk.page.id}, chunk {number}; '
                                            'check LLM service and response format')
 
-        staged = {}
-        existing_spans = {}
-        for page in document.page_layouts:
-            occurrences = set()
-            for mention in page.text_entities:
-                try:
-                    occurrences.add(tuple((id(line), start, end) for line, start, end in mention.spans))
-                except (TypeError, ValueError):
-                    # Keep malformed annotations outside the deduplication index.
-                    continue
-            existing_spans[id(page)] = occurrences
+        staged = []
+        # Malformed existing annotations validate to no spans and stay outside the deduplication index.
+        existing_spans = {id(page): [mention.validated_spans(page) for mention in page.text_entities]
+                          for page in document.page_layouts}
         for number, (chunk, result) in enumerate(zip(chunks, results)):
             if result is None:
                 continue
@@ -306,9 +310,14 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                         rejected += 1
                         continue
                     page = chunk.page
-                    occurrence = tuple((id(line), start, end) for line, start, end in spans)
-                    key = (id(page), occurrence)
-                    if key in staged or occurrence in existing_spans[id(page)]:
+                    if any(spans_overlap(spans, existing) for existing in existing_spans[id(page)]):
+                        continue
+                    # Chunk overlap can yield a truncated and a complete reading of one occurrence.
+                    overlapping = [entry for entry in staged
+                                   if entry[0] is page and spans_overlap(spans, entry[1].spans)]
+                    length = sum(end - start for _, start, end in spans)
+                    if any(sum(end - start for _, start, end in entry[1].spans) >= length
+                           for entry in overlapping):
                         continue
                     detected_mention = PeopleGatorTextEntityMention(
                         name=chunk.text[start:end], context=chunk.text[a:b], spans=spans)
@@ -316,10 +325,16 @@ class LLMTextEntityDetectionEngine(DocumentProcessingEngine, LLMBasedEngine):
                         entity.name, None, description=entity.info, first_name=entity.first_name,
                         middle_names=entity.middle_names, surname=entity.surname,
                         birth_date=entity.birth_date, death_date=entity.death_date)
-                    staged[key] = (page, detected_mention, identity)
+                    candidate = (page, detected_mention, identity)
+                    if overlapping:
+                        replaced = overlapping[0]
+                        staged = [candidate if entry is replaced else entry for entry in staged
+                                  if entry is replaced or all(entry is not other for other in overlapping)]
+                    else:
+                        staged.append(candidate)
             logger.debug('Text detection page=%s chunk=%d entities=%d rejected=%d',
                          chunk.page.id, number, len(result.entities), rejected)
-        for page, mention, identity in staged.values():
+        for page, mention, identity in staged:
             tag_id, mods_id = new_text_identity_ids(page)
             mention.page_identity = PeopleGatorPageIdentity(tag_id, mods_id, identity)
             page.text_entities.append(mention)

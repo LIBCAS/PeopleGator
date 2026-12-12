@@ -178,6 +178,40 @@ def test_overlap_distinct_positions_and_repeated_runs():
     assert [m.spans[0][1:] for m in mentions] == [(0, 5), (11, 16)]
 
 
+def overlap_predictor(data, **kwargs):
+    # Chunk boundaries cut "Polaschik / György" (24/12 chunks): readings of one occurrence differ per chunk.
+    readings = [('Karel', 'Karel came'), ('Polaschik', 'came, Polaschik'),
+                ('Polaschik\nGyörgy', 'Polaschik\nGyörgy left'), ('György', 'György left, Jan'),
+                ('Jan Novák', 'left, Jan Novák')]
+    return {'entities': [entity(name, context) for name, context in readings if context in data['text']]}
+
+
+def test_chunk_overlap_keeps_longest_reading_of_one_occurrence():
+    doc = document('Karel came, Polaschik', 'György left, Jan Novák')
+    detector = engine(CHUNKING_MAX_CHARS='24', CHUNKING_OVERLAP_CHARS='12')
+    detector.llm_prompter = Mock(side_effect=overlap_predictor)
+    detector.process_document(doc)
+    detector.process_document(doc)
+    first, second = doc.page_layouts[0].regions[0].lines
+    mentions = doc.page_layouts[0].text_entities
+    assert [m.name for m in mentions] == ['Karel', 'Polaschik\nGyörgy', 'Jan Novák']
+    assert mentions[1].spans == [(first, 12, 21), (second, 0, 6)]
+    assert detector.llm_prompter.call_count == 6
+
+
+def test_existing_annotation_takes_precedence_over_overlapping_detection():
+    from people_gator.core.layout import PeopleGatorTextEntityMention
+    doc = document('Karel came, Polaschik', 'György left, Jan Novák')
+    first, _ = doc.page_layouts[0].regions[0].lines
+    manual = PeopleGatorTextEntityMention('Polaschik', 'manual', [(first, 12, 21)])
+    doc.page_layouts[0].text_entities.append(manual)
+    detector = engine(CHUNKING_MAX_CHARS='24', CHUNKING_OVERLAP_CHARS='12')
+    detector.llm_prompter = Mock(side_effect=overlap_predictor)
+    detector.process_document(doc)
+    assert [m.name for m in doc.page_layouts[0].text_entities] == ['Polaschik', 'Karel', 'György', 'Jan Novák']
+    assert doc.page_layouts[0].text_entities[0] is manual
+
+
 @pytest.mark.parametrize('options', [
     {'MENTION_MATCH_SCORE_CUTOFF': x} for x in ('no', 'True', 'nan', 'inf', '-inf', '-1', '101')
 ] + [{'CHUNKING_MAX_CHARS': '0'}, {'CHUNKING_BAD': '1'}, {'CHUNKING_METHOD': 'BAD'}])
