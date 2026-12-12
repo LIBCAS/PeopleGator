@@ -168,9 +168,12 @@ def _locate(text, evidence, cutoff):
                 scored.append((score, offsets[start][0], offsets[end - 1][1]))
     if not scored:
         return []
-    best = max(score for score, _, _ in scored)
-    winners = {(a, b) for score, a, b in scored if score >= best - 2}
-    return list(winners) if len(winners) == 1 else []
+    best, best_start, best_end = max(scored, key=lambda item: item[0])
+    # Windows around the best one differ by a word at an edge and score alike; only a
+    # near-best window at another, non-overlapping place makes the evidence ambiguous.
+    if any(score >= best - 2 and (b <= best_start or a >= best_end) for score, a, b in scored):
+        return []
+    return [(best_start, best_end)]
 
 
 def match_mention(text, name, context, cutoff=80):
