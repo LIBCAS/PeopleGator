@@ -250,6 +250,25 @@ def test_detection_resource_renders_real_input_and_generated_model_schema(factor
     assert not caplog.records
 
 
+OCR_WITH_ESCAPABLE_CHARACTERS = 'Szabó Józšef közlegény, Kossuth Lajos-u. & Söhne <Prag> it\'s 😀'
+
+
+@pytest.mark.parametrize('method, data, labels', [
+    ('TEXT_ENTITY_DETECTION', {'text': OCR_WITH_ESCAPABLE_CHARACTERS}, {'OCR_CHUNK': 'text'}),
+    ('ENTITY_MATCHING', {'name': 'Józšef', 'context': {'text': OCR_WITH_ESCAPABLE_CHARACTERS},
+                         'entities': [{'name': 'Szabó Józšef', 'description': 'közlegény & <Söhne>'}]},
+     {'SOURCE NAME': 'name', 'SOURCE EVIDENCE': 'context', 'CANDIDATES': 'entities'}),
+])
+def test_shipped_prompts_serialize_source_text_with_literal_characters(method, data, labels, resource_engine):
+    # Escaped letters such as "k\u00f6zleg\u00e9ny" were copied back corrupted by models.
+    request = resource_engine(method).llm_prompter._prepare_request_args(data)
+    user = request['input'][-1]['content'][0]['text']
+    assert '\\u' not in user
+    assert OCR_WITH_ESCAPABLE_CHARACTERS in user
+    for label, key in labels.items():
+        assert json_section(user, label) == data[key]
+
+
 @pytest.mark.parametrize('ocr, structured', [
     ('Nikdo 👋', None),
     ('JAN ANTONÍN NOVÁK, spisovatel, nar. v březnu 1875, zemř. 20. června 1942 😀',

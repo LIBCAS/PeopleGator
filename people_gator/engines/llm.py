@@ -8,7 +8,7 @@ import multiprocessing
 from math import ceil, isfinite
 from typing import Any
 from openai import APIError, OpenAI
-from jinja2 import Template, TemplateError, meta
+from jinja2 import Environment, Template, TemplateError, meta
 from functools import partial
 from queue import SimpleQueue
 from jsonschema import validate, ValidationError
@@ -19,6 +19,23 @@ from people_gator.core.utils import compose_path
 
 
 logger = logging.getLogger(__name__)
+
+
+def prompt_json(value, indent=None):
+    """Serialize a prompt template value as JSON with all characters written literally.
+
+    Prompts are plain text, not HTML. Jinja's built-in ``tojson`` escapes non-ASCII and HTML characters
+    as ``\\uXXXX``, which models must decode and often copy back incorrectly into verbatim evidence.
+
+    Args:
+        value: JSON-serializable template value.
+        indent: Optional indentation, as for Jinja's ``tojson``.
+    """
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, indent=indent)
+
+
+PROMPT_ENVIRONMENT = Environment()
+PROMPT_ENVIRONMENT.filters['tojson'] = prompt_json
 
 
 class LLMPromptConfigurationError(ValueError):
@@ -74,8 +91,10 @@ class LLMPrompter:
         self.model_name = model_name
         self.reasoning_effort = reasoning_effort
         self.max_output_tokens = max_output_tokens
-        self.prompt_template_system = Template(prompt_template_system) if prompt_template_system else None
-        self.prompt_template_user = Template(prompt_template_user) if prompt_template_user else None
+        self.prompt_template_system = (PROMPT_ENVIRONMENT.from_string(prompt_template_system)
+                                       if prompt_template_system else None)
+        self.prompt_template_user = (PROMPT_ENVIRONMENT.from_string(prompt_template_user)
+                                     if prompt_template_user else None)
         self._template_variables = set()
         for source, template in ((prompt_template_system, self.prompt_template_system),
                                  (prompt_template_user, self.prompt_template_user)):
