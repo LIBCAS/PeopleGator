@@ -118,8 +118,10 @@ matches take precedence; repeated contexts are accepted only if they identify on
 unique name occurrence. Otherwise the prediction is rejected. Normalized matching
 casefolds Unicode, collapses whitespace and removes line-break hyphenation while
 retaining original offsets. The final fuzzy fallback uses standard-library
-`SequenceMatcher` similarity and the configured score cutoff. It accepts only one
-winning word-boundary interval with no alternative within two score points.
+`SequenceMatcher` similarity and the configured score cutoff. It accepts the best
+word-boundary interval only when no alternative within two score points lies at
+another place; windows overlapping the best one (the same place, a word longer or
+shorter) are not alternatives.
 Fuzzy evidence must be 5–512 normalized characters, windows must be 80–120% of
 evidence length, and searches are bounded to 512 word starts and 32 ends per start.
 Larger or ambiguous searches are rejected. Both context and name need supported

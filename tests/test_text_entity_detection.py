@@ -142,6 +142,13 @@ def test_malformed_existing_offsets_do_not_interrupt_detection(offsets):
     ('Karel   Čapek', 'karel čapek', 'karel čapek', (0, 13)),
     ('Kare1 Čapek came', 'Karel Čapek', 'Karel Čapek came', (0, 11)),
     ('Kare1 Čapek; KareI Čapek', 'Karel Čapek', 'Karel Čapek', None),
+    # A space for the OCR line break: windows one word longer score within two points at the same place.
+    ('Případ bývalého katolického kněze prof.\nPaulusa, jehož manželství, uzavřené\ndle ritu starokatolického, '
+     'bylo v těchto dnech\nkrajským soudem uhersko-hradišťským uzná-\nno za platné',
+     'Paulusa',
+     'Případ bývalého katolického kněze prof. Paulusa, jehož manželství, uzavřené\ndle ritu starokatolického, '
+     'bylo v těchto dnech\nkrajským soudem uhersko-hradišťským uzná-',
+     (40, 47)),
     ('Karel came', 'Zeus', 'Zeus came', None),
 ])
 def test_matching(text, name, context, expected):
